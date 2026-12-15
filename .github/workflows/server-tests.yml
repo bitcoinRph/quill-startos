@@ -26,6 +26,8 @@ jobs:
       contents: read
     env:
       QUILL_MODELS_DIR: ${{ github.workspace }}/.quill-models
+      # The bot's browser tests must run here, never skip.
+      QUILL_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v6
 
