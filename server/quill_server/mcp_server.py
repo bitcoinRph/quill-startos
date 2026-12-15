@@ -128,7 +128,7 @@ class QuillTools:
         """Transcript as `[h:mm:ss] Speaker: text` lines. Filter by start_ms/end_ms/speaker. Long transcripts are paged: when the last line says next_offset=N, call again with offset=N. Never re-fetch what you already have."""
         row = self.s.meetings.require(meeting_id)
         segs = transcripts.filter_segments(
-            self.s.meetings.segments(row["id"]), start_ms=start_ms, end_ms=end_ms, speaker=speaker
+            self.s.meetings.segments(row["id"], start_ms=start_ms, end_ms=end_ms, with_words=False), speaker=speaker
         )
         text = transcripts.render_compact(segs)
         offset = max(0, offset)
@@ -183,7 +183,7 @@ class QuillTools:
         """New transcript lines of a running (or finished) meeting since `since_seq`. The last line reports next_seq (pass it next time) and the meeting status, so poll cheaply."""
         row = self.s.meetings.require(meeting_id)
         lines, used, next_seq = [], 0, since_seq
-        for seg in self.s.meetings.segments(row["id"], since_seq=since_seq, by_seq=True):
+        for seg in self.s.meetings.segments(row["id"], since_seq=since_seq, by_seq=True, with_words=False):
             line = transcripts.compact_line(seg)
             if lines and used + len(line) > max_chars:
                 break
@@ -223,7 +223,7 @@ class QuillTools:
     def meeting_notes_prompt(self, meeting_id: str, template: str | None = None) -> str:
         row = self.s.meetings.require(meeting_id)
         tpl = self.s.notes.get_template(template)
-        transcript = transcripts.render_compact(self.s.meetings.segments(row["id"]))
+        transcript = transcripts.render_compact(self.s.meetings.segments(row["id"], with_words=False))
         return self.s.notes.prompt_for(row["id"], tpl, transcript) + (
             "\n\nWhen done, save the result with the save_notes tool."
         )

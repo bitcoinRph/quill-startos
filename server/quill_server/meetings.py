@@ -278,7 +278,7 @@ class MeetingService:
         if "tracks" in include:
             out["tracks"] = self.tracks(row["id"])
         if "transcript" in include:
-            out["transcript"] = self.segments(row["id"])
+            out["transcript"] = self.segments(row["id"], with_words="words" in include)
         return out
 
     # --- tracks ---
@@ -367,15 +367,43 @@ class MeetingService:
             "start_ms": r["start_ms"],
             "end_ms": r["end_ms"],
             "text": r["text"],
-            "words": json.loads(r["words_json"]) if r["words_json"] else None,
+            "words": json.loads(r["words_json"]) if r.get("words_json") else None,
         }
 
-    def segments(self, meeting_id: str, *, since_seq: int | None = None, by_seq: bool = False) -> list[Row]:
-        order = "seq" if by_seq else "start_ms, seq"
-        rows = self.db.query(
-            f"SELECT * FROM segments WHERE meeting_id=? AND seq>? ORDER BY {order}", (meeting_id, since_seq or 0)
-        )
-        return [self._segment(r) for r in rows]
+    def segments(
+        self,
+        meeting_id: str,
+        *,
+        since_seq: int | None = None,
+        by_seq: bool = False,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        with_words: bool = True,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Row]:
+        """Transcript segments. ``start_ms``/``end_ms`` select segments overlapping the window.
+
+        Filters and paging run in SQL, and word timings (most of a transcript's
+        bytes) are read only when asked for, so a page of a long meeting costs
+        a page, not the whole transcript.
+        """
+        cols = "seq, track_id, speaker, start_ms, end_ms, text" + (", words_json" if with_words else "")
+        where, params = ["meeting_id=?", "seq>?"], [meeting_id, since_seq or 0]
+        if start_ms is not None:
+            where.append("end_ms>?")
+            params.append(start_ms)
+        if end_ms is not None:
+            where.append("start_ms<?")
+            params.append(end_ms)
+        sql = f"SELECT {cols} FROM segments WHERE {' AND '.join(where)} ORDER BY {'seq' if by_seq else 'start_ms, seq'}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params += [limit, max(0, offset)]
+        return [self._segment(r) for r in self.db.query(sql, params)]
+
+    def segment_count(self, meeting_id: str) -> int:
+        return self.db.scalar("SELECT COUNT(*) FROM segments WHERE meeting_id=?", (meeting_id,))
 
     def add_segment(
         self,
@@ -445,9 +473,8 @@ class MeetingService:
     ) -> None:
         """Transcript is final: write the session files, mark ready, notify."""
         row = self.require(meeting_id)
-        segs = self.segments(row["id"])
         if duration_ms is None:
-            duration_ms = max([s["end_ms"] for s in segs], default=0)
+            duration_ms = self.db.scalar("SELECT COALESCE(MAX(end_ms), 0) FROM segments WHERE meeting_id=?", (row["id"],))
         now = iso()
         self._set(
             row["id"],

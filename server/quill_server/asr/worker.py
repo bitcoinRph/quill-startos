@@ -3,6 +3,9 @@
 Decoding is CPU-bound and the model is not safely shared, so every chunk, live
 or offline, goes through one thread. Live chunks outrank offline ones so a long
 upload cannot stall a meeting in progress.
+
+A loaded model holds about 1 GB of RAM. After ``idle_unload_s`` with no work
+the thread asks the engine to release it, so an idle server stays small.
 """
 
 from __future__ import annotations
@@ -24,8 +27,10 @@ _STOP = object()
 
 
 class RecognizerWorker:
-    def __init__(self, engine: AsrEngine) -> None:
+    def __init__(self, engine: AsrEngine, idle_unload_s: float = 0) -> None:
+        """``idle_unload_s`` of 0 keeps the model loaded forever."""
         self.engine = engine
+        self._idle_unload_s = idle_unload_s
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._counter = itertools.count()
         self._thread = threading.Thread(target=self._run, name="quill-asr", daemon=True)
@@ -49,9 +54,20 @@ class RecognizerWorker:
         self._queue.put((priority, next(self._counter), (samples, language, fut)))
         return fut
 
+    def _next(self) -> object:
+        """The next queue item; while waiting, release an engine that sat idle too long."""
+        release = getattr(self.engine, "release", None)
+        if not self._idle_unload_s or release is None:
+            return self._queue.get()[2]
+        try:
+            return self._queue.get(timeout=self._idle_unload_s)[2]
+        except queue.Empty:
+            release()
+            return self._queue.get()[2]
+
     def _run(self) -> None:
         while True:
-            _, _, item = self._queue.get()
+            item = self._next()
             if item is _STOP:
                 return
             samples, language, fut = item

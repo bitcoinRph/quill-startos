@@ -191,7 +191,7 @@ class Notes:
         if row["status"] != "ready":
             raise conflict(f"meeting is {row['status']}; notes need a finished transcript", "not_ready")
         template = self.get_template(template_ref)
-        lines = [compact_line(s) for s in self.meetings.segments(row["id"])]
+        lines = [compact_line(s) for s in self.meetings.segments(row["id"], with_words=False)]
         if not lines:
             raise conflict("the transcript is empty", "empty_transcript")
         transcript = "\n".join(lines)

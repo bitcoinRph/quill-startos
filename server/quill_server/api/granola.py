@@ -126,7 +126,7 @@ def _speaker(state: AppState, kind: str | None, name: str) -> dict[str, Any]:
     }
 
 
-def _transcript_items(state: AppState, row: Row) -> list[dict[str, Any]]:
+def _transcript_items(state: AppState, row: Row, limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
     kinds = {t["id"]: t["kind"] for t in state.meetings.tracks(row["id"])}
     base = parse_iso(row["started_at"] or row["created_at"])
     return [
@@ -136,7 +136,7 @@ def _transcript_items(state: AppState, row: Row) -> list[dict[str, Any]]:
             "start_time": _stamp(base + timedelta(milliseconds=s["start_ms"])),
             "end_time": _stamp(base + timedelta(milliseconds=s["end_ms"])),
         }
-        for s in state.meetings.segments(row["id"])
+        for s in state.meetings.segments(row["id"], with_words=False, limit=limit, offset=offset)
     ]
 
 
@@ -145,12 +145,13 @@ def _note(state: AppState, row: Row, with_transcript: bool) -> dict[str, Any]:
     notes, mine = row["ai_notes_md"], row["user_notes_md"]
     transcript = None
     if with_transcript:
-        transcript = _transcript_items(state, row)
-        if len(transcript) > MAX_INLINE_TRANSCRIPT:
+        count = state.meetings.segment_count(row["id"])
+        if count > MAX_INLINE_TRANSCRIPT:
             raise ApiError(
                 413, "TRANSCRIPT_TOO_LARGE",
-                f"the transcript has {len(transcript)} items; page through /v1/notes/{row['id']}/transcript",
+                f"the transcript has {count} items; page through /v1/notes/{row['id']}/transcript",
             )  # fmt: skip
+        transcript = _transcript_items(state, row)
     return {
         **_summary(state, row),
         "web_url": f"{state.config.public_url}/#/meetings/{row['id']}",
@@ -217,10 +218,10 @@ def get_note_transcript(
         (start,) = decode_cursor(cursor, 1)
         if not isinstance(start, int) or start < 0:
             raise bad_request("invalid cursor", "bad_cursor")
-    items = _transcript_items(state, row)
-    page = items[start : start + page_size]
-    more = start + page_size < len(items)
-    return {"transcript": page, "hasMore": more, "cursor": encode_cursor(start + page_size) if more else None}
+    # One row past the page tells whether another page exists.
+    items = _transcript_items(state, row, limit=page_size + 1, offset=start)
+    more = len(items) > page_size
+    return {"transcript": items[:page_size], "hasMore": more, "cursor": encode_cursor(start + page_size) if more else None}
 
 
 # --- folders and spaces ---

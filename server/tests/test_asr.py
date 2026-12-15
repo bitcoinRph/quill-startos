@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import httpx
 import numpy as np
 import pytest
@@ -12,7 +14,7 @@ from quill_server.audio import SAMPLE_RATE, SpeechCutter, decode_pcm16
 from quill_server.config import Config
 from quill_server.models import ModelManager
 
-from .conftest import MODELS_DIR, PARAKEET, TEST_WAV, FakeEngine, requires_parakeet, requires_vad
+from .conftest import MODELS_DIR, PARAKEET, TEST_WAV, FakeEngine, requires_parakeet, requires_vad, wait_for
 
 
 def test_words_from_tokens_groups_on_leading_space():
@@ -104,6 +106,36 @@ def test_worker_serializes_and_prioritizes_live():
     f_live.result(5), f_off.result(5)
     w.stop()
     assert order == [32000, 16000]
+
+
+def test_worker_releases_an_idle_engine_and_keeps_working():
+    released = []
+
+    class Heavy(FakeEngine):
+        def release(self):
+            released.append(True)
+
+    w = RecognizerWorker(Heavy(), idle_unload_s=0.05)
+    w.start()
+    w.submit(np.zeros(16000, dtype=np.float32)).result(5)
+    assert wait_for(lambda: released == [True], timeout=5)
+    w.submit(np.zeros(16000, dtype=np.float32)).result(5)  # still serves work after the release
+    w.stop()
+
+
+def test_worker_keeps_the_engine_when_idle_unload_is_off():
+    released = []
+
+    class Heavy(FakeEngine):
+        def release(self):
+            released.append(True)
+
+    w = RecognizerWorker(Heavy())
+    w.start()
+    w.submit(np.zeros(16000, dtype=np.float32)).result(5)
+    time.sleep(0.2)
+    w.stop()
+    assert released == []
 
 
 def test_worker_propagates_errors():

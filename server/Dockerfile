@@ -24,8 +24,10 @@ RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml
     && pip install -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
-# Chromium for the Jitsi bot (--with-deps installs its system libraries).
-RUN playwright install --with-deps chromium \
+# Chromium for the Jitsi bot (--with-deps installs its system libraries). The bot
+# only runs headless, so the headless shell is enough; the full browser build
+# would add its size to every package download for nothing.
+RUN playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 
 COPY quill_server ./quill_server

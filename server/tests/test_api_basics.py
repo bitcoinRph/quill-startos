@@ -125,3 +125,42 @@ def test_folders_tree_and_filter(client):
     assert client.delete(f"/api/v1/folders/{parent['id']}").status_code == 204
     kept = client.get("/api/v1/folders").json()["folders"]
     assert kept[0]["id"] == child["id"] and kept[0]["parent_folder_id"] is None
+
+
+def _seed_with_words(client) -> str:
+    s = state_of(client)
+
+    async def create() -> str:
+        row = s.meetings.create("Timed", "api")
+        s.meetings.replace_segments(row["id"], [
+            {"track_id": "t", "speaker": "Ann", "start_ms": i * 1000, "end_ms": i * 1000 + 900, "text": f"line {i}",
+             "words": [{"w": "line", "s": i * 1000, "e": i * 1000 + 400}]}
+            for i in range(10)
+        ])  # fmt: skip
+        s.meetings.complete(row["id"], engine="fake", model="fake-1")
+        return row["id"]
+
+    return client.portal.call(create)
+
+
+def test_transcript_filters_run_on_the_stored_segments(client):
+    mid = _seed_with_words(client)
+    url = f"/api/v1/meetings/{mid}/transcript"
+    since = client.get(url, params={"since_seq": 7}).json()
+    assert [s["seq"] for s in since["segments"]] == [8, 9, 10] and since["next_seq"] == 10
+    assert client.get(url, params={"since_seq": 10}).json()["next_seq"] == 10
+    # A window keeps every segment that overlaps it, as before.
+    window = client.get(url, params={"start_ms": 2500, "end_ms": 5000}).json()
+    assert [s["seq"] for s in window["segments"]] == [3, 4, 5]
+    assert client.get(url, params={"format": "compact", "since_seq": 9}).text.strip() == "[0:00:09] Ann: line 9"
+
+
+def test_word_timings_are_sent_only_when_asked_for(client):
+    mid = _seed_with_words(client)
+    plain = client.get(f"/api/v1/meetings/{mid}", params={"include": "transcript"}).json()["transcript"]
+    assert len(plain) == 10 and all(s["words"] is None for s in plain)
+    full = client.get(f"/api/v1/meetings/{mid}", params={"include": "transcript,words"}).json()["transcript"]
+    assert full[0]["words"] == [{"w": "line", "s": 0, "e": 400}]
+    # The canonical JSON transcript always carries them.
+    doc = client.get(f"/api/v1/meetings/{mid}/transcript").json()
+    assert doc["segments"][0]["words"] == [{"w": "line", "s": 0, "e": 400}]
