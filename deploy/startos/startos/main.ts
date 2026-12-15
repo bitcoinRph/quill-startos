@@ -24,6 +24,7 @@ type HealthBody = {
   model_ready?: boolean
   model?: string
   model_download?: { bytes?: number; total?: number } | null
+  model_error?: string | null
 }
 
 const downloadPercent = (body: HealthBody): number | null => {
@@ -213,6 +214,16 @@ export const main = sdk.setupMain(async ({ effects }) => {
                 message: i18n('The speech model ${model} is ready', {
                   model: body.model ?? '',
                 }),
+              }
+            // A failed download retries on its own, but an integrity failure
+            // never passes until Quill is updated: say so, not "downloading".
+            if (body.model_error)
+              return {
+                result: 'failure',
+                message: i18n(
+                  'The speech model could not be installed: ${error}',
+                  { error: body.model_error },
+                ),
               }
             const percent = downloadPercent(body)
             return {
