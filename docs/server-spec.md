@@ -83,17 +83,28 @@ Downloaded on first start into `QUILL_MODELS_DIR`, verified by SHA-256 before
 extraction. A partially downloaded file never counts as installed. `GET
 /health` reports `model_ready`.
 
-| Id | URL | SHA-256 | Bytes |
-|---|---|---|---|
-| `parakeet-tdt-0.6b-v3-int8` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` (re-export of 2026.12.14), `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 488251891 |
-| `parakeet-tdt-0.6b-v2-int8` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` (re-export of 2026.11.07), `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482440461 |
-| `silero-vad` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
+Each file has two sources, tried in order:
 
-The publisher replaces these archives in place when it re-exports a model, so
-a model has a list of accepted digests. A file with any other digest is
-refused: the server then reports `model_error` and needs a Quill update. Both
-Parakeet models are NVIDIA weights under CC BY 4.0, exported by the sherpa-onnx
-project (Apache-2.0).
+1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-1/<file>`;
+2. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>`.
+
+The publisher replaces its files in place when it re-exports a model, so its
+copy can stop matching the pin at any time. The mirror holds one fixed copy
+and is never changed (see `server/MODELS.md`). `server/models.sha256` lists the
+mirrored digests, and the `Model mirror` workflow publishes the release from it.
+
+| Id | File | Accepted SHA-256 (mirrored copy first) | Bytes |
+|---|---|---|---|
+| `parakeet-tdt-0.6b-v3-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` (export of 2026.12.14), `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 488251891 |
+| `parakeet-tdt-0.6b-v2-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` (export of 2026.11.07), `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482440461 |
+| `silero-vad` | `silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
+
+A file with any other digest is refused. When a source fails for a passing
+reason (network, server error) the download retries within minutes. When
+every source is missing the file or serves a wrong one, the server reports
+`model_error` and retries every six hours: each try can cost a full download.
+Both Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
+sherpa-onnx project (Apache-2.0); Silero VAD is MIT.
 
 The archive holds `encoder.int8.onnx`, `decoder.int8.onnx`,
 `joiner.int8.onnx`, `tokens.txt` (and `test_wavs/`, which can be discarded).

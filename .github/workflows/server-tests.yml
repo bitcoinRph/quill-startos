@@ -42,9 +42,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
 
-      # The key names the pinned SHA-256 prefixes from docs/server-spec.md
-      # section 3. Change it when a model in that table changes. The tests
-      # also read test_wavs/en.wav from the same archive.
+      # The key names the pinned SHA-256 prefixes from server/models.sha256.
+      # Change it when a digest there changes. The tests also read
+      # test_wavs/en.wav from the same archive.
       - name: Cache the speech models
         id: models
         uses: actions/cache@v4
@@ -56,17 +56,20 @@ jobs:
         if: steps.models.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          base=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+          mirror=https://github.com/${{ github.repository }}/releases/download/models-1
+          upstream=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
           model=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
           work=$(mktemp -d)
           mkdir -p "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8"
 
-          curl -fsSL --retry 3 -o "$work/silero_vad.onnx" "$base/silero_vad.onnx"
-          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  $work/silero_vad.onnx" | sha256sum -c -
-          mv "$work/silero_vad.onnx" "$QUILL_MODELS_DIR/silero_vad.onnx"
+          # The mirror first, as the server does; the digests are in server/models.sha256.
+          for name in silero_vad.onnx "$model.tar.bz2"; do
+            curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
+              || curl -fsSL --retry 3 -o "$work/$name" "$upstream/$name"
+            grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
+          done
 
-          curl -fsSL --retry 3 -o "$work/$model.tar.bz2" "$base/$model.tar.bz2"
-          echo "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1  $work/$model.tar.bz2" | sha256sum -c -
+          mv "$work/silero_vad.onnx" "$QUILL_MODELS_DIR/silero_vad.onnx"
           tar -xjf "$work/$model.tar.bz2" -C "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8" \
             --strip-components=1 --wildcards \
             '*/encoder.int8.onnx' '*/decoder.int8.onnx' '*/joiner.int8.onnx' '*/tokens.txt' \
