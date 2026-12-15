@@ -1,0 +1,63 @@
+name: Model mirror
+
+# Publishes the speech model files as the `models-1` release. Quill downloads
+# them from there first (server/quill_server/models.py), because the publisher
+# overwrites its own files when it re-exports a model. See server/MODELS.md.
+#
+# Every file must match server/models.sha256, or nothing is published. An
+# existing release is never changed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/models.yml"
+      - "server/models.sha256"
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  TAG: models-1
+  UPSTREAM: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+
+jobs:
+  mirror:
+    name: Publish the model files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Stop when the release exists
+        id: existing
+        run: |
+          if gh api "repos/$GH_REPO/releases/tags/$TAG" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release \`$TAG\` exists. Its files are never replaced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Download the files and check their digests
+        if: steps.existing.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          mkdir dist
+          while read -r _ name; do
+            curl -fsSL --retry 3 -o "dist/$name" "$UPSTREAM/$name"
+          done < server/models.sha256
+          (cd dist && sha256sum -c ../server/models.sha256)
+          cp server/models.sha256 dist/SHA256SUMS
+
+      - name: Publish the release
+        if: steps.existing.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+            --title "Speech models 1" --notes-file server/MODELS.md --latest=false
+          echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)." >> "$GITHUB_STEP_SUMMARY"

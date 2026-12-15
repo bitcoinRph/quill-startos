@@ -70,7 +70,7 @@ class AppState:
         )
         meetings = MeetingService(config, db, bus, webhooks, folders)
         models = ModelManager(config, fetch=fetch)
-        worker = RecognizerWorker(engine or build_engine(config, models))
+        worker = RecognizerWorker(engine or build_engine(config, models), idle_unload_s=config.asr_idle_unload_s)
         notes = Notes(config, db, meetings, notes_client)
         state = cls(
             config=config,

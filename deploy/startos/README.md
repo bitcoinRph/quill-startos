@@ -146,7 +146,7 @@ See [UPDATING.md](UPDATING.md) for version rules and `AGENTS.md` for repository 
 
 ```yaml
 package_id: quill
-upstream_version: server version in server/pyproject.toml (package 0.1.3:0)
+upstream_version: server version in server/pyproject.toml (package 0.1.3:1)
 image: quill (built from ../../server)
 architectures: [x86_64, aarch64]
 volumes:

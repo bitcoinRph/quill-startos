@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 import pytest
@@ -12,24 +13,33 @@ from botkit import TOKEN, Double, Recorder, build_double_app, chromium_path
 
 
 def _playwright_chromium() -> bool:
-    """True when Playwright's own Chromium build is installed (CI installs it)."""
-    from pathlib import Path
+    """True when Playwright can start its own headless Chromium.
 
+    It launches the browser the way the bot does. A check for the full
+    browser's binary would miss an install that has only the headless shell,
+    which is what the image and CI install.
+    """
     from playwright.sync_api import sync_playwright
 
     try:
         with sync_playwright() as p:
-            return Path(p.chromium.executable_path).exists()
+            p.chromium.launch(headless=True).close()
+            return True
     except Exception:
         return False
 
 
 def pytest_collection_modifyitems(config, items):
-    if chromium_path() is None and not _playwright_chromium():
-        skip = pytest.mark.skip(reason="no Chromium available")
-        for item in items:
-            if "browser" in item.keywords:
-                item.add_marker(skip)
+    if chromium_path() is not None or _playwright_chromium():
+        return
+    # CI sets this so a missing browser fails the run; skipped browser tests
+    # would look like a pass and prove nothing about the bot.
+    if os.environ.get("QUILL_REQUIRE_BROWSER"):
+        raise pytest.UsageError("QUILL_REQUIRE_BROWSER is set but no headless Chromium can start")
+    skip = pytest.mark.skip(reason="no Chromium available")
+    for item in items:
+        if "browser" in item.keywords:
+            item.add_marker(skip)
 
 
 def pytest_configure(config):

@@ -173,8 +173,11 @@ def get_transcript(
 ) -> Response:
     row = state.meetings.require(meeting_id)
     segs = transcripts.filter_segments(
-        state.meetings.segments(row["id"], by_seq=since_seq is not None),
-        since_seq=since_seq, start_ms=start_ms, end_ms=end_ms, speaker=speaker,
+        state.meetings.segments(
+            row["id"], since_seq=since_seq, by_seq=since_seq is not None, start_ms=start_ms, end_ms=end_ms,
+            with_words=format == "json",
+        ),
+        speaker=speaker,
     )  # fmt: skip
     if format == "json":
         doc = transcripts.canonical_json(segs, row["engine"] or "", row["model"] or "", row["updated_at"], with_seq=True)
@@ -207,7 +210,8 @@ async def meeting_events(
             sent = last or 0
             current = state.meetings.require(row["id"])
             yield {"event": "status", "data": json.dumps({"type": "status", "status": current["status"], "lag_ms": 0})}
-            for seg in state.meetings.segments(row["id"], since_seq=sent, by_seq=True) if last is not None else []:
+            replay = state.meetings.segments(row["id"], since_seq=sent, by_seq=True, with_words=False)
+            for seg in replay if last is not None else []:
                 sent = seg["seq"]
                 yield _sse_segment(seg)
             while True:

@@ -110,6 +110,7 @@ export default {
     105: 'No se puede acceder al endpoint de estado',
     106: 'Servicio Ollama en este servidor (experimental)',
     107: 'Un modelo con entrada de audio descargado en el servicio Ollama, por ejemplo gemma4:e2b o gemma4:e4b. Ollama devuelve texto sin tiempos por palabra, y un modelo de lenguaje puede reformular o inventar lo dicho: revisa las transcripciones importantes.',
+    108: 'No se pudo instalar el modelo de voz: ${error}',
   },
   de_DE: {
     0: 'Erlaubte Jitsi-Server',
@@ -220,6 +221,7 @@ export default {
     105: 'Der Health-Endpunkt ist nicht erreichbar',
     106: 'Ollama-Dienst auf diesem Server (experimentell)',
     107: 'Ein audiofähiges Modell, das im Ollama-Dienst geladen ist, zum Beispiel gemma4:e2b oder gemma4:e4b. Ollama liefert Text ohne Zeitstempel pro Wort, und ein Sprachmodell kann Gesagtes umformulieren oder erfinden: Prüfen Sie wichtige Transkripte.',
+    108: 'Das Sprachmodell konnte nicht installiert werden: ${error}',
   },
   pl_PL: {
     0: 'Dozwolone serwery Jitsi',
@@ -330,6 +332,7 @@ export default {
     105: 'Punkt końcowy health jest niedostępny',
     106: 'Usługa Ollama na tym serwerze (eksperymentalnie)',
     107: 'Model obsługujący dźwięk pobrany w usłudze Ollama, na przykład gemma4:e2b lub gemma4:e4b. Ollama zwraca tekst bez znaczników czasu dla słów, a model językowy może przeformułować lub zmyślić wypowiedź: sprawdzaj ważne transkrypcje.',
+    108: 'Nie udało się zainstalować modelu mowy: ${error}',
   },
   fr_FR: {
     0: 'Serveurs Jitsi autorisés',
@@ -440,5 +443,6 @@ export default {
     105: 'Le point de terminaison de santé est inaccessible',
     106: 'Service Ollama sur ce serveur (expérimental)',
     107: 'Un modèle capable de traiter l’audio, téléchargé dans le service Ollama, par exemple gemma4:e2b ou gemma4:e4b. Ollama renvoie du texte sans horodatage par mot, et un modèle de langage peut reformuler ou inventer des propos : vérifiez les transcriptions importantes.',
+    108: 'Le modèle vocal n’a pas pu être installé : ${error}',
   },
 } satisfies Record<string, LangDict>

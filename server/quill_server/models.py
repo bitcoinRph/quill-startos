@@ -25,7 +25,18 @@ from .config import Config
 log = logging.getLogger("quill.models")
 
 _ASR_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
-_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+# The publisher overwrites its release files when it re-exports a model, which
+# breaks a pinned digest. The mirror holds one fixed copy of each file (see
+# server/MODELS.md), so it goes first; the publisher is the fallback.
+_MIRROR = "https://github.com/bitcoinRph/quill-startos/releases/download/models-1/"
+_UPSTREAM = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+
+
+def _sources(name: str) -> tuple[str, ...]:
+    return (_MIRROR + name, _UPSTREAM + name)
+
+
+SETTLED_RETRY_S = 6 * 3600.0
 VAD_ID = "silero-vad"
 VAD_FILE = "silero_vad.onnx"
 
@@ -33,8 +44,10 @@ VAD_FILE = "silero_vad.onnx"
 @dataclass(frozen=True)
 class ModelSpec:
     id: str
-    url: str
-    sha256: str
+    urls: tuple[str, ...]  # tried in order
+    # Every digest known to be a good copy, newest first. Upstream re-exports
+    # its archives in place, so a model can have more than one valid file.
+    sha256: tuple[str, ...]
     size: int
     kind: str  # "archive" (tar.bz2 holding the ASR files) or "file"
 
@@ -44,22 +57,28 @@ MODELS: dict[str, ModelSpec] = {
     for s in (
         ModelSpec(
             "parakeet-tdt-0.6b-v3-int8",
-            _BASE + "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-            "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
-            487170055,
+            _sources("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"),
+            (
+                "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",  # re-export of 2026-12-14
+                "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
+            ),
+            488251891,
             "archive",
         ),
         ModelSpec(
             "parakeet-tdt-0.6b-v2-int8",
-            _BASE + "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-            "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
-            482468385,
+            _sources("sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"),
+            (
+                "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",  # re-export of 2026-11-07
+                "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
+            ),
+            482440461,
             "archive",
         ),
         ModelSpec(
             VAD_ID,
-            _BASE + VAD_FILE,
-            "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+            _sources(VAD_FILE),
+            ("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",),
             643854,
             "file",
         ),
@@ -71,12 +90,20 @@ class ModelError(Exception):
     pass
 
 
-class ChecksumError(ModelError):
+class SettledError(ModelError):
+    """A failure that the same request will repeat: retry rarely, each try is a full download."""
+
+
+class ChecksumError(SettledError):
     pass
 
 
-class UnsafeArchiveError(ModelError):
+class UnsafeArchiveError(SettledError):
     pass
+
+
+class SourceMissingError(SettledError):
+    """The source has no such file (HTTP 404)."""
 
 
 # (url) -> context manager yielding (content_length or None, iterator of byte chunks)
@@ -87,6 +114,8 @@ Fetch = Callable[[str], ContextManager[tuple[int | None, Iterator[bytes]]]]
 def http_fetch(url: str):
     with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(60, connect=20)) as client:
         with client.stream("GET", url) as resp:
+            if resp.status_code == 404:
+                raise SourceMissingError(f"not found: {url}")
             resp.raise_for_status()
             length = resp.headers.get("content-length")
             yield (int(length) if length else None), resp.iter_bytes(1 << 20)
@@ -207,7 +236,10 @@ class ModelManager:
                 with self._lock:
                     self._error = str(exc)
                     self._current = None
-                if self._stop.wait(delay):
+                # A wrong digest or a missing file will not fix itself in minutes,
+                # and every try can cost a download of about 490 MB.
+                wait = SETTLED_RETRY_S if isinstance(exc, SettledError) else delay
+                if self._stop.wait(wait):
                     return
                 delay = min(delay * 2, 300.0)
 
@@ -221,6 +253,33 @@ class ModelManager:
             self._current = None
 
     def install(self, spec: ModelSpec) -> None:
+        """Install from the first source that delivers a good copy.
+
+        When every source fails, the error decides how soon to try again. A
+        source that failed for a passing reason (network, server error) raises
+        that error, so the retry comes in minutes. Only when every source is
+        missing the file or serves a bad one is a :class:`SettledError` raised.
+        """
+        errors: list[Exception] = []
+        for url in spec.urls:
+            try:
+                self._install_from(spec, url)
+                return
+            except Exception as exc:
+                if self._stop.is_set():
+                    raise
+                log.warning("model %s: source failed (%s): %s", spec.id, url, exc)
+                errors.append(exc)
+        passing = [e for e in errors if not isinstance(e, SettledError)]
+        if passing:
+            raise passing[0]
+        if len(errors) == 1:
+            raise errors[0]
+        # Report the bad file, not the source that merely lacks one.
+        worst = next((e for e in errors if not isinstance(e, SourceMissingError)), errors[0])
+        raise type(worst)("; ".join(str(e) for e in errors))
+
+    def _install_from(self, spec: ModelSpec, url: str) -> None:
         root = self.config.models_dir
         work = root / ".partial"
         work.mkdir(parents=True, exist_ok=True)
@@ -228,8 +287,9 @@ class ModelManager:
         digest = hashlib.sha256()
         with self._lock:
             self._current, self._done, self._total = spec.id, 0, spec.size
+            self._error = None  # a new attempt is progress, not the last failure
         try:
-            with self._fetch(spec.url) as (length, chunks), open(part, "wb") as out:
+            with self._fetch(url) as (length, chunks), open(part, "wb") as out:
                 if length:
                     with self._lock:
                         self._total = length
@@ -240,10 +300,11 @@ class ModelManager:
                     digest.update(chunk)
                     with self._lock:
                         self._done += len(chunk)
-            if digest.hexdigest() != spec.sha256:
+            if digest.hexdigest() not in spec.sha256:
                 raise ChecksumError(
                     f"{spec.id}: SHA-256 mismatch (got {digest.hexdigest()[:12]}..., "
-                    f"expected {spec.sha256[:12]}...)"
+                    f"expected {' or '.join(d[:12] + '...' for d in spec.sha256)}). "
+                    "The publisher may have replaced the file: update Quill."
                 )
             if spec.kind == "file":
                 os.replace(part, self.vad_path)

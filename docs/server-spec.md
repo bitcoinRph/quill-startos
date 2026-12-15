@@ -56,6 +56,7 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_ASR_ENGINE` | `parakeet` | `parakeet` or `openai` |
 | `QUILL_ASR_MODEL` | `parakeet-tdt-0.6b-v3-int8` | or `parakeet-tdt-0.6b-v2-int8` (English only) |
 | `QUILL_ASR_THREADS` | `0` | 0 = `min(4, cpu_count)` |
+| `QUILL_ASR_IDLE_UNLOAD_SECONDS` | `600` | release the loaded model (about 1 GB of RAM) after this long without work; 0 = keep it loaded |
 | `QUILL_REMOTE_ASR_URL` | (empty) | base URL of an OpenAI-compatible engine, e.g. `http://openwhispr.startos:8081` |
 | `QUILL_REMOTE_ASR_KEY` | (empty) | Bearer for the remote engine |
 | `QUILL_REMOTE_ASR_MODEL` | `whisper-1` | `model` form field sent to it |
@@ -82,11 +83,28 @@ Downloaded on first start into `QUILL_MODELS_DIR`, verified by SHA-256 before
 extraction. A partially downloaded file never counts as installed. `GET
 /health` reports `model_ready`.
 
-| Id | URL | SHA-256 | Bytes |
+Each file has two sources, tried in order:
+
+1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-1/<file>`;
+2. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>`.
+
+The publisher replaces its files in place when it re-exports a model, so its
+copy can stop matching the pin at any time. The mirror holds one fixed copy
+and is never changed (see `server/MODELS.md`). `server/models.sha256` lists the
+mirrored digests, and the `Model mirror` workflow publishes the release from it.
+
+| Id | File | Accepted SHA-256 (mirrored copy first) | Bytes |
 |---|---|---|---|
-| `parakeet-tdt-0.6b-v3-int8` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 487170055 |
-| `parakeet-tdt-0.6b-v2-int8` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482468385 |
-| `silero-vad` | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
+| `parakeet-tdt-0.6b-v3-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` (export of 2026.12.14), `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 488251891 |
+| `parakeet-tdt-0.6b-v2-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` (export of 2026.11.07), `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482440461 |
+| `silero-vad` | `silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
+
+A file with any other digest is refused. When a source fails for a passing
+reason (network, server error) the download retries within minutes. When
+every source is missing the file or serves a wrong one, the server reports
+`model_error` and retries every six hours: each try can cost a full download.
+Both Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
+sherpa-onnx project (Apache-2.0); Silero VAD is MIT.
 
 The archive holds `encoder.int8.onnx`, `decoder.int8.onnx`,
 `joiner.int8.onnx`, `tokens.txt` (and `test_wavs/`, which can be discarded).
@@ -142,7 +160,7 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | POST | `/api/v1/auth/login` / `logout` | admin password -> cookie |
 | GET | `/api/v1/meetings` | list; filters `q`, `status`, `source`, `folder_id`, `created_after`, `created_before` |
 | POST | `/api/v1/meetings` | create (`title`, `source`, `attendees`) -> meeting in `scheduled` |
-| GET | `/api/v1/meetings/{id}` | `include=transcript,notes,tracks` |
+| GET | `/api/v1/meetings/{id}` | `include=transcript,notes,tracks,words` (`words` adds word timings to the transcript segments) |
 | PATCH | `/api/v1/meetings/{id}` | `title`, `user_notes_md`, `attendees`, `speakers` (rename map) |
 | DELETE | `/api/v1/meetings/{id}` | delete row and session directory |
 | POST | `/api/v1/meetings/{id}/stop` | end a live meeting -> `processing` |

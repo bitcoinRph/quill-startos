@@ -39,6 +39,7 @@ class Config:
     asr_engine: str = "parakeet"
     asr_model: str = "parakeet-tdt-0.6b-v3-int8"
     asr_threads: int = 0
+    asr_idle_unload_s: int = 600
     remote_asr_url: str = ""
     remote_asr_key: str = ""
     remote_asr_model: str = "whisper-1"
@@ -92,6 +93,7 @@ class Config:
             asr_engine=(e.get("QUILL_ASR_ENGINE") or d.asr_engine).lower(),
             asr_model=e.get("QUILL_ASR_MODEL") or d.asr_model,
             asr_threads=_int(e.get("QUILL_ASR_THREADS"), 0),
+            asr_idle_unload_s=_int(e.get("QUILL_ASR_IDLE_UNLOAD_SECONDS"), d.asr_idle_unload_s),
             remote_asr_url=e.get("QUILL_REMOTE_ASR_URL", "").rstrip("/"),
             remote_asr_key=e.get("QUILL_REMOTE_ASR_KEY", ""),
             remote_asr_model=e.get("QUILL_REMOTE_ASR_MODEL") or d.remote_asr_model,

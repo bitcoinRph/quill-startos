@@ -109,6 +109,7 @@ const dict = {
   'The health endpoint is not reachable': 105,
   'Ollama service on this server (experimental)': 106,
   'An audio-capable model pulled in the Ollama service, for example gemma4:e2b or gemma4:e4b. Ollama returns text without word timings, and a language model can reword or invent speech: check important transcripts.': 107,
+  'The speech model could not be installed: ${error}': 108,
 } as const
 
 /**

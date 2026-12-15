@@ -70,6 +70,8 @@ Backups include the `main` volume: the database, every meeting's audio, transcri
 - **The service will not start and asks for the admin password.** Run **Set Admin Password**.
 - **The browser recorder cannot capture a tab or the microphone.** Open the web app on an HTTPS address and use Chrome or Edge for tab audio.
 - **The bot says the host is not allowed.** Add the host to **Configure Jitsi Bot**. The match is exact and only `https` links work.
+- **The Speech Model check reports an integrity (SHA-256) error.** Neither download source served a model file that Quill accepts. Update Quill: each release lists the files it accepts.
+- **The first words after a quiet period arrive about 3 seconds late.** Quill unloads the speech model after 10 minutes without work, which frees about 1 GB of RAM. The next speech loads it again.
 - **Transcription is slow.** On a small CPU raise **CPU threads** in **Configure Transcription**, or send audio to the OpenWhispr service.
 - **Quill fails to start after choosing OpenWhispr or Ollama.** That service must be installed and running. StartOS shows the dependency on the Dashboard.
 - **Notes fail with a 409 error.** No notes LLM is set. Run **Configure Notes LLM**, or let an agent write the notes.
