@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from quill_server import models
 from quill_server.config import Config
 from quill_server.models import (
     VAD_ID,
@@ -40,7 +41,7 @@ def fetcher(blobs: dict[str, bytes]):
 
 
 def spec(model_id: str, blob: bytes, kind: str, sha: str | None = None) -> ModelSpec:
-    return ModelSpec(model_id, f"https://x/{model_id}", sha or hashlib.sha256(blob).hexdigest(), len(blob), kind)
+    return ModelSpec(model_id, f"https://x/{model_id}", (sha or hashlib.sha256(blob).hexdigest(),), len(blob), kind)
 
 
 def manager(tmp_path: Path, specs, blobs, **cfg) -> ModelManager:
@@ -73,6 +74,38 @@ def test_checksum_mismatch_never_installs(tmp_path):
         m.install(bad)
     assert not m.is_installed("asr") and not m.model_dir("asr").exists()
     assert not list((tmp_path / "models" / ".partial").iterdir())
+
+
+def test_any_listed_digest_is_accepted(tmp_path):
+    """Upstream replaces its archives in place, so a model can have several good digests."""
+    archive = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    good = hashlib.sha256(archive).hexdigest()
+    s = ModelSpec("asr", "https://x/asr", ("0" * 64, good), len(archive), "archive")
+    m = manager(tmp_path, [s], {"https://x/asr": archive}, asr_model="asr")
+    m.install(s)
+    assert m.is_installed("asr")
+
+
+def test_checksum_failure_is_not_downloaded_again_within_minutes(tmp_path, monkeypatch):
+    """Each retry costs a full download, and a wrong digest does not fix itself quickly."""
+    archive = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    bad = spec("asr", archive, "archive", sha="0" * 64)
+    fetches = []
+    base = fetcher({"https://x/asr": archive, f"https://x/{VAD_ID}": b"v"})
+
+    def counting(url):
+        fetches.append(url)
+        return base(url)
+
+    config = Config(models_dir=tmp_path / "models", data_dir=tmp_path / "data", asr_model="asr")
+    config.models_dir.mkdir(parents=True)
+    m = ModelManager(config, {"asr": bad, VAD_ID: spec(VAD_ID, b"v", "file")}, counting)
+    waits = []
+    monkeypatch.setattr(m._stop, "wait", lambda timeout: waits.append(timeout) or True)  # stop after the first wait
+    m._run()
+    assert fetches.count("https://x/asr") == 1
+    assert waits == [models.CHECKSUM_RETRY_S] and waits[0] >= 3600
+    assert "SHA-256 mismatch" in m.status()["model_error"]
 
 
 @pytest.mark.parametrize("evil", ["../evil.txt", "/etc/evil", "pkg/../../evil"])

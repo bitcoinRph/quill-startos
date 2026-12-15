@@ -26,6 +26,7 @@ log = logging.getLogger("quill.models")
 
 _ASR_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 _BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+CHECKSUM_RETRY_S = 6 * 3600.0
 VAD_ID = "silero-vad"
 VAD_FILE = "silero_vad.onnx"
 
@@ -34,7 +35,9 @@ VAD_FILE = "silero_vad.onnx"
 class ModelSpec:
     id: str
     url: str
-    sha256: str
+    # Every digest known to be a good copy, newest first. Upstream re-exports
+    # its archives in place, so a model can have more than one valid file.
+    sha256: tuple[str, ...]
     size: int
     kind: str  # "archive" (tar.bz2 holding the ASR files) or "file"
 
@@ -45,21 +48,27 @@ MODELS: dict[str, ModelSpec] = {
         ModelSpec(
             "parakeet-tdt-0.6b-v3-int8",
             _BASE + "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-            "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
-            487170055,
+            (
+                "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",  # re-export of 2026-12-14
+                "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
+            ),
+            488251891,
             "archive",
         ),
         ModelSpec(
             "parakeet-tdt-0.6b-v2-int8",
             _BASE + "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-            "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
-            482468385,
+            (
+                "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",  # re-export of 2026-11-07
+                "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
+            ),
+            482440461,
             "archive",
         ),
         ModelSpec(
             VAD_ID,
             _BASE + VAD_FILE,
-            "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+            ("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",),
             643854,
             "file",
         ),
@@ -207,7 +216,10 @@ class ModelManager:
                 with self._lock:
                     self._error = str(exc)
                     self._current = None
-                if self._stop.wait(delay):
+                # A wrong digest will not fix itself in minutes, and every try
+                # costs a download of about 490 MB: wait much longer for those.
+                wait = CHECKSUM_RETRY_S if isinstance(exc, ChecksumError) else delay
+                if self._stop.wait(wait):
                     return
                 delay = min(delay * 2, 300.0)
 
@@ -228,6 +240,7 @@ class ModelManager:
         digest = hashlib.sha256()
         with self._lock:
             self._current, self._done, self._total = spec.id, 0, spec.size
+            self._error = None  # a new attempt is progress, not the last failure
         try:
             with self._fetch(spec.url) as (length, chunks), open(part, "wb") as out:
                 if length:
@@ -240,10 +253,11 @@ class ModelManager:
                     digest.update(chunk)
                     with self._lock:
                         self._done += len(chunk)
-            if digest.hexdigest() != spec.sha256:
+            if digest.hexdigest() not in spec.sha256:
                 raise ChecksumError(
                     f"{spec.id}: SHA-256 mismatch (got {digest.hexdigest()[:12]}..., "
-                    f"expected {spec.sha256[:12]}...)"
+                    f"expected {' or '.join(d[:12] + '...' for d in spec.sha256)}). "
+                    "The publisher may have replaced the file: update Quill."
                 )
             if spec.kind == "file":
                 os.replace(part, self.vad_path)
