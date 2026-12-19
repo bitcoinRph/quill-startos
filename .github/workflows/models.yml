@@ -1,13 +1,14 @@
 name: Model mirror
 
-# Publishes the speech model files as the `models-2` release. Quill downloads
+# Publishes the speech model files as the `models-3` release. Quill downloads
 # them from there first (server/quill_server/models.py), because the publisher
 # overwrites its own files when it re-exports a model. See server/MODELS.md.
 #
-# models-2 carries every file of models-1 plus the two speaker models (voice and segmentation). The files that
-# models-1 already holds are copied from it, never from the publisher, which may
-# have replaced them since. Every file must match server/models.sha256, or
-# nothing is published. An existing release is never changed.
+# models-3 carries every file of models-2 plus the small English model
+# (parakeet-tdt-110m-en-int8). The files that models-2 already holds are copied
+# from it, never from the publisher, which may have replaced them since; only
+# the new archive comes from the publisher. Every file must match
+# server/models.sha256, or nothing is published. An existing release is never changed.
 on:
   workflow_dispatch:
   push:
@@ -21,8 +22,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TAG: models-2
-  PREVIOUS: models-1
+  TAG: models-3
+  PREVIOUS: models-2
   UPSTREAM: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
   # The publisher's tag really is spelled "recongition".
   UPSTREAM_SPEAKERS: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models
@@ -56,11 +57,15 @@ jobs:
           mkdir dist
           previous="https://github.com/$GH_REPO/releases/download/$PREVIOUS"
           while read -r _ name; do
+            # The previous release first (a file it holds is never re-fetched from
+            # the publisher), then the file's own publisher URL. The new archive is
+            # not in the previous release: that 404 falls through to the publisher.
             case "$name" in
-              nemo_en_titanet_*) sources=("$UPSTREAM_SPEAKERS/$name") ;;
-              sherpa-onnx-pyannote-segmentation-*) sources=("$UPSTREAM_SEGMENTATION/$name") ;;
-              *) sources=("$previous/$name" "$UPSTREAM/$name") ;;
+              nemo_en_titanet_*) publisher="$UPSTREAM_SPEAKERS/$name" ;;
+              sherpa-onnx-pyannote-segmentation-*) publisher="$UPSTREAM_SEGMENTATION/$name" ;;
+              *) publisher="$UPSTREAM/$name" ;;
             esac
+            sources=("$previous/$name" "$publisher")
             ok=false
             for url in "${sources[@]}"; do
               if curl -fsSL --retry 3 -o "dist/$name" "$url" \
@@ -78,5 +83,5 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
-            --title "Speech models 2" --notes-file server/MODELS.md --latest=false
+            --title "Speech models 3" --notes-file server/MODELS.md --latest=false
           echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)." >> "$GITHUB_STEP_SUMMARY"

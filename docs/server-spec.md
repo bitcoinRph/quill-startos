@@ -91,10 +91,11 @@ Downloaded on first start into `QUILL_MODELS_DIR`, verified by SHA-256 before
 extraction. A partially downloaded file never counts as installed. `GET
 /health` reports `model_ready`.
 
-Each file has two sources, tried in order:
+Each file has three sources, tried in order:
 
-1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-1/<file>`;
-2. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>`.
+1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-3/<file>`;
+2. the previous mirror release, `models-2` (it holds every file except the small model, and serves while `models-3` is not yet published);
+3. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>` (other publisher tags for the speaker files).
 
 The publisher replaces its files in place when it re-exports a model, so its
 copy can stop matching the pin at any time. The mirror holds one fixed copy
@@ -105,14 +106,27 @@ mirrored digests, and the `Model mirror` workflow publishes the release from it.
 |---|---|---|---|
 | `parakeet-tdt-0.6b-v3-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` (export of 2026.12.14), `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 488251891 |
 | `parakeet-tdt-0.6b-v2-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` (export of 2026.11.07), `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482440461 |
+| `parakeet-tdt-110m-en-int8` | `sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2` | `f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b` | 108035095 |
 | `silero-vad` | `silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
 
 A file with any other digest is refused. When a source fails for a passing
 reason (network, server error) the download retries within minutes. When
 every source is missing the file or serves a wrong one, the server reports
 `model_error` and retries every six hours: each try can cost a full download.
-Both Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
-sherpa-onnx project (Apache-2.0); Silero VAD is MIT.
+The two 0.6B Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
+sherpa-onnx project (Apache-2.0); Silero VAD is MIT. `parakeet-tdt-110m-en-int8`
+is NVIDIA's `parakeet-tdt_ctc-110m` (English, 36,000 hours of training data,
+punctuation and capitals) exported by sherpa-onnx; NVIDIA lists it under
+CC BY 4.0 on its model card (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m).
+It is meant for servers short of RAM (`QUILL_ASR_MODEL=parakeet-tdt-110m-en-int8`).
+
+Measured on FLEURS en_us dev (197 utterances, 32 minutes), 4 vCPU, same pipeline for all:
+
+| Id | Word error rate | Speed | Model memory |
+|---|---|---|---|
+| `parakeet-tdt-0.6b-v3-int8` (default, 25 languages) | 7.22% | 21x real time at 4 threads, 343 CPU-seconds | 792 MB |
+| `parakeet-tdt-0.6b-v2-int8` (English) | 6.98% | 18x at 4 threads | 776 MB |
+| `parakeet-tdt-110m-en-int8` (English) | 8.41% | 40x at 4 threads; 29x at one thread, 67 CPU-seconds | 194 MB |
 
 The archive holds `encoder.int8.onnx`, `decoder.int8.onnx`,
 `joiner.int8.onnx`, `tokens.txt` (and `test_wavs/`, which can be discarded).

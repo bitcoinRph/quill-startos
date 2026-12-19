@@ -27,15 +27,19 @@ log = logging.getLogger("quill.models")
 _ASR_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 # The publisher overwrites its release files when it re-exports a model, which
 # breaks a pinned digest. The mirror holds one fixed copy of each file (see
-# server/MODELS.md), so it goes first; the publisher is the fallback.
-_MIRROR = "https://github.com/bitcoinRph/quill-startos/releases/download/models-2/"
+# server/MODELS.md), so it goes first; the publisher is the fallback. A mirror
+# release is never changed: models-3 holds every file of models-2 plus the small
+# model, so models-2 stays as the second source (it also covers the time before
+# models-3 is published, when the first URL answers 404).
+_MIRROR = "https://github.com/bitcoinRph/quill-startos/releases/download/models-3/"
+_MIRROR_PREVIOUS = "https://github.com/bitcoinRph/quill-startos/releases/download/models-2/"
 _UPSTREAM = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 # The publisher's tag really is spelled "recongition".
 _UPSTREAM_SPEAKERS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
 
 
 def _sources(name: str, upstream: str = _UPSTREAM) -> tuple[str, ...]:
-    return (_MIRROR + name, upstream + name)
+    return (_MIRROR + name, _MIRROR_PREVIOUS + name, upstream + name)
 
 
 SETTLED_RETRY_S = 6 * 3600.0
@@ -91,6 +95,14 @@ MODELS: dict[str, ModelSpec] = {
                 "157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad",
             ),
             482440461,
+            "archive",
+        ),
+        # NVIDIA parakeet-tdt_ctc-110m (English, 36,000 hours), exported by sherpa-onnx: for servers short of RAM.
+        ModelSpec(
+            "parakeet-tdt-110m-en-int8",
+            _sources("sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2"),
+            ("f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b",),
+            108035095,
             "archive",
         ),
         ModelSpec(

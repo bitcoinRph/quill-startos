@@ -106,7 +106,8 @@ The REST API lives at `/api/v1` on the same address, with an OpenAPI document at
   - Ollama returns text only. Quill keeps the timing of each speech segment, but not of each word.
   - A language model writes the text. It can reword, skip or invent speech, and the audio itself can steer it. Check important transcripts.
   - On a server without a GPU it is usually much slower than the built-in engine.
-- **Configure Transcription** also offers Parakeet v2 (English only) and any other OpenAI-compatible transcription server. A server outside your network receives your audio.
+- **Configure Transcription** also offers Parakeet v2 (English only), Parakeet 110M and any other OpenAI-compatible transcription server. A server outside your network receives your audio.
+- **Low-memory model.** Parakeet 110M is for servers that are short of RAM. It understands English only, uses about a quarter of the memory of the other built-in models and makes somewhat more mistakes. Quill downloads it on first start after you choose it (about 110 MB).
 - **Configure Notes LLM** also accepts any OpenAI-compatible chat server. A remote one receives your transcripts.
 
 With no notes LLM, an MCP agent writes the notes itself and saves them to the meeting.
