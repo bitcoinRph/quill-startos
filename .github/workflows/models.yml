@@ -4,7 +4,7 @@ name: Model mirror
 # them from there first (server/quill_server/models.py), because the publisher
 # overwrites its own files when it re-exports a model. See server/MODELS.md.
 #
-# models-2 carries every file of models-1 plus the speaker model. The files that
+# models-2 carries every file of models-1 plus the two speaker models (voice and segmentation). The files that
 # models-1 already holds are copied from it, never from the publisher, which may
 # have replaced them since. Every file must match server/models.sha256, or
 # nothing is published. An existing release is never changed.
@@ -26,6 +26,7 @@ env:
   UPSTREAM: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
   # The publisher's tag really is spelled "recongition".
   UPSTREAM_SPEAKERS: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models
+  UPSTREAM_SEGMENTATION: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models
 
 jobs:
   mirror:
@@ -57,6 +58,7 @@ jobs:
           while read -r _ name; do
             case "$name" in
               nemo_en_titanet_*) sources=("$UPSTREAM_SPEAKERS/$name") ;;
+              sherpa-onnx-pyannote-segmentation-*) sources=("$UPSTREAM_SEGMENTATION/$name") ;;
               *) sources=("$previous/$name" "$UPSTREAM/$name") ;;
             esac
             ok=false

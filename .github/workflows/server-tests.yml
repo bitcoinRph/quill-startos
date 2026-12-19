@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QUILL_MODELS_DIR }}
-          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-titanet-ad4a1802-testwav
+          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-titanet-ad4a1802-seg-24615ee8-testwav
 
       - name: Download and verify the speech models
         if: steps.models.outputs.cache-hit != 'true'
@@ -75,6 +75,16 @@ jobs:
           curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
             || curl -fsSL --retry 3 -o "$work/$name" "$speakers/$name"
           grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
+
+          # The segmentation model (splits mixed tracks by speaker), an archive holding model.onnx.
+          seg=sherpa-onnx-pyannote-segmentation-3-0
+          curl -fsSL --retry 3 -o "$work/$seg.tar.bz2" "$mirror/$seg.tar.bz2" \
+            || curl -fsSL --retry 3 -o "$work/$seg.tar.bz2" \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/$seg.tar.bz2"
+          grep -F "  $seg.tar.bz2" server/models.sha256 | (cd "$work" && sha256sum -c -)
+          mkdir -p "$QUILL_MODELS_DIR/pyannote-segmentation-3-0"
+          tar -xjf "$work/$seg.tar.bz2" -C "$QUILL_MODELS_DIR/pyannote-segmentation-3-0" \
+            --strip-components=1 "$seg/model.onnx"
 
           mv "$work/silero_vad.onnx" "$QUILL_MODELS_DIR/silero_vad.onnx"
           mv "$work/$name" "$QUILL_MODELS_DIR/$name"

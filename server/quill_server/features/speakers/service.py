@@ -6,6 +6,11 @@ utterance waits for it, tens of milliseconds, before its segment is stored.
 Meetings that were not live (uploads, finalization) use a second, lower-priority
 thread (``quill-voice-batch``), so a long upload cannot hold a live segment back.
 Each thread builds its own ONNX session with one intra-op thread.
+
+Finalizing a meeting runs the diarization pipeline over every system and upload
+track on the batch thread (about 8 to 14 times faster than real time with one
+ONNX thread, and the whole track in memory: see ``diarize.py``). Live
+segments keep the labels the live pass gave them until then.
 """
 
 from __future__ import annotations
@@ -17,18 +22,23 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
 from ...errors import ApiError, bad_request, conflict, not_found
 from ...live import VOICE_MIN_MS, VoiceTag
-from ...models import SPEAKER_ID
+from ...models import SEGMENTATION_ID, SPEAKER_ID
+from ...audio import AudioError, iter_pcm16
+from ...storage import AUDIO_EXTENSIONS
 from ...util import iso, new_id
 from .audio import read_spans, track_spans
+from .diarize import MAX_AUDIO_S, Diarizer, SherpaDiarizer
 from .embedder import Embedder, SherpaEmbedder
-from .labeling import MIXED_KINDS, Decision, Item, decide
+from .labeling import MIXED_KINDS, Decision, Item, Speaker, decide, decide_speakers
 from .matching import LiveClusters, best_match, mean_embedding, normalize
+from .splitting import Timeline, split_segment
 from .store import SegmentVoice, Store, Voice
 
 if TYPE_CHECKING:
@@ -40,6 +50,59 @@ DEFAULT_THRESHOLD = 0.5
 _SETTINGS_TTL_S = 2.0
 
 
+@dataclass
+class _Diarization:
+    """What the diarization pass found: per track, who spoke when (on the session clock)."""
+
+    timelines: dict[str, Timeline] = field(default_factory=dict)  # track id -> turns, speaker = a key below
+    vectors: dict[int, np.ndarray] = field(default_factory=dict)  # key -> the speaker's mean voice vector
+    first_ms: dict[int, int] = field(default_factory=dict)  # key -> when the speaker first talks
+    groups: dict[int, int] = field(default_factory=dict)  # key -> the stored file it was found in
+
+
+@dataclass
+class _Out:
+    """A segment (or the part of one) as it will be stored."""
+
+    track_id: str
+    speaker: str
+    start_ms: int
+    end_ms: int
+    text: str
+    words: list[dict[str, Any]] | None
+    row: SegmentVoice | None  # its voice data, keyed by the old seq until it is stored
+
+
+_FILE_ATTEMPTS = 4
+
+
+def _readable(path: Path) -> Path:
+    """The stored audio file as it is now.
+
+    Housekeeping turns a finished ``x.wav`` into ``x.ogg`` (writing the new file before it removes the old one),
+    and it starts when the transcript is ready, just as this feature does. So a path taken from the track row
+    a moment ago may name a file that is gone, and its Opus twin is the same audio.
+    """
+    if path.is_file():
+        return path
+    for ext in AUDIO_EXTENSIONS:
+        twin = path.with_suffix("." + ext)
+        if twin.is_file():
+            return twin
+    return path
+
+
+def _with_audio(path: Path, read: Callable[[Path], Any]) -> Any:
+    """``read(path)``, retried a few times against the file's current name (see :func:`_readable`)."""
+    for attempt in range(_FILE_ATTEMPTS):
+        try:
+            return read(_readable(path))
+        except (AudioError, OSError):
+            if attempt == _FILE_ATTEMPTS - 1:
+                raise
+            time.sleep(0.4 * (attempt + 1))
+
+
 def _lower_priority() -> None:
     """Batch embedding yields the CPU to live work (per-thread nice on Linux; best effort)."""
     try:
@@ -49,10 +112,13 @@ def _lower_priority() -> None:
 
 
 class SpeakerService:
-    def __init__(self, state: "AppState", embedder: Embedder | None = None) -> None:
+    def __init__(self, state: "AppState", embedder: Embedder | None = None, diarizer: Diarizer | None = None) -> None:
         self.state = state
         self.store = Store(state.db)
         self.embedder: Embedder = embedder or SherpaEmbedder(lambda: state.models.speaker_model_path)
+        self.diarizer: Diarizer = diarizer or SherpaDiarizer(
+            lambda: state.models.segmentation_model_path, lambda: state.models.speaker_model_path
+        )
         self._live_pool = ThreadPoolExecutor(1, thread_name_prefix="quill-voice")
         self._batch_pool = ThreadPoolExecutor(1, thread_name_prefix="quill-voice-batch", initializer=_lower_priority)
         self._clusters: dict[str, LiveClusters] = {}
@@ -60,6 +126,21 @@ class SpeakerService:
         self._voices: list[Voice] | None = None
         self._settings: tuple[float, bool, float] = (0.0, True, DEFAULT_THRESHOLD)
         self._maintainer: asyncio.Task | None = None
+        self._problems: dict[str, list[str]] = {}  # meeting id -> why identification could not do everything
+
+    # --- what went wrong, for the API (not only the log) ---
+
+    def _problem(self, meeting_id: str, reason: str) -> None:
+        reasons = self._problems.setdefault(meeting_id, [])
+        if reason not in reasons:
+            reasons.append(reason)
+        while len(self._problems) > 50:  # a long-running server keeps the latest meetings only
+            self._problems.pop(next(iter(self._problems)))
+
+    def identification(self, meeting_id: str) -> dict[str, Any]:
+        """How the last identification of a meeting went: ``ok``, or the reasons it could not do everything."""
+        reasons = list(self._problems.get(meeting_id, []))
+        return {"ok": not reasons, "problems": reasons}
 
     # --- settings and status ---
 
@@ -87,7 +168,16 @@ class SpeakerService:
         ready = enabled and self.embedder.ready()
         if enabled and not ready and model["state"] == "off":
             model = {**model, "state": "missing"}
-        return {"enabled": enabled, "ready": ready, "model": model, "match_threshold": self.threshold}
+        seg = self.state.models.optional_status(SEGMENTATION_ID)
+        if enabled and not self.diarizer.ready() and seg["state"] == "off":
+            seg = {**seg, "state": "missing"}
+        return {
+            "enabled": enabled, "ready": ready, "model": model, "match_threshold": self.threshold,
+            # Without the segmentation model, mixed tracks are labelled per utterance instead of per speaker turn.
+            "diarization": {"ready": ready and self.diarizer.ready(), "model": seg},
+            # Why recent meetings were not fully identified (meeting id -> reasons); the log says it too.
+            "problems": {mid: list(reasons) for mid, reasons in self._problems.items()},
+        }  # fmt: skip
 
     def require_ready(self) -> None:
         """Raises 409 with the reason when voice identification cannot run now."""
@@ -102,6 +192,9 @@ class SpeakerService:
 
     def can_embed(self) -> bool:
         return self.enabled and self.embedder.ready()
+
+    def can_diarize(self) -> bool:
+        return self.can_embed() and self.diarizer.ready()
 
     @staticmethod
     def is_mixed(kind: str) -> bool:
@@ -222,6 +315,8 @@ class SpeakerService:
         row = self.state.meetings.row(meeting_id)
         if row is None or row["source"] == "import" or not self.can_embed():
             self.forget(meeting_id)
+            if row is not None and row["source"] != "import" and self.enabled:
+                self._problem(row["id"], "the voice model is not installed yet: speakers were not identified")
             return
         try:
             await self.identify(meeting_id)
@@ -246,7 +341,7 @@ class SpeakerService:
         self.store.drop_segment_voices(meeting_id, stale)
         return {seq: sv for seq, sv in existing.items() if seq not in set(stale)}
 
-    def _embed_from_audio(self, directory: Path, tracks: dict[str, dict[str, Any]], todo: list[dict[str, Any]]) -> dict[int, np.ndarray]:
+    def _embed_from_audio(self, meeting_id: str, directory: Path, tracks: dict[str, dict[str, Any]], todo: list[dict[str, Any]]) -> dict[int, np.ndarray]:
         """Batch thread: embed each utterance from the stored audio of its track."""
         out: dict[int, np.ndarray] = {}
         by_track: dict[str, list[tuple[int, int, int]]] = {}
@@ -258,13 +353,17 @@ class SpeakerService:
                 continue
             for path, spans in track_spans(directory, track["segments"], utterances).items():
                 try:
-                    for seq, samples in read_spans(path, spans):
+                    def read(p: Path, spans=spans) -> list[tuple[int, np.ndarray]]:
+                        return list(read_spans(p, spans))
+
+                    for seq, samples in _with_audio(path, read):
                         if len(samples) >= VOICE_MIN_MS * 16:
                             vec = self._embed_sync(samples)
                             if vec is not None:
                                 out[seq] = vec
-                except Exception as exc:  # audio deleted by retention, or compressed under our feet
+                except Exception as exc:  # audio deleted by retention, or unreadable
                     log.info("no audio to identify voices in %s: %s", path.name, exc)
+                    self._problem(meeting_id, f"the audio of track {track_id!r} could not be read ({path.name}: {exc})")
         return out
 
     async def embed_missing(self, meeting_id: str) -> int:
@@ -279,7 +378,7 @@ class SpeakerService:
         tracks = {t["id"]: t for t in meetings.tracks(row["id"])}
         directory = meetings.session_path(row)
         loop = asyncio.get_running_loop()
-        found = await loop.run_in_executor(self._batch_pool, self._embed_from_audio, directory, tracks, todo)
+        found = await loop.run_in_executor(self._batch_pool, self._embed_from_audio, row["id"], directory, tracks, todo)
         by_seq = {s["seq"]: s for s in todo}
         with self.state.db.transaction():
             for seq, vec in found.items():
@@ -289,56 +388,185 @@ class SpeakerService:
                 )
         return len(found)
 
+    def _load_track_file(self, path: Path) -> np.ndarray | None:
+        """A whole stored file as float32, or None when it is longer than the pipeline is run on."""
+        chunks: list[np.ndarray] = []
+        total = 0
+        for chunk in iter_pcm16(path):
+            total += len(chunk)
+            if total > MAX_AUDIO_S * 16000:
+                return None
+            chunks.append(chunk)
+        return np.concatenate(chunks).astype(np.float32) / 32768.0 if chunks else None
+
+    def _speaker_vector(self, samples: np.ndarray, turns: list[Any]) -> np.ndarray | None:
+        """The mean voice vector of one diarized speaker, from up to a dozen of their longest turns."""
+        longest = sorted(turns, key=lambda t: t.start_ms - t.end_ms)[:12]
+        vectors = []
+        for t in longest:
+            piece = samples[t.start_ms * 16 : min(t.end_ms, t.start_ms + 20000) * 16]
+            if len(piece) >= VOICE_MIN_MS * 16 and (vec := self._embed_sync(piece)) is not None:
+                vectors.append(vec)
+        if not vectors:  # only short turns: join them
+            joined = np.concatenate([samples[t.start_ms * 16 : t.end_ms * 16] for t in turns]) if turns else samples[:0]
+            if len(joined) >= VOICE_MIN_MS * 16 and (vec := self._embed_sync(joined[: 20000 * 16])) is not None:
+                vectors.append(vec)
+        return mean_embedding(vectors) if vectors else None
+
+    def _diarize_tracks(self, meeting_id: str, directory: Path, tracks: dict[str, dict[str, Any]]) -> _Diarization:
+        """Batch thread: who speaks when in each system and upload track. A track that fails is left out."""
+        from .diarize import Turn
+
+        out = _Diarization()
+        key = 0
+        group = 0
+        for track in tracks.values():
+            if track["kind"] not in MIXED_KINDS:
+                continue
+            turns_of_track: list[Turn] = []
+            for f in track["segments"]:
+                path = directory / f["file"]
+                group += 1
+                try:
+                    samples = _with_audio(path, self._load_track_file)
+                    if samples is None:
+                        log.info("not diarizing %s: longer than %d s", path.name, MAX_AUDIO_S)
+                        self._problem(meeting_id, f"{path.name} is longer than {MAX_AUDIO_S / 3600:g} h: labelled by utterance")
+                        continue
+                    turns = self.diarizer.diarize(samples)
+                    by_speaker: dict[int, list[Turn]] = {}
+                    for t in turns:
+                        by_speaker.setdefault(t.speaker, []).append(t)
+                    offset = f.get("start_offset_ms", 0)
+                    for local, own in sorted(by_speaker.items(), key=lambda kv: kv[1][0].start_ms):
+                        vec = self._speaker_vector(samples, own)
+                        if vec is None:
+                            continue  # too little speech to tell who it is: the words go to a neighbour
+                        key -= 1
+                        out.vectors[key] = vec
+                        out.first_ms[key] = own[0].start_ms + offset
+                        out.groups[key] = group
+                        turns_of_track += [Turn(t.start_ms + offset, t.end_ms + offset, key) for t in own]
+                    del samples
+                except Exception as exc:  # audio deleted by retention, ffmpeg or the model failing
+                    log.warning("diarization of %s failed: %s", path.name, exc)
+                    self._problem(meeting_id, f"speaker diarization of {path.name} failed ({exc}): labelled by utterance")
+            if turns_of_track:
+                out.timelines[track["id"]] = Timeline(turns_of_track)
+        return out
+
+    @staticmethod
+    def _ours(seg: dict[str, Any], prev: SegmentVoice | None, track: dict[str, Any] | None) -> bool:
+        """Whether the segment still carries the name this feature (or its track) gave it: if not, a person renamed it."""
+        if prev is not None and prev.label is not None:
+            return seg["speaker"] == prev.label
+        return track is None or seg["speaker"] == track["speaker"]
+
     async def identify(self, meeting_id: str) -> None:
-        """Match every utterance to a stored voice, cluster the rest, and rename the speakers to match."""
+        """Match every speaker to a stored voice, number the rest, and rename the speakers to match.
+
+        System and upload tracks are diarized (split by speaker turn) when the segmentation model is there,
+        and a segment that holds two speakers is cut in two. Without it, whole utterances are clustered.
+        """
         meetings = self.state.meetings
         row = meetings.require(meeting_id)
+        loop = asyncio.get_running_loop()
         async with self._lock(row["id"]):
+            self._problems.pop(row["id"], None)
             await self.embed_missing(row["id"])
-            segments = self._segments(row["id"])
+            segments = meetings.segments(row["id"], with_words=True)
             tracks = {t["id"]: t for t in meetings.tracks(row["id"])}
             vectors = self.store.segment_voices(row["id"])
+            diar = _Diarization()
+            if self.can_diarize():
+                diar = await loop.run_in_executor(
+                    self._batch_pool, self._diarize_tracks, row["id"], meetings.session_path(row), tracks
+                )
+                mixed = {s["track_id"] for s in segments if tracks.get(s["track_id"], {}).get("kind") in MIXED_KINDS}
+                if mixed - set(diar.timelines):
+                    # Numbers must mean one thing across the meeting: if one track cannot be diarized, none is.
+                    diar = _Diarization()
+            elif self.enabled and not self.diarizer.ready():
+                self._problem(row["id"], "the segmentation model is not installed: labelled by utterance")
             items = [
                 Item(s["seq"], tracks[s["track_id"]]["kind"] if s["track_id"] in tracks else "participant",
                      s["start_ms"], vectors[s["seq"]].vector)
-                for s in segments if s["seq"] in vectors
+                for s in segments if s["seq"] in vectors and s["track_id"] not in diar.timelines
             ]  # fmt: skip
             voices = [(v.id, v.name, v.vector) for v in self.store.voices()]
-            decisions = await asyncio.get_running_loop().run_in_executor(
-                self._batch_pool, decide, items, voices, self.threshold
-            )
-            changed = self._apply(row["id"], segments, vectors, decisions)
+            speakers = [Speaker(k, diar.groups[k], diar.first_ms[k], vec) for k, vec in diar.vectors.items()]
+            decisions = await loop.run_in_executor(self._batch_pool, decide, items, voices, self.threshold)
+            decisions.update(decide_speakers(speakers, voices, self.threshold))
+            changed = self._apply(row["id"], segments, tracks, vectors, decisions, diar)
             if changed and row["status"] == "ready":
                 meetings.write_files(row["id"])
             self.state.bus.publish(row["id"], {"type": "speakers", "meeting_id": row["id"]})
 
+    def _plan(
+        self, segments: list[dict[str, Any]], tracks: dict[str, dict[str, Any]], vectors: dict[int, SegmentVoice],
+        decisions: dict[int, Decision], diar: _Diarization,
+    ) -> list[list[_Out]]:  # fmt: skip
+        """What each segment becomes: itself relabelled, or (on a diarized track) one segment per speaker turn."""
+        plan: list[list[_Out]] = []
+        for seg in segments:
+            track, prev = tracks.get(seg["track_id"]), vectors.get(seg["seq"])
+            base = (seg["track_id"], seg["start_ms"], seg["end_ms"], seg["text"], seg.get("words"))
+            if not self._ours(seg, prev, track):
+                plan.append([_Out(*base[:1], seg["speaker"], *base[1:], prev)])
+                continue
+            if seg["track_id"] in diar.timelines:
+                outs = []
+                for p in split_segment(seg["start_ms"], seg["end_ms"], seg["text"], seg.get("words"), diar.timelines[seg["track_id"]]):
+                    d = decisions.get(p.speaker) if p.speaker is not None else None
+                    row = (
+                        SegmentVoice(0, diar.vectors[p.speaker], d.voice_id, d.cluster, p.start_ms, p.end_ms, d.label)
+                        if d is not None and d.label is not None
+                        else None
+                    )
+                    outs.append(_Out(seg["track_id"], d.label if row else seg["speaker"], p.start_ms, p.end_ms, p.text, p.words, row))
+                plan.append(outs)
+                continue
+            d = decisions.get(seg["seq"])
+            speaker, row = seg["speaker"], prev
+            if d is not None and prev is not None:
+                label = d.label if d.label is not None else prev.label
+                speaker = d.label if d.label is not None else speaker
+                row = SegmentVoice(prev.seq, prev.vector, d.voice_id, d.cluster, seg["start_ms"], seg["end_ms"], label)
+            plan.append([_Out(*base[:1], speaker, *base[1:], row)])
+        return plan
+
     def _apply(
-        self, meeting_id: str, segments: list[dict[str, Any]], vectors: dict[int, SegmentVoice],
-        decisions: dict[int, Decision],
+        self, meeting_id: str, segments: list[dict[str, Any]], tracks: dict[str, dict[str, Any]],
+        vectors: dict[int, SegmentVoice], decisions: dict[int, Decision], diar: _Diarization,
     ) -> bool:  # fmt: skip
-        """Store the decisions and rename segments, leaving alone any name the user typed since."""
-        db = self.state.db
-        changed = False
+        """Store the decisions and rename (or split) segments, leaving alone any name the user typed since."""
+        db, meetings = self.state.db, self.state.meetings
+        plan = self._plan(segments, tracks, vectors, decisions, diar)
+        split = any(len(outs) > 1 for outs in plan)
+        changed = split
         with db.transaction():
-            for seg in segments:
-                decision, prev = decisions.get(seg["seq"]), vectors.get(seg["seq"])
-                if decision is None or prev is None:
-                    continue
-                label = prev.label
-                # The speaker still carries the label this feature gave it (or none was ever given):
-                # it is ours to change. Anything else was renamed by hand.
-                if decision.label is not None and (prev.label is None or seg["speaker"] == prev.label):
-                    if seg["speaker"] != decision.label:
+            if split:
+                flat = sorted((o for outs in plan for o in outs), key=lambda o: (o.start_ms, o.end_ms))
+                meetings.replace_segments(
+                    meeting_id,
+                    [{"track_id": o.track_id, "speaker": o.speaker, "start_ms": o.start_ms, "end_ms": o.end_ms,
+                      "text": o.text, "words": o.words} for o in flat],
+                    filter_text=False,  # the text was filtered when it was first stored
+                )  # fmt: skip
+                self.store.drop_segment_voices(meeting_id, list(vectors))
+                for seq, o in enumerate(flat, start=1):
+                    if o.row is not None:
+                        self.store.put_segment_voice(meeting_id, SegmentVoice(
+                            seq, o.row.vector, o.row.voice_id, o.row.cluster, o.start_ms, o.end_ms, o.row.label))  # fmt: skip
+            else:
+                for seg, (out,) in zip(segments, plan):
+                    if out.speaker != seg["speaker"]:
                         db.execute(
-                            "UPDATE segments SET speaker=? WHERE meeting_id=? AND seq=?",
-                            (decision.label, meeting_id, seg["seq"]),
+                            "UPDATE segments SET speaker=? WHERE meeting_id=? AND seq=?", (out.speaker, meeting_id, seg["seq"])
                         )
                         changed = True
-                    label = decision.label
-                self.store.put_segment_voice(
-                    meeting_id,
-                    SegmentVoice(seg["seq"], prev.vector, decision.voice_id, decision.cluster, seg["start_ms"], seg["end_ms"], label),
-                )  # fmt: skip
+                    if out.row is not None:
+                        self.store.put_segment_voice(meeting_id, replace(out.row, seq=seg["seq"]))
             if changed:
                 db.execute("UPDATE meetings SET updated_at=? WHERE id=?", (iso(), meeting_id))
         return changed
@@ -354,6 +582,7 @@ class SpeakerService:
             try:
                 if self.enabled:
                     self.state.models.want(SPEAKER_ID)
+                    self.state.models.want(SEGMENTATION_ID)
             except Exception:
                 log.exception("speaker model request failed")
             await asyncio.sleep(30)

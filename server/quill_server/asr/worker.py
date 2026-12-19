@@ -27,13 +27,19 @@ from . import AsrEngine, EngineError, Utterance
 log = logging.getLogger("quill.asr")
 
 LIVE, OFFLINE, PARTIAL = 0, 1, 2
+# After a partial that took d seconds no partial may start for d * K seconds, so partial decoding uses
+# at most 1/(K+1) of the thread. A running decode cannot be interrupted: this bounds how often a final
+# can meet one, and so the latency partials add.
+PARTIAL_DUTY_K = 5.0
 _STOP = object()
 
 
 class RecognizerWorker:
-    def __init__(self, engine: AsrEngine, idle_unload_s: float = 0) -> None:
+    def __init__(self, engine: AsrEngine, idle_unload_s: float = 0, partial_duty_k: float = PARTIAL_DUTY_K) -> None:
         """``idle_unload_s`` of 0 keeps the model loaded forever."""
         self.engine = engine
+        self._duty_k = partial_duty_k
+        self._partial_not_before = 0.0  # time.monotonic() before which no partial starts
         self._idle_unload_s = idle_unload_s
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._counter = itertools.count()
@@ -91,11 +97,12 @@ class RecognizerWorker:
         """Queue a partial decode for ``key`` (a track), or return None.
 
         None means: final work is waiting, or the previous partial for this key
-        is decoding right now. A partial still waiting in the queue is replaced,
+        is decoding right now, or the duty-cycle pause after the last partial has not ended
+        (it applies across tracks). A partial still waiting in the queue is replaced,
         so a slow thread never works through stale audio.
         """
         with self._lock:
-            if self._finals > 0:
+            if self._finals > 0 or time.monotonic() < self._partial_not_before:
                 self._stats["partial_skipped"] += 1
                 return None
             old = self._partials.get(key)
@@ -157,14 +164,21 @@ class RecognizerWorker:
                 fut.set_exception(EngineError("shutting down"))
                 return
             started = time.perf_counter()
+            result: list[Utterance] = []
+            error: BaseException | None = None
             try:
-                fut.set_result(self.engine.transcribe(samples, language))
+                result = self.engine.transcribe(samples, language)
             except BaseException as exc:  # surfaced to the awaiting caller
                 log.warning("transcription failed: %s", exc)
-                fut.set_exception(exc)
-            finally:
-                elapsed = time.perf_counter() - started
-                kind = "partial" if priority >= PARTIAL else "final"
-                with self._lock:
-                    self._stats[f"{kind}_jobs"] += 1
-                    self._stats[f"{kind}_s"] += elapsed
+                error = exc
+            elapsed = time.perf_counter() - started
+            kind = "partial" if priority >= PARTIAL else "final"
+            with self._lock:  # booked before the future resolves, so a caller reading it sees the pause
+                self._stats[f"{kind}_jobs"] += 1
+                self._stats[f"{kind}_s"] += elapsed
+                if kind == "partial":
+                    self._partial_not_before = time.monotonic() + elapsed * self._duty_k
+            if error is not None:
+                fut.set_exception(error)
+            else:
+                fut.set_result(result)

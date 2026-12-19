@@ -60,11 +60,54 @@ class ToneEmbedder:
         return matching.normalize(vec)
 
 
+class ToneDiarizer:
+    """Turns of the tone "voices": 100 ms windows named by their loudest tone, joined across short gaps."""
+
+    def __init__(self) -> None:
+        self.is_ready = True
+        self.calls = 0
+        self.fail = False
+
+    def ready(self) -> bool:
+        return self.is_ready
+
+    def diarize(self, samples: np.ndarray) -> list:
+        from quill_server.features.speakers.diarize import Turn
+
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("diarizer exploded")
+        window = RATE // 10
+        names = list(VOICES)
+        labels: list[int | None] = []
+        for i in range(0, len(samples) - window + 1, window):
+            chunk = samples[i : i + window]
+            if np.abs(chunk).max() < 0.05:
+                labels.append(None)
+                continue
+            spectrum = np.abs(np.fft.rfft(chunk))
+            freqs = np.fft.rfftfreq(window, 1 / RATE)
+            power = [spectrum[(freqs > f * 0.8) & (freqs < f * 1.2)].sum() for f in VOICES.values()]
+            labels.append(int(np.argmax(power)))
+        turns: list[Turn] = []
+        for n, who in enumerate(labels):
+            if who is None:
+                continue
+            if turns and turns[-1].speaker == who and turns[-1].end_ms == n * 100:
+                turns[-1] = Turn(turns[-1].start_ms, (n + 1) * 100, who)
+            else:
+                turns.append(Turn(n * 100, (n + 1) * 100, who))
+        assert names  # the tone names are the speaker numbers: A=0, B=1, C=2
+        return turns
+
+
 @pytest.fixture
 def speakers_client(make_client):
     client = make_client()
     service = state_of(client).features["speakers"]
     service.embedder = ToneEmbedder()
+    service.diarizer = ToneDiarizer()
+    service.diarizer.is_ready = False  # utterance clustering unless a test turns diarization on
     return client, service
 
 
