@@ -361,6 +361,14 @@ build step, no CDN (everything vendored or hand-written). Views:
 - Settings: API keys (create shows the secret once), webhooks, templates,
   status (engine, model download state, queue), MCP and agent setup snippets.
 
+Release 0.2 replaced this UI. Its views and routes are in
+[quill-0.2.md](quill-0.2.md) section 7.
+
+Responses for the web UI carry `Content-Security-Policy` (scripts and frames
+from this server and the hosts in `QUILL_JITSI_DOMAINS` only, no inline
+script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer`. API, MCP and bot-page responses do not.
+
 The recorder uses an AudioWorklet to produce 16 kHz PCM16 and the protocol in
 section 6. Capture needs a secure context (HTTPS). It works in Chromium-based
 browsers for tab audio, and in all current browsers for mic-only.
@@ -421,13 +429,13 @@ Speakr is AGPL-3.0, so Quill reuses its ideas only, never its code.
 
 | # | Item | Notes |
 |---|---|---|
-| 1 | Ask across meetings in the web UI *(Speakr "Inquire")* | Chat over search hits with cited timestamps, through the configured LLM. Agents already do this over MCP. |
+| 1 | Ask across meetings in the web UI *(Speakr "Inquire")* | **Done in 0.2 (Ask Quill).** Chat over search hits with cited timestamps, through the configured LLM. Agents already do this over MCP. |
 | 2 | Prompts per folder and per tag *(Speakr)* | A folder or tag selects the note template. Several tags stack their instructions in a fixed order. |
-| 3 | Speaker diarization for single-track uploads | sherpa-onnx speaker diarization (pyannote segmentation 3.0 ONNX + speaker embedding), CPU, no Hugging Face token. Fills `diarization_label`. |
-| 4 | Speaker library with voice profiles *(Speakr)* | Store speaker embeddings, suggest names for new meetings. Needs item 3. |
-| 5 | Sharing and public links *(Speakr)* | Read-only links per meeting with expiry, view or edit rights, revocable. |
+| 3 | Speaker diarization for single-track uploads | **Done in 0.2.** sherpa-onnx speaker diarization (pyannote segmentation 3.0 ONNX + speaker embedding), CPU, no Hugging Face token. Fills `diarization_label`. |
+| 4 | Speaker library with voice profiles *(Speakr)* | **Done in 0.2. A voice is stored only on request.** Store speaker embeddings, suggest names for new meetings. Needs item 3. |
+| 5 | Sharing and public links *(Speakr)* | **View links are done in 0.2. Edit rights are open.** Read-only links per meeting with expiry, view or edit rights, revocable. |
 | 6 | Multiple users and single sign-on *(Speakr)* | Local users, then OIDC. Granola `owner` and `attribution` follow the user. |
 | 7 | More exports and auto-export *(Speakr)* | `.docx` export, and auto-export of notes and transcripts as Markdown to a folder (for example an Obsidian vault). |
-| 8 | Calendar auto-join | Read an ICS or CalDAV feed, send the bot to Jitsi links at the start time, fill `calendar_event`. |
+| 8 | Calendar auto-join | **Done in 0.2 for ICS feeds. CalDAV is open.** Read an ICS or CalDAV feed, send the bot to Jitsi links at the start time, fill `calendar_event`. |
 | 9 | Jigasi transcription backend | Accept per-participant audio from a Jigasi in Jitsi's Skynet streaming protocol, as an alternative to the bot. |
 | 10 | Tags and retention policies per folder *(Speakr)* | Retention by folder or tag, not only globally. |

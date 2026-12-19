@@ -81,6 +81,25 @@ def test_spa_fallback_and_api_404s_stay_json(tmp_path, make_client):
     assert client.get("/openapi.json", headers=anon).json()["info"]["title"] == "Quill"
 
 
+def test_the_web_ui_carries_security_headers_and_the_api_does_not(tmp_path, make_client):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<h1>quill ui</h1>")
+    client = make_client(web_dir=web, jitsi_domains=("meet.example.com", "jitsi.example.org"))
+    for path in ("/", "/meetings/not_abc"):
+        headers = client.get(path).headers
+        policy = dict(part.split(" ", 1) for part in headers["content-security-policy"].split("; "))
+        assert policy["script-src"] == "'self' https://meet.example.com https://jitsi.example.org"
+        assert policy["frame-src"] == "'self' https://meet.example.com https://jitsi.example.org"
+        assert policy["default-src"] == "'self'" and policy["object-src"] == "'none'" and policy["frame-ancestors"] == "'none'"
+        assert "unsafe" not in policy["script-src"]
+        assert headers["x-content-type-options"] == "nosniff" and headers["x-frame-options"] == "DENY"
+        assert headers["referrer-policy"] == "no-referrer"
+    # The policy is for the UI. API answers, and the API docs page with its own scripts, stay as they were.
+    assert "content-security-policy" not in client.get("/health").headers
+    assert "content-security-policy" not in client.get("/docs").headers
+
+
 def test_no_web_dir_is_fine(tmp_path, make_client):
     client = make_client(web_dir=tmp_path / "absent")
     assert client.get("/").status_code == 404 and client.get("/health").status_code == 200
