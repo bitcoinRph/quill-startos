@@ -221,6 +221,15 @@ def test_partials_stream_before_the_final_and_are_never_stored(make_client):
 
 
 @requires_vad
+def test_vocabulary_corrections_apply_to_partial_text(make_client):
+    client = make_client(engine=PartialEngine())
+    assert client.post("/api/v1/vocabulary", json={"heard": "fake chunk", "written": "Real Chunk"}).status_code == 201
+    msgs, _, _ = run_session(client, speech_pcm())
+    partials = [m["text"] for m in msgs if m["type"] == "partial"]
+    assert partials and all(t.startswith("Real Chunk") and "fake chunk" not in t for t in partials)
+
+
+@requires_vad
 def test_partials_can_be_turned_off(make_client):
     client = make_client(engine=PartialEngine(), extras={"LIVE_PARTIALS": "false"})
     msgs, _, tool_text = run_session(client, speech_pcm(), hold_s=2.4, wait_s=1.0)
