@@ -71,10 +71,11 @@ class ToneDiarizer:
     def ready(self) -> bool:
         return self.is_ready
 
-    def diarize(self, samples: np.ndarray) -> list:
+    def diarize(self, samples: np.ndarray, threads: int = 1) -> list:
         from quill_server.features.speakers.diarize import Turn
 
         self.calls += 1
+        self.last_threads = threads
         if self.fail:
             raise RuntimeError("diarizer exploded")
         window = RATE // 10

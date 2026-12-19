@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import ctypes
-import gc
 import threading
 from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
+from ..util import return_freed_memory
 from . import EngineError, Utterance, Word
 
 if TYPE_CHECKING:
@@ -55,15 +54,6 @@ def words_from_tokens(
     return words
 
 
-def _return_freed_memory() -> None:
-    """glibc keeps freed model memory in its arenas unless asked to trim them."""
-    gc.collect()
-    try:
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except (OSError, AttributeError):  # not glibc: nothing to trim
-        pass
-
-
 class ParakeetEngine:
     name = "parakeet"
     supports_partials = True  # local and cheap enough to re-decode an utterance every 1.5 s
@@ -101,7 +91,7 @@ class ParakeetEngine:
             if self._recognizer is None:
                 return
             self._recognizer = None
-        _return_freed_memory()
+        return_freed_memory()
 
     def transcribe(self, samples: np.ndarray, language: str | None = None) -> list[Utterance]:
         if len(samples) < _MIN_SAMPLES:
