@@ -27,12 +27,12 @@ def test_bot_routes_with_manager(make_client):
     r = client.post("/api/v1/bot/join", json={"url": "https://meet.example.com/standup", "title": "Standup", "password": "pw"})
     assert r.status_code == 201
     meeting = r.json()
-    assert meeting["source"] == "bot" and meeting["bot"] == {"state": "starting", "error": None}
+    assert meeting["source"] == "bot" and meeting["bot"] == {"state": "starting", "error": None, "paused": False, "reconnecting": False}
     assert bot.joins == [("https://meet.example.com/standup", "Standup", None, "pw")]
 
     bot.bots[meeting["id"]].update(state="failed", error="lobby denied")
     got = client.get(f"/api/v1/meetings/{meeting['id']}").json()
-    assert got["bot"] == {"state": "failed", "error": "lobby denied"}
+    assert got["bot"] == {"state": "failed", "error": "lobby denied", "paused": False, "reconnecting": False}
     listed = client.get("/api/v1/bot").json()
     assert listed["enabled"] is True and listed["domains"] == ["meet.example.com"] and listed["bots"][0]["state"] == "failed"
 

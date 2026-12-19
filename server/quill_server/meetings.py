@@ -266,7 +266,8 @@ class MeetingService:
         ]
         return self.hooks.filter("speaker_stats", stats, meeting_id) if self.hooks is not None else stats
 
-    def view(self, row: Row, include: Sequence[str] = ()) -> Row:
+    def view(self, row: Row, include: Sequence[str] = (), *, stats: bool = False) -> Row:
+        """``stats`` adds ``speaker_stats``: two more queries, so lists leave it out."""
         out: Row = {
             "id": row["id"],
             "title": row["title"],
@@ -280,7 +281,6 @@ class MeetingService:
             "calendar_url": row["calendar_url"],
             "attendees": json.loads(row["attendees_json"]),
             "speakers": self.speakers(row["id"]),
-            "speaker_stats": self.speaker_stats(row["id"]),
             "folder_ids": [f["id"] for f in self.folders.of_meeting(row["id"])],
             "has_user_notes": bool(row["user_notes_md"]),
             "has_ai_notes": bool(row["ai_notes_md"]),
@@ -290,6 +290,8 @@ class MeetingService:
             "capture_status": row["capture_status"],
             "error": row["error"],
         }
+        if stats:
+            out["speaker_stats"] = self.speaker_stats(row["id"])
         if "notes" in include:
             out["user_notes_md"] = row["user_notes_md"]
             out["ai_notes_md"] = row["ai_notes_md"]

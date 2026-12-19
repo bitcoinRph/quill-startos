@@ -199,7 +199,12 @@ class AppState:
             return None
         for entry in self.bot.list():
             if entry.get("meeting_id") == meeting_id:
-                return {"state": entry.get("state"), "error": entry.get("error")}
+                return {
+                    "state": entry.get("state"),
+                    "error": entry.get("error"),
+                    "paused": bool(entry.get("paused")),
+                    "reconnecting": bool(entry.get("reconnecting")),
+                }
         return None
 
     def health(self) -> dict[str, Any]:

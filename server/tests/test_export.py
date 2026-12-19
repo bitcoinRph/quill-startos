@@ -140,9 +140,10 @@ def test_the_zip_is_produced_while_it_is_read_not_built_first(client, monkeypatc
     monkeypatch.setattr(state.meetings, "row", lambda mid: loaded.append(mid) or real_row(mid))
     stream = export.stream_export(state, None)
     first = next(stream)
-    assert first and len(loaded) < len(ids) // 2  # the first piece left after reading the first meeting or two
+    # Sets, not counts: a background task of another feature may read a meeting row too.
+    assert first and len(set(loaded)) < len(ids) // 2  # the first piece left after reading the first meeting or two
     rest = b"".join(stream)
-    assert len(loaded) == 25
+    assert set(loaded) == set(ids)
     assert zipfile.ZipFile(io.BytesIO(first + rest)).testzip() is None
 
 
