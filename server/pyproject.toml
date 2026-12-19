@@ -21,6 +21,8 @@ dependencies = [
   "soundfile==0.14.0",
   "mcp==2.3.0",
   "playwright==1.64.1",
+  "icalendar==7.3.3",
+  "recurring-ical-events==3.10.3",
 ]
 
 [project.optional-dependencies]
