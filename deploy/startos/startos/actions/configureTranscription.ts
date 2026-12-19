@@ -104,7 +104,7 @@ export const inputSpec = InputSpec.of({
   engine: Value.union({
     name: i18n('Speech engine'),
     description: i18n(
-      'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.\n\nParakeet 110M (English, low memory): English only. Uses about 200 MB of RAM instead of about 800 MB, and about one fifth of the CPU. It makes somewhat more mistakes than the larger models. The download is about 110 MB.',
+      'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.\n\nParakeet 110M (English, low memory): English only. Uses about 200 MB of RAM instead of about 800 MB, and about one third of the CPU. It makes somewhat more mistakes than the larger models. The download is about 110 MB.',
     ),
     default: 'parakeet-v3',
     variants: engineVariants,

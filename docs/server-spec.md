@@ -127,9 +127,9 @@ Measured on FLEURS en_us dev (197 utterances, 32 minutes), 4 vCPU, same pipeline
 
 | Id | Word error rate | Speed | Model memory |
 |---|---|---|---|
-| `parakeet-tdt-0.6b-v3-int8` (default, 25 languages) | 7.22% | 21x real time at 4 threads, 343 CPU-seconds | 792 MB |
+| `parakeet-tdt-0.6b-v3-int8` (default, 25 languages) | 7.22% (7.56% at one thread) | 21x real time at 4 threads; 8.5x at one thread, 226 CPU-seconds | 792 MB |
 | `parakeet-tdt-0.6b-v2-int8` (English) | 6.98% | 18x at 4 threads | 776 MB |
-| `parakeet-tdt-110m-en-int8` (English) | 8.41% | 40x at 4 threads; 29x at one thread, 67 CPU-seconds | 194 MB |
+| `parakeet-tdt-110m-en-int8` (English) | 8.41% | 40x at 4 threads; 27 to 29x at one thread, 67 to 72 CPU-seconds | 194 MB |
 
 The archive holds `encoder.int8.onnx`, `decoder.int8.onnx`,
 `joiner.int8.onnx`, `tokens.txt` (and `test_wavs/`, which can be discarded).

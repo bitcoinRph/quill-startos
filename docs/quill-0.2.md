@@ -436,3 +436,119 @@ No real LLM (tests and the end-to-end run used a scripted one), no real
 Jitsi server (the bot tests use a fake conference page), no real calendar,
 Slack or SMTP service, no browser other than Chromium, and no install on
 StartOS. The sample for speaker separation is small.
+
+## 11. Speed, accuracy and memory pass
+
+This pass measured the server first and changed only what the measurements
+supported. All numbers are from the 4-vCPU x86_64 sandbox (shared machine,
+2026.12.19). Accuracy is word error rate (WER) on FLEURS `en_us` read speech,
+scored with the Whisper English text normalizer. It is not a meeting
+benchmark: see 11.6.
+
+### 11.1 What changed
+
+- **Input gain before the voice detector** (`InputGain` in `audio.py`,
+  `QUILL_INPUT_GAIN`, default on). Silero VAD misses speech, or starts a cut
+  late, when the input is below about -30 dBFS. A cut that starts inside a
+  word can decode to empty text. The gain raises a quiet input to a level of
+  0.2 (99th percentile of each 100 ms slice), never attenuates, stops at
+  +40 dB, and releases with a 5 s half-life so a pause does not pump the
+  noise. The recognizer gets the same raised samples.
+- **Speaker models return their memory.** The embedder is one shared
+  extractor that is released after 60 s without a call. The diarization
+  pipeline is built for one run and dropped after it. Before, each of two
+  threads kept its own copies for the life of the process.
+- **Diarization threads.** A finalizing track uses `min(4, cpus)` ONNX
+  threads when no meeting is live, and one thread when a meeting is live.
+- **Low-memory English model** `parakeet-tdt-110m-en-int8` (section 3 of
+  `server-spec.md`, **Configure Transcription** in the package).
+
+### 11.2 Accuracy
+
+FLEURS `en_us` test split, 647 utterances, 106 minutes, default model,
+the server's own `SpeechCutter`. This split was not used to choose anything.
+
+| Pipeline | WER | Substitutions / deletions / insertions | Utterances with no text |
+|---|---|---|---|
+| Server, gain off (0.2.0 before this pass) | 15.61% | 543 / 1,365 / 309 | 16 |
+| Server, gain on | 7.42% | 473 / 213 / 368 | 1 |
+| Whole utterance to the recognizer, no VAD (reference) | 6.77% | 492 / 146 / 324 | 0 |
+
+Many FLEURS clips are very quiet (-50 to -66 dBFS RMS), which is why the gap
+is large. Level sweep on 99 dev utterances, each set to a peak of -6 dBFS and
+then attenuated:
+
+| Attenuation | Gain off | Gain on |
+|---|---|---|
+| 0 dB | 6.77% | 6.81% |
+| -20 dB | 9.40% | 7.20% |
+| -40 dB | 26.39% | 6.29% |
+
+At a normal level the gain changes nothing that matters (6.77% against
+6.81%). Noise: synthetic white, pink and hum noise at -30, -50 and -70 dBFS
+gave no cuts with the gain on or off. A 76 s real background recording gave
+at most 3 cuts with the gain on, all with empty text or "Yeah.", and up to 6
+cuts ("Uh.") with the gain off.
+
+### 11.3 Speed and model choice
+
+FLEURS dev, 197 utterances, 32 minutes, server pipeline with gain:
+
+| Model | WER | Speed | Memory of the loaded model |
+|---|---|---|---|
+| `parakeet-tdt-0.6b-v3-int8` (default) | 7.22% at 4 threads, 7.56% at 1 | 21× real time at 4 threads, 8.5× at 1 | 792 MB |
+| `parakeet-tdt-0.6b-v2-int8` | 6.98% | 18× at 4 threads | 776 MB |
+| `parakeet-tdt-110m-en-int8` | 8.41% | 40× at 4 threads, 27 to 29× at 1 | 194 MB |
+
+At one thread on this set the default model used 226 CPU-seconds and the
+110M model 72: about one third. The default model gave a different WER at
+1 and at 4 threads (7.56% and 7.22%, about 14 words of 4,100), so a
+difference of that size between two rows is not a result.
+
+Default model on a 564 s meeting recording (438 s of speech): 7.2× real time
+at 1 thread, 11.8× at 2, 13.7 to 15.7× at 4. Diarization of the same file:
+70.2 s at 1 thread, 55.1 s at 2, 44.2 s at 4, with the same 3 speakers and
+129 turns.
+
+### 11.4 Memory
+
+Whole server process, proportional set size (PSS), one 9.4-minute upload
+with speaker identification, ASR idle unload set to 20 s for the test:
+
+| Point | Before | After, default model | After, 110M model |
+|---|---|---|---|
+| Idle after start | 99 to 100 MB | 93 MB | 93 MB |
+| Peak during the upload | 1,316 to 1,465 MB | 1,256 MB | 683 MB |
+| Idle after the work | 489 MB, never returned | 135 MB | 122 MB |
+
+The peak is the recognizer (about 0.8 to 0.9 GB for the 0.6B models) plus the
+diarization pipeline (about 0.3 GB on this file). They overlap only at the
+end of a transcription. `QUILL_ASR_IDLE_UNLOAD_SECONDS` (default 600) sets
+how long the recognizer stays loaded after its last work.
+
+### 11.5 Tried and rejected
+
+- **Batch decoding** (`decode_streams`, 4 cuts at a time): 21.7× against
+  15.7×, but 340 MB more peak memory, and the text of about 15% of the cuts
+  changed. Rejected.
+- **Padding each cut with earlier audio**: 12.25% WER alone, and no gain on
+  top of the input gain (7.41% against 7.41%). Not built.
+- **Normalizing each cut after the VAD**: 16.29% against 16.43%. The loss is
+  in the VAD, not in the recognizer.
+- **VAD silence of 0.3 s instead of 0.5 s**: 9.77% against 7.22%. A silence
+  of 0.8 s gave 7.02%, inside the noise of 197 utterances, and it delays
+  every live segment by 0.3 s. Kept at 0.5 s.
+- **`MALLOC_ARENA_MAX=2`**: 481 MB against 489 MB idle. No effect. The fix is
+  to drop the model objects and trim the heap.
+
+### 11.6 Limits
+
+- FLEURS is read speech from one speaker per clip. No public meeting corpus
+  (AMI, for example) was reachable from the build network, so there is no
+  WER for overlapping speech, far-field microphones or real meeting noise.
+- No number here compares Quill with Granola or any other product. None was
+  measured.
+- The 110M model was measured on English only, and its licence was not
+  re-checked (see `server/MODELS.md`).
+- All timings come from a shared 4-vCPU machine and vary between runs.
+- Nothing was installed on StartOS.
