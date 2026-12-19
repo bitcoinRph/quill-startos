@@ -144,7 +144,8 @@ async def test_mcp_end_to_end_over_http(live_server):
         async with Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
             assert client.server_info.name == "quill"
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert set(tools) == {
+            # Feature plugins add tools of their own (docs/quill-0.2.md section 8): the core ones must all be there.
+            assert set(tools) >= {
                 "list_meetings", "get_meeting", "get_transcript", "search_meetings", "join_meeting", "leave_meeting",
                 "get_live_transcript", "save_notes", "generate_notes", "list_templates", "get_status",
             }  # fmt: skip

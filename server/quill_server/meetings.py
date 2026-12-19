@@ -254,6 +254,18 @@ class MeetingService:
         )
         return [r["speaker"] for r in rows]
 
+    def speaker_stats(self, meeting_id: str) -> list[Row]:
+        """Per speaker: talk time, segment count and (filled in by the speakers feature) the stored voice."""
+        rows = self.db.query(
+            "SELECT speaker, SUM(end_ms - start_ms) AS talk_ms, COUNT(*) AS segments FROM segments "
+            "WHERE meeting_id=? GROUP BY speaker ORDER BY MIN(start_ms)",
+            (meeting_id,),
+        )
+        stats = [
+            {"speaker": r["speaker"], "talk_ms": r["talk_ms"], "segments": r["segments"], "voice_id": None} for r in rows
+        ]
+        return self.hooks.filter("speaker_stats", stats, meeting_id) if self.hooks is not None else stats
+
     def view(self, row: Row, include: Sequence[str] = ()) -> Row:
         out: Row = {
             "id": row["id"],
@@ -268,6 +280,7 @@ class MeetingService:
             "calendar_url": row["calendar_url"],
             "attendees": json.loads(row["attendees_json"]),
             "speakers": self.speakers(row["id"]),
+            "speaker_stats": self.speaker_stats(row["id"]),
             "folder_ids": [f["id"] for f in self.folders.of_meeting(row["id"])],
             "has_user_notes": bool(row["user_notes_md"]),
             "has_ai_notes": bool(row["ai_notes_md"]),
