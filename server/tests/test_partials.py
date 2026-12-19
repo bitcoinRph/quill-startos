@@ -332,3 +332,72 @@ def test_the_final_segment_retires_its_partial_but_not_the_next_utterances(sessi
         assert track.partial is None and meeting.drain()[-1]["text"] == ""  # no final will clear it, so say so
 
     client.portal.call(body_async(body))
+
+
+# --- bounding the cost of partials ---
+
+
+class SlowEngine(FakeEngine):
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+
+    def transcribe(self, samples, language=None):
+        time.sleep(self.delay)
+        return super().transcribe(samples, language)
+
+
+def test_a_partial_earns_a_pause_of_k_times_its_decode_time_for_every_track():
+    w = RecognizerWorker(SlowEngine(0.2), partial_duty_k=5)
+    w.start()
+    try:
+        first = w.submit_partial("t1", audio(2.0))
+        assert first is not None
+        first.result(5)
+        # 0.2 s decoded, so nothing may start for about 1 s, whichever track asks.
+        assert w.submit_partial("t1", audio(2.0)) is None and w.submit_partial("t2", audio(2.0)) is None
+        assert w.stats()["partial_skipped"] == 2
+        time.sleep(1.1)
+        again = w.submit_partial("t2", audio(2.0))
+        assert again is not None
+        again.result(5)
+        assert w.stats()["partial_s"] == pytest.approx(0.4, abs=0.15)
+    finally:
+        w.stop()
+
+
+def test_a_final_is_not_delayed_by_the_pause_and_partials_do_not_count_toward_it():
+    w = RecognizerWorker(SlowEngine(0.05), partial_duty_k=5)
+    w.start()
+    try:
+        w.submit_partial("t1", audio(2.0)).result(5)  # type: ignore[union-attr]
+        started = time.monotonic()
+        w.submit(audio(1.0), priority=LIVE).result(5)
+        assert time.monotonic() - started < 0.3  # finals never wait for the pause
+    finally:
+        w.stop()
+
+
+def test_an_utterance_longer_than_the_bound_gets_no_new_partial(session):
+    from types import SimpleNamespace
+
+    from quill_server import live as livemod
+    from quill_server.audio import Cut
+
+    client, make = session
+    meeting, track, _ = make()
+    asked: list[int] = []
+    state_of(client).hub.worker.submit_partial = lambda key, samples, **kw: asked.append(len(samples))  # type: ignore[method-assign]
+
+    def utterance(seconds: float):
+        n = int(16000 * seconds)
+        return SimpleNamespace(fed=n, in_progress=lambda: Cut(0, np.zeros(n, dtype=np.int16)))
+
+    async def go() -> None:
+        for seconds in (1.0, 2.0, 8.0, 8.5, 15.0):
+            track.cutter = utterance(seconds)  # type: ignore[assignment]
+            track.next_partial_at = 0
+            meeting._maybe_partial(track)
+
+    client.portal.call(go)
+    assert asked == [32000, 128000] and livemod.PARTIAL_MAX_MS == 8000

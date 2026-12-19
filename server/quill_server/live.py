@@ -41,6 +41,10 @@ MAX_FRAME_BYTES = 256 * 1024
 # about 1.5 s the recognizer is often wrong, which would flicker on screen.
 PARTIAL_EVERY_MS = 1500
 PARTIAL_MIN_MS = 1500
+# A longer utterance gets no new partials (the last one stays until its final): a decode grows with the
+# audio, and a final can meet it. Stitching a short window's text onto a frozen prefix was tried and
+# dropped 17% of the words at the joins, so it was not shipped.
+PARTIAL_MAX_MS = 8000
 # An utterance shorter than this gets no voice embedding (3.2).
 VOICE_MIN_MS = 1000
 # The embedding thread is shared by every meeting; one stuck call must not hold
@@ -377,7 +381,7 @@ class LiveMeeting:
         if hub.worker.pending():  # final work waits: do not even copy the audio
             return
         cut = track.cutter.in_progress()
-        if cut is None or cut.duration_ms < PARTIAL_MIN_MS:
+        if cut is None or not PARTIAL_MIN_MS <= cut.duration_ms <= PARTIAL_MAX_MS:
             return
         fut = hub.worker.submit_partial((self.id, track.id), cut.samples)
         if fut is None:  # the last partial still decodes: try again on the next frame
