@@ -657,3 +657,20 @@ def test_mcp_tool_lists_upcoming_meetings(api):
 
     state.db.execute("DELETE FROM calendar_events")
     assert tool() == "no upcoming meetings"
+
+
+async def test_the_mcp_tool_is_served_over_http(live_server):
+    import httpx2
+    from mcp.client import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    from .conftest import API_KEY
+
+    base, state = live_server
+    http = httpx2.AsyncClient(headers={"Authorization": f"Bearer {API_KEY}"})
+    async with http:
+        async with Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert "list_upcoming_meetings" in tools and "join_meeting" in tools["list_upcoming_meetings"].description
+            result = await client.call_tool("list_upcoming_meetings", {"limit": 3})
+            assert not result.is_error and result.content[0].text == "no calendar feeds are configured"
