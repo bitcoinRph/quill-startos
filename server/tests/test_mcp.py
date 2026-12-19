@@ -144,10 +144,10 @@ async def test_mcp_end_to_end_over_http(live_server):
         async with Client(streamable_http_client(f"{base}/mcp", http_client=http)) as client:
             assert client.server_info.name == "quill"
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert set(tools) == {
+            assert {  # a subset: features add tools of their own
                 "list_meetings", "get_meeting", "get_transcript", "search_meetings", "join_meeting", "leave_meeting",
                 "get_live_transcript", "save_notes", "generate_notes", "list_templates", "get_status",
-            }  # fmt: skip
+            } <= set(tools)  # fmt: skip
             assert "next_offset" in tools["get_transcript"].description
             assert "next_seq" in tools["get_live_transcript"].description
             listing = await client.call_tool("list_meetings", {"query": "budget"})
