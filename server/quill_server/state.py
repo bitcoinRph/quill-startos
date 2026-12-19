@@ -112,7 +112,7 @@ class AppState:
         return state
 
     def cutter_factory(self) -> SpeechCutter:
-        return SpeechCutter(self.models.vad_path)
+        return SpeechCutter(self.models.vad_path, gain=self.config.input_gain)
 
     # --- lifecycle ---
 

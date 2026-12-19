@@ -77,6 +77,11 @@ class Config:
     def threads(self) -> int:
         return self.asr_threads if self.asr_threads > 0 else min(4, os.cpu_count() or 1)
 
+    @property
+    def input_gain(self) -> bool:
+        """QUILL_INPUT_GAIN: raise quiet audio before the voice-activity detector (default on)."""
+        return self.extra("INPUT_GAIN", "true").strip().lower() not in {"0", "false", "no", "off"}
+
     def extra(self, name: str, default: str = "") -> str:
         """The value of ``QUILL_<name>``, for settings that only a feature knows about."""
         return self.extras.get(name, default)

@@ -111,7 +111,7 @@ class JobRunner:
         items: list[dict[str, Any]] = []
         duration = 0
         transcribed = 0
-        cutter: Callable[[], SpeechCutter] = lambda: SpeechCutter(self.models.vad_path)  # noqa: E731
+        cutter: Callable[[], SpeechCutter] = lambda: SpeechCutter(self.models.vad_path, gain=self.config.input_gain)  # noqa: E731
         if not self.models.vad_ready:
             raise RuntimeError("voice-activity model is not installed yet")
 

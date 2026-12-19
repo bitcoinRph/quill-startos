@@ -188,7 +188,7 @@ class LiveMeeting:
         file = next_segment_file(directory, slug(track_id))
         track = LiveTrack(
             track_id, kind, shown, label, participant_id,
-            WavWriter(directory / file), file, SpeechCutter(hub.models.vad_path), owner,
+            WavWriter(directory / file), file, SpeechCutter(hub.models.vad_path, gain=hub.config.input_gain), owner,
         )  # fmt: skip
         self.active[track_id] = track
         hub.meetings.upsert_track(

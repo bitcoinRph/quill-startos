@@ -14,6 +14,9 @@ import numpy as np
 SAMPLE_RATE = 16000
 VAD_MIN_SILENCE_S = 0.5
 VAD_MAX_SPEECH_S = 20.0
+GAIN_TARGET = 0.2  # level (99th percentile of a slice) that quiet audio is raised to: about -14 dBFS
+GAIN_MAX = 100.0  # +40 dB
+GAIN_HALF_LIFE_S = 5.0
 _FEED_SAMPLES = SAMPLE_RATE // 10
 
 
@@ -37,10 +40,49 @@ class Cut:
         return len(self.samples) * 1000 // SAMPLE_RATE
 
 
+class InputGain:
+    """Raises quiet audio to a working level before the VAD. It never attenuates.
+
+    Silero VAD misses speech in quiet audio: with speech peaks at -46 dBFS the
+    word error rate of the whole pipeline went from 7% to 26% (FLEURS en_us,
+    docs/quill-0.2.md section 11), almost all of it deleted words. The
+    recognizer itself does not care about level, so one gain in front of the
+    VAD is enough.
+
+    The level is a peak envelope: it follows a louder slice at once and falls
+    by half every ``GAIN_HALF_LIFE_S``, so a pause does not pump the gain and a
+    loud start cannot clip. A slice's level is its 99th percentile, so a click
+    shorter than a millisecond does not count as speech.
+    """
+
+    def __init__(self, target: float = GAIN_TARGET, max_gain: float = GAIN_MAX, half_life_s: float = GAIN_HALF_LIFE_S) -> None:
+        self._target = target
+        self._max = max_gain
+        self._decay = 0.5 ** (_FEED_SAMPLES / SAMPLE_RATE / half_life_s)  # per slice
+        self._level = 0.0
+        self.gain = 1.0
+
+    def apply(self, piece: np.ndarray) -> np.ndarray:
+        """Float32 samples of one slice in, the same slice with gain out."""
+        if not len(piece):
+            return piece
+        magnitude = np.abs(piece)
+        k = len(magnitude) - max(len(magnitude) // 100, 1)
+        level = float(np.partition(magnitude, k)[k])
+        self._level = max(level, self._level * self._decay)
+        gain = min(self._max, max(1.0, self._target / max(self._level, 1e-6)))
+        if gain <= self.gain:  # louder input: lower the gain for the whole slice, so nothing clips
+            out = piece * np.float32(gain)
+        else:  # quieter input: rise across the slice, without a step
+            out = piece * np.linspace(self.gain, gain, len(piece), dtype=np.float32)
+        self.gain = gain
+        return np.clip(out, -1.0, 1.0, out=out) if gain > 1.0 else out
+
+
 class SpeechCutter:
     """Silero VAD over a PCM stream; one instance per stream (it holds state)."""
 
-    def __init__(self, vad_model: Path) -> None:
+    def __init__(self, vad_model: Path, *, gain: bool = True) -> None:
         import sherpa_onnx
 
         cfg = sherpa_onnx.VadModelConfig()
@@ -49,6 +91,7 @@ class SpeechCutter:
         cfg.silero_vad.max_speech_duration = VAD_MAX_SPEECH_S
         cfg.sample_rate = SAMPLE_RATE
         self._vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60)
+        self._gain = InputGain() if gain else None
         self.fed = 0  # samples consumed so far
 
     def feed(self, pcm16: np.ndarray) -> list[Cut]:
@@ -58,7 +101,9 @@ class SpeechCutter:
         cuts: list[Cut] = []
         for i in range(0, len(pcm16), _FEED_SAMPLES):
             piece = pcm16[i : i + _FEED_SAMPLES]
-            self._vad.accept_waveform(piece.astype(np.float32) / 32768.0)
+            samples = piece.astype(np.float32) / 32768.0
+            # The cuts come back out of the VAD, so the recognizer gets the raised audio too.
+            self._vad.accept_waveform(self._gain.apply(samples) if self._gain else samples)
             self.fed += len(piece)
             cuts += self._drain()
         return cuts
