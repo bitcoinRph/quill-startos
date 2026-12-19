@@ -40,6 +40,9 @@ class EngineError(Exception):
 class AsrEngine(Protocol):
     name: str
     model: str
+    # Optional (read with getattr): True when a live partial decode every 1.5 s
+    # is affordable, i.e. the engine runs locally. Absent means False.
+    supports_partials: bool
 
     def ready(self) -> bool:
         """True when ``transcribe`` can run now (model files present, URL set)."""

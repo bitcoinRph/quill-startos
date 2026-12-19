@@ -11,8 +11,10 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from concurrent.futures import Future
-from typing import Any, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Protocol, Sequence
 
 import numpy as np
 
@@ -34,8 +36,25 @@ MAINTENANCE_S = 5.0
 # long, so a crashed browser or bot cannot leave it `live` forever.
 DISCONNECT_GRACE_S = 300.0
 MAX_FRAME_BYTES = 256 * 1024
+# Live partial transcript (docs/quill-0.2.md 3.1): re-decode the utterance in
+# progress at most this often, and only once it holds this much audio. Under
+# about 1.5 s the recognizer is often wrong, which would flicker on screen.
+PARTIAL_EVERY_MS = 1500
+PARTIAL_MIN_MS = 1500
+# An utterance shorter than this gets no voice embedding (3.2).
+VOICE_MIN_MS = 1000
+# The embedding thread is shared by every meeting; one stuck call must not hold
+# a final segment back for long.
+EMBED_TIMEOUT_S = 15.0
 
 SendJson = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def utterance_samples(cut: Cut, utt: Utterance) -> np.ndarray | None:
+    """The audio of one utterance inside its cut, or None when it is too short for a voice embedding."""
+    if utt.end_ms - utt.start_ms < VOICE_MIN_MS:
+        return None
+    return cut.samples[utt.start_ms * SAMPLE_RATE // 1000 : utt.end_ms * SAMPLE_RATE // 1000]
 
 
 def display_speaker(config: Config, kind: str, speaker: str, label: str | None) -> str:
@@ -45,6 +64,55 @@ def display_speaker(config: Config, kind: str, speaker: str, label: str | None) 
     if kind == "mic" and speaker.lower() in ("", "me"):
         return config.speaker_name
     return speaker or kind
+
+
+@dataclass
+class VoiceTag:
+    """What the voice feature learned about one utterance."""
+
+    embedding: np.ndarray
+    label: str | None = None  # speaker name for a mixed-voice track; None keeps the track's name
+    voice_id: str | None = None
+    cluster: int | None = None
+
+
+class VoiceTagger(Protocol):
+    """The speakers feature, seen from live ingest (set as ``LiveHub.voices``).
+
+    ``embed`` runs on the feature's own thread; ``assign`` and ``record`` are
+    quick and run on the event loop, in utterance order.
+    """
+
+    def can_embed(self) -> bool: ...
+
+    def is_mixed(self, kind: str) -> bool: ...
+
+    async def embed(self, samples: np.ndarray) -> np.ndarray | None: ...
+
+    def assign(self, meeting_id: str, kind: str, embedding: np.ndarray) -> VoiceTag: ...
+
+    def record(self, meeting_id: str, seq: int, start_ms: int, end_ms: int, tag: VoiceTag) -> None: ...
+
+
+@dataclass
+class Partial:
+    """The newest partial text of a track (never stored: only held for late readers)."""
+
+    start_ms: int
+    end_ms: int
+    text: str
+    utterance_start_ms: int  # where the utterance's audio begins on the session clock
+
+
+@dataclass
+class Entry:
+    """One VAD cut on its way to becoming segments; entries are stored in submission order."""
+
+    track: "LiveTrack"
+    cut: Cut
+    utts: list[Utterance] = field(default_factory=list)
+    embeddings: dict[int, np.ndarray] = field(default_factory=dict)
+    ready: bool = False
 
 
 class LiveTrack:
@@ -60,6 +128,9 @@ class LiveTrack:
         self.cutter = cutter
         self.owner = owner
         self.offset_ms: int | None = None  # set by the first frame
+        self.partial: Partial | None = None
+        self.epoch = 0  # counts VAD cuts: a partial decoded for an older epoch is stale
+        self.next_partial_at = 0  # stream sample when the next partial may be queued
 
 
 class LiveMeeting:
@@ -70,7 +141,8 @@ class LiveMeeting:
         self.active: dict[str, LiveTrack] = {}
         self.connections: set["LiveConnection"] = set()
         self.pending_ms = 0
-        self.inflight = 0
+        self._order: deque[Entry] = deque()  # cuts not stored yet, oldest first
+        self._side: set[asyncio.Task] = set()  # embeddings that follow a stored segment
         self.idle = asyncio.Event()
         self.idle.set()
         self.stopping = False
@@ -140,12 +212,16 @@ class LiveMeeting:
             return
         track.wav.write(usable)
         self._submit(track, track.cutter.feed(np.frombuffer(usable, dtype=np.int16)))
+        self._maybe_partial(track)
 
     def end_track(self, track_id: str) -> None:
         track = self.active.pop(track_id, None)
         if track is None:
             return
-        self._submit(track, track.cutter.flush())
+        cuts = track.cutter.flush()
+        self._submit(track, cuts)
+        if not cuts:
+            self._clear_partial(track)
         track.wav.close()
         self._persist(track, closed=True)
 
@@ -179,38 +255,109 @@ class LiveMeeting:
 
     def _submit(self, track: LiveTrack, cuts: Sequence[Cut]) -> None:
         loop = asyncio.get_running_loop()
+        if cuts:
+            track.epoch += 1
+            self.hub.worker.cancel_partial((self.id, track.id))  # its utterance is final now
         for cut in cuts:
+            entry = Entry(track, cut)
+            self._order.append(entry)
             self.pending_ms += cut.duration_ms
-            self.inflight += 1
             self.idle.clear()
             fut = self.hub.worker.submit(cut.samples, priority=LIVE)
-            fut.add_done_callback(
-                lambda f, t=track, c=cut: loop.call_soon_threadsafe(self._on_result, t, c, f)
-            )
+            fut.add_done_callback(lambda f, e=entry: loop.call_soon_threadsafe(self._on_result, e, f))
 
-    def _on_result(self, track: LiveTrack, cut: Cut, fut: "Future[list[Utterance]]") -> None:
-        self.pending_ms = max(0, self.pending_ms - cut.duration_ms)
-        self.inflight -= 1
+    def _on_result(self, entry: Entry, fut: "Future[list[Utterance]]") -> None:
+        if fut.cancelled() or fut.exception() is not None:
+            log.warning("live chunk dropped: %s", fut.exception())
+        else:
+            entry.utts = fut.result()
+        voices = self.hub.voices
+        if entry.utts and voices is not None and voices.can_embed() and voices.is_mixed(entry.track.kind):
+            # This track holds several voices: the label comes from the embedding,
+            # so the segment waits for it (tens of milliseconds, on the voice thread).
+            self._spawn_side(self._embed_entry(entry, voices))
+            return
+        entry.ready = True
+        self._flush()
+
+    async def _embed_entry(self, entry: Entry, voices: VoiceTagger) -> None:
         try:
-            if fut.cancelled() or fut.exception() is not None:
-                log.warning("live chunk dropped: %s", fut.exception())
-            else:
-                base = (track.offset_ms or 0) + cut.start_ms
-                for utt in fut.result():
-                    self._store(track, utt, base)
-        except ApiError:  # meeting deleted while a chunk was in flight
-            pass
+            for i, utt in enumerate(entry.utts):
+                samples = utterance_samples(entry.cut, utt)
+                if samples is None:
+                    continue
+                emb = await asyncio.wait_for(voices.embed(samples), EMBED_TIMEOUT_S)
+                if emb is not None:
+                    entry.embeddings[i] = emb
+        except Exception as exc:  # a missing label must never cost the transcript
+            log.warning("voice embedding skipped: %s", exc)
         finally:
-            if self.inflight == 0:
-                self.idle.set()
+            entry.ready = True
+            self._flush()
+
+    def _flush(self) -> None:
+        """Store finished cuts in the order they were submitted."""
+        while self._order and self._order[0].ready:
+            entry = self._order.popleft()
+            self.pending_ms = max(0, self.pending_ms - entry.cut.duration_ms)
+            try:
+                self._finish(entry)
+            except ApiError:  # meeting deleted while a chunk was in flight
+                pass
+        self._check_idle()
         self.publish_status()
 
-    def _store(self, track: LiveTrack, utt: Utterance, base_ms: int) -> None:
+    def _check_idle(self) -> None:
+        if not self._order and not self._side:
+            self.idle.set()
+
+    def _finish(self, entry: Entry) -> None:
+        track, cut = entry.track, entry.cut
+        voices = self.hub.voices
+        base = (track.offset_ms or 0) + cut.start_ms
+        published = False
+        for i, utt in enumerate(entry.utts):
+            tag = voices.assign(self.id, track.kind, entry.embeddings[i]) if voices and i in entry.embeddings else None
+            seg = self._store(track, utt, base, tag.label if tag else None)
+            published = True
+            if tag is not None:
+                voices.record(self.id, seg["seq"], seg["start_ms"], seg["end_ms"], tag)  # type: ignore[union-attr]
+            elif voices is not None and voices.can_embed() and utt.end_ms - utt.start_ms >= VOICE_MIN_MS:
+                self._embed_after_store(voices, track, seg, utterance_samples(cut, utt))
+        self._settle_partial(track, base + cut.duration_ms, published)
+
+    def _embed_after_store(
+        self, voices: VoiceTagger, track: LiveTrack, seg: dict[str, Any], samples: np.ndarray | None
+    ) -> None:
+        """A track with one voice keeps its name; its embedding (for enrolling it) comes later."""
+        if samples is None:
+            return
+
+        async def run() -> None:
+            try:
+                emb = await asyncio.wait_for(voices.embed(samples), EMBED_TIMEOUT_S)
+                if emb is not None:
+                    voices.record(
+                        self.id, seg["seq"], seg["start_ms"], seg["end_ms"], voices.assign(self.id, track.kind, emb)
+                    )
+            except Exception as exc:  # meeting deleted meanwhile, or the voice model failed
+                log.debug("voice embedding skipped: %s", exc)
+
+        self._spawn_side(run())
+
+    def _spawn_side(self, coro: Awaitable[None]) -> None:
+        """Background work that finalization must wait for (voice embeddings)."""
+        task = asyncio.get_running_loop().create_task(coro)  # type: ignore[arg-type]
+        self._side.add(task)
+        self.idle.clear()
+        task.add_done_callback(lambda t: (self._side.discard(t), self._check_idle()))
+
+    def _store(self, track: LiveTrack, utt: Utterance, base_ms: int, speaker: str | None = None) -> dict[str, Any]:
         words = [{"w": w.w, "s": w.s + base_ms, "e": w.e + base_ms} for w in utt.words] or None
         seg = self.hub.meetings.add_segment(
             self.id,
             track_id=track.id,
-            speaker=track.speaker,
+            speaker=speaker or track.speaker,
             start_ms=base_ms + utt.start_ms,
             end_ms=base_ms + utt.end_ms,
             text=utt.text,
@@ -218,6 +365,80 @@ class LiveMeeting:
         )
         public = {k: seg[k] for k in ("seq", "track_id", "speaker", "start_ms", "end_ms", "text")}
         self.hub.meetings.bus.publish(self.id, {"type": "segment", "segment": public})
+        return seg
+
+    # --- partial transcript (docs/quill-0.2.md 3.1) ---
+
+    def _maybe_partial(self, track: LiveTrack) -> None:
+        """Queue a decode of the utterance in progress, at most every 1.5 s of its audio."""
+        hub = self.hub
+        if not hub.partials_enabled or track.cutter.fed < track.next_partial_at or self.stopping:
+            return
+        if hub.worker.pending():  # final work waits: do not even copy the audio
+            return
+        cut = track.cutter.in_progress()
+        if cut is None or cut.duration_ms < PARTIAL_MIN_MS:
+            return
+        fut = hub.worker.submit_partial((self.id, track.id), cut.samples)
+        if fut is None:  # the last partial still decodes: try again on the next frame
+            return
+        track.next_partial_at = track.cutter.fed + PARTIAL_EVERY_MS * SAMPLE_RATE // 1000
+        loop = asyncio.get_running_loop()
+        fut.add_done_callback(lambda f, t=track, c=cut, e=track.epoch: loop.call_soon_threadsafe(self._on_partial, t, c, e, f))
+
+    def _on_partial(self, track: LiveTrack, cut: Cut, epoch: int, fut: "Future[list[Utterance]]") -> None:
+        if fut.cancelled() or fut.exception() is not None or epoch != track.epoch or self.stopping:
+            return  # replaced, failed, or its utterance has been cut and is being finalized
+        utts = fut.result()
+        text = " ".join(u.text for u in utts).strip()
+        hooks = self.hub.meetings.hooks
+        if text and hooks is not None:
+            text = hooks.filter("segment.text", text, self.id)
+        base = (track.offset_ms or 0) + cut.start_ms
+        if not text:
+            self._clear_partial(track)
+            return
+        partial = Partial(base + utts[0].start_ms, base + utts[-1].end_ms, text, base)
+        if track.partial == partial:
+            return
+        track.partial = partial
+        self._publish_partial(track)
+
+    def _publish_partial(self, track: LiveTrack) -> None:
+        p = track.partial
+        self.hub.meetings.bus.publish(
+            self.id,
+            {
+                "type": "partial", "track_id": track.id, "speaker": track.speaker,
+                "start_ms": p.start_ms if p else 0, "end_ms": p.end_ms if p else 0, "text": p.text if p else "",
+            },
+        )  # fmt: skip
+
+    def _clear_partial(self, track: LiveTrack) -> None:
+        if track.partial is not None:
+            track.partial = None
+            self._publish_partial(track)
+
+    def _settle_partial(self, track: LiveTrack, cut_end_ms: int, published: bool) -> None:
+        """A cut was stored. Its partial is obsolete; a newer utterance's partial stays."""
+        p = track.partial
+        if p is None:
+            return
+        if p.utterance_start_ms >= cut_end_ms:
+            if published:
+                self._publish_partial(track)  # clients dropped it with the segment; show it again
+            return
+        track.partial = None
+        if not published:  # no final segment will remove it, so say so
+            self._publish_partial(track)
+
+    def partials(self) -> list[dict[str, Any]]:
+        """Current partials, oldest first (for the MCP live tool)."""
+        live = [(t, t.partial) for t in self.active.values() if t.partial is not None]
+        return [
+            {"track_id": t.id, "speaker": t.speaker, "start_ms": p.start_ms, "text": p.text}
+            for t, p in sorted(live, key=lambda tp: tp[1].start_ms)
+        ]
 
     def publish_status(self, status: str | None = None) -> None:
         self.hub.meetings.bus.publish(
@@ -393,6 +614,14 @@ class LiveHub:
         self.models = models
         self.worker = worker
         self.sessions: dict[str, LiveMeeting] = {}
+        # The speakers feature sets this (it is a plugin: core never imports it).
+        self.voices: VoiceTagger | None = None
+        self._partials_flag = config.extra("LIVE_PARTIALS", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+    @property
+    def partials_enabled(self) -> bool:
+        """QUILL_LIVE_PARTIALS, and an engine that is cheap enough to re-decode every 1.5 s."""
+        return self._partials_flag and self.worker.supports_partials
 
     @property
     def internal_token(self) -> str:
