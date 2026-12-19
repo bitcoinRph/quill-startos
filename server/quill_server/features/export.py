@@ -11,6 +11,7 @@ that is missing is made from the database.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import zipfile
@@ -33,18 +34,22 @@ COPY_CHUNK = 64 * 1024
 router = APIRouter(prefix="/api/v1/export", tags=["export"], dependencies=[Depends(require_auth)])
 
 
-class _Sink:
-    """What ZipFile writes into: it only collects bytes, and the caller drains them after each step."""
+class _Sink(io.RawIOBase):
+    """What ZipFile writes into: it only collects bytes, and the caller drains them after each step.
+
+    Not seekable, so ZipFile writes data descriptors instead of going back to fix headers.
+    """
 
     def __init__(self) -> None:
+        super().__init__()
         self._chunks: list[bytes] = []
 
-    def write(self, data: bytes) -> int:
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:
         self._chunks.append(bytes(data))
         return len(data)
-
-    def flush(self) -> None:
-        pass
 
     def drain(self) -> Iterator[bytes]:
         chunks, self._chunks = self._chunks, []
@@ -153,7 +158,7 @@ def _meeting_files(state: AppState, row: dict[str, Any]) -> Iterator[tuple[str, 
 def stream_export(state: AppState, since: str | None) -> Iterator[bytes]:
     """The zip, in pieces. Each meeting is read when its turn comes."""
     sink = _Sink()
-    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:  # type: ignore[arg-type]
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
         for meeting_id in _meeting_ids(state, since):
             row = state.meetings.row(meeting_id)
             if row is None:  # deleted while the export ran

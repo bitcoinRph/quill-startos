@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -45,6 +46,22 @@ PUBLIC_REQUESTS = 30
 PUBLIC_WINDOW_S = 60.0
 
 
+class RequestLimiter(LoginLimiter):
+    """The sign-in limiter, counting requests, and forgetting addresses it has not seen for a window.
+
+    Without the sweep a scan from many addresses would grow the table for as long as the server runs.
+    """
+
+    SWEEP_ABOVE = 5000
+
+    def fail(self, who: str, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        if len(self._failures) > self.SWEEP_ABOVE:
+            for key in [k for k, q in self._failures.items() if not q or now - q[-1] > self.window_s]:
+                del self._failures[key]
+        super().fail(who, now)
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -53,7 +70,7 @@ class Shares:
     def __init__(self, state: AppState) -> None:
         self.state = state
         self.db = state.db
-        self.limiter = LoginLimiter(PUBLIC_REQUESTS, PUBLIC_WINDOW_S)
+        self.limiter = RequestLimiter(PUBLIC_REQUESTS, PUBLIC_WINDOW_S)
 
     @staticmethod
     def view(row: dict[str, Any]) -> dict[str, Any]:
@@ -84,7 +101,7 @@ class Shares:
         )  # fmt: skip
         return self.view(self.db.one("SELECT * FROM shares WHERE id=?", (share_id,))), token  # type: ignore[arg-type]
 
-    def list(self, meeting_id: str) -> list[dict[str, Any]]:
+    def of_meeting(self, meeting_id: str) -> list[dict[str, Any]]:
         row = self.state.meetings.require(meeting_id)
         rows = self.db.query("SELECT * FROM shares WHERE meeting_id=? ORDER BY created_at DESC, id", (row["id"],))
         return [self.view(r) for r in rows]
@@ -143,7 +160,7 @@ authed = [Depends(require_auth)]
 
 @router.get("/api/v1/meetings/{meeting_id}/shares", dependencies=authed)
 def list_shares(meeting_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"shares": shares_of(state).list(meeting_id)}
+    return {"shares": shares_of(state).of_meeting(meeting_id)}
 
 
 @router.post("/api/v1/meetings/{meeting_id}/shares", status_code=201, dependencies=authed)

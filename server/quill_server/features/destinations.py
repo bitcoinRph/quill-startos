@@ -131,7 +131,8 @@ def md_to_html(md: str) -> str:
         heading = re.match(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$", line)
         bullet = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if heading:
-            end_paragraph(), end_list()
+            end_paragraph()
+            end_list()
             level = min(len(heading.group(1)) + 1, 4)  # the page title is the h1
             out.append(f"<h{level}>{_inline(heading.group(2))}</h{level}>")
         elif bullet:
@@ -142,11 +143,13 @@ def md_to_html(md: str) -> str:
             item = re.sub(r"^\[( |x|X)\]\s+", lambda m: "☐ " if m.group(1) == " " else "☑ ", bullet.group(1))
             out.append(f"<li>{_inline(item)}</li>")
         elif not line.strip():
-            end_paragraph(), end_list()
+            end_paragraph()
+            end_list()
         else:
             end_list()
             paragraph.append(line.strip())
-    end_paragraph(), end_list()
+    end_paragraph()
+    end_list()
     return "\n".join(out)
 
 
@@ -229,7 +232,7 @@ def scrub(text: str, secrets: list[str]) -> str:
 def valid_recipients(value: Any) -> list[str]:
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_RECIPIENTS:
         raise bad_request(f"config.to must list 1 to {MAX_RECIPIENTS} email addresses", "invalid_config")
-    out = []
+    out: list[str] = []
     for item in value:
         address = str(item).strip()
         if not _ADDRESS.match(address) or len(address) > 254:
@@ -298,7 +301,7 @@ class Destinations:
             raise not_found("destination")
         return row
 
-    def list(self) -> list[dict[str, Any]]:
+    def all(self) -> list[dict[str, Any]]:
         return [self.view(r) for r in self.db.query("SELECT * FROM destinations ORDER BY created_at, id")]
 
     def smtp(self) -> Smtp:
@@ -461,7 +464,7 @@ class SendBody(BaseModel):
 
 @router.get("/api/v1/destinations")
 def list_destinations(state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"destinations": service(state).list()}
+    return {"destinations": service(state).all()}
 
 
 @router.post("/api/v1/destinations", status_code=201)

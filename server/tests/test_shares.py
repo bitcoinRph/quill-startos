@@ -164,3 +164,15 @@ def test_expiry_uses_the_clock_not_just_the_stored_flag(shared):
     share = make_share(client, mid, expires_in_days=2)
     state_of(client).db.execute("UPDATE shares SET expires_at=?", (iso(),))  # expires this very second
     assert client.get(PUBLIC + share["token"], headers=ANON).status_code == 404
+
+
+def test_the_limiter_forgets_quiet_addresses():
+    limiter = shares_module.RequestLimiter(3, 60.0)
+    limiter.SWEEP_ABOVE = 10
+    for i in range(50):
+        limiter.fail(f"10.0.0.{i}", now=1000.0)
+    limiter.fail("10.9.9.9", now=2000.0)  # a minute and more later: the quiet ones are dropped
+    assert list(limiter._failures) == ["10.9.9.9"]
+    for _ in range(3):
+        limiter.fail("10.9.9.9", now=2001.0)
+    assert limiter.blocked("10.9.9.9", now=2002.0) and not limiter.blocked("10.0.0.1", now=2002.0)
