@@ -1,7 +1,8 @@
 import { api, listOf, upload } from '../api.js'
-import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref } from '../util.js'
+import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill } from '../util.js'
+import { parseJitsiUrl, roomHash, rememberRoom, newMeetingRoom } from '../flows.js'
 import { recorder } from '../recorder.js'
-import { createTranscript } from '../transcript.js'
+import { createTranscriptList } from '../components/transcriptList.js'
 
 const TABS = [{ id: 'bot', label: 'Jitsi bot' }, { id: 'recorder', label: 'Browser recorder' }, { id: 'upload', label: 'Upload' }]
 const defaultTitle = () => `Meeting ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
@@ -11,7 +12,7 @@ export function render(root, route, app) {
   const tab = TABS.some((t) => t.id === route.parts[1]) ? route.parts[1] : (recorder.active ? 'recorder' : 'bot')
   const panel = h('div', { role: 'tabpanel', 'aria-label': TABS.find((t) => t.id === tab).label })
   const tabs = tabList({ label: 'Ways to start a meeting', tabs: TABS, selected: tab, onSelect: (id) => { location.hash = `#/new/${id}` } })
-  root.append(h('h1', { style: 'margin-bottom:14px' }, 'New meeting'), tabs.el, panel)
+  root.append(h('div', { class: 'page-head' }, h('h1', null, 'New meeting'), h('button', { class: 'btn', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')), tabs.el, panel)
   const dispose = { bot: botPanel, recorder: recorderPanel, upload: uploadPanel }[tab](panel)
   return () => dispose && dispose()
 }
@@ -26,6 +27,8 @@ function botPanel(panel) {
   const err = h('div', { 'aria-live': 'assertive' })
   const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Send the bot')
   const stateBox = h('div', { 'aria-live': 'polite' })
+  let lastUrl = ''
+  const roomOf = (mid) => { const j = parseJitsiUrl(lastUrl); if (!j) return ''; const hash = roomHash(j.domain, j.room, mid); rememberRoom(mid, hash); return hash }
 
   const form = h('form', { class: 'card', onsubmit: async (e) => {
     e.preventDefault()
@@ -33,6 +36,7 @@ function botPanel(panel) {
     busy(btn, true, 'Sending')
     try {
       const body = { url: url.value.trim() }
+      lastUrl = body.url
       if (title.value.trim()) body.title = title.value.trim()
       if (pw.value) body.password = pw.value
       const res = await api.post('/bot/join', body)
@@ -59,7 +63,8 @@ function botPanel(panel) {
           state === 'joined' ? h('p', { class: 'muted' }, 'The bot is in the meeting and transcribing.') : null,
           b && b.error ? notice('error', b.error) : null,
           h('div', { class: 'row' },
-            h('a', { class: 'btn primary', href: `#/meeting/${encodeURIComponent(meetingId)}` }, 'Open meeting'),
+            h('a', { class: 'btn primary', href: roomOf(meetingId) || `#/meeting/${encodeURIComponent(meetingId)}` }, roomOf(meetingId) ? 'Open room' : 'Open meeting'),
+            roomOf(meetingId) ? h('a', { class: 'btn', href: `#/meeting/${encodeURIComponent(meetingId)}` }, 'Open meeting') : null,
             ['ended', 'failed'].includes(state) ? null : h('button', { class: 'btn', type: 'button', onclick: async () => {
               try { await api.post(`/bot/${encodeURIComponent(meetingId)}/leave`); toast('The bot is leaving', 'ok') } catch (ex) { toast(ex.message, 'error') }
             } }, 'Make bot leave'))))
@@ -149,25 +154,27 @@ function recorderPanel(panel) {
       busy(els.stop, true, 'Stopping')
       try { const id = await recorder.stop(); location.hash = `#/meeting/${encodeURIComponent(id)}` } catch (ex) { toast(ex.message, 'error'); busy(els.stop, false) }
     } }, icon('stop'), 'Stop recording')
-    tr = createTranscript({ live: true, nameOf, emptyText: 'Listening… the transcript appears here a few seconds after people speak.' })
-    tr.setAll(recorder.segments)
-    els.scroll = h('div', { class: 'rec-scroll', tabindex: '0', 'aria-label': 'Live transcript' }, tr.el)
+    tr = createTranscriptList({ nameOf, emptyText: 'Listening… the transcript appears here a few seconds after people speak.' })
+    tr.setItems(recorder.segments)
+    els.pause = h('button', { class: 'btn lg', type: 'button', onclick: () => recorder.setPaused(!recorder.paused) })
+    els.mark = h('button', { class: 'btn lg', type: 'button', onclick: async () => { try { await recorder.mark(); toast('Moment marked', 'ok', 1500) } catch (ex) { toast(ex.status === 404 ? 'Marked moments are not available on this server yet.' : ex.message, 'error') } } }, icon('flag'), 'Mark moment')
     els.notes = h('textarea', { class: 'textarea', 'aria-label': 'Your notes', placeholder: 'Take notes while you record. They are saved with the meeting.', value: recorder.notes,
       oninput: (e) => recorder.setNotes(e.target.value) })
     return h('div', null,
       h('div', { class: 'row between', style: 'margin-bottom:8px' }, h('h2', null, recorder.title || 'Recording')),
-      h('div', { class: 'card rec-bar' }, els.status, els.timer, els.meters, els.stop),
+      h('div', { class: 'card rec-bar' }, els.status, els.timer, els.meters, els.mark, els.pause, els.stop),
       els.notice,
       h('div', { class: 'rec-grid' },
-        h('section', { class: 'card flat', 'aria-label': 'Live transcript' }, h('div', { class: 'pane-head' }, h('h2', null, 'Live transcript')), els.scroll),
+        h('section', { class: 'card flat rec-tr', 'aria-label': 'Live transcript' }, h('div', { class: 'pane-head' }, h('h2', null, 'Live transcript')), tr.el),
         h('section', { class: 'card flat', 'aria-label': 'Notes' }, h('div', { class: 'pane-head' }, h('h2', null, 'My notes')), els.notes)))
   }
 
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.phase === 'stopping' ? 'Finishing' : c === 'open' ? 'Recording' : c === 'reconnecting' ? `Reconnecting (attempt ${recorder.attempt})` : 'Connecting'
-    const bad = c !== 'open' && recorder.phase !== 'stopping'
+    const label = recorder.phase === 'stopping' ? 'Finishing' : recorder.paused ? 'Paused' : c === 'open' ? 'Recording' : c === 'reconnecting' ? `Reconnecting (attempt ${recorder.attempt})` : 'Connecting'
+    const bad = (c !== 'open' && recorder.phase !== 'stopping') || recorder.paused
+    fill(els.pause, icon(recorder.paused ? 'play' : 'pause'), recorder.paused ? 'Resume' : 'Pause')
     clear(els.status).append(h('span', { class: `dot ${bad ? '' : 'pulse'}`, style: `color:var(${bad ? '--warn' : '--danger'})` }), label)
     clear(els.notice)
     if (recorder.attempt >= 3 && c !== 'open') els.notice.append(notice('warn', 'Still trying to reach the server. Audio is being kept in memory and will be sent when the connection returns.'))
@@ -186,13 +193,8 @@ function recorderPanel(panel) {
   }
 
   const onChange = () => paint()
-  const onSeg = (e) => {
-    if (!tr) return
-    const el = els.scroll
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-    tr.add(e.detail)
-    if (near) el.scrollTop = el.scrollHeight
-  }
+  const onSeg = (e) => { if (tr) tr.upsert(e.detail) }
+  const onPartial = (e) => { if (tr) tr.setPartial(e.detail.track_id, e.detail) }
   const onLevel = () => {
     for (const [id, fill] of Object.entries(els.fills || {})) {
       const v = recorder.levels[id] || 0
@@ -202,6 +204,7 @@ function recorderPanel(panel) {
   }
   recorder.addEventListener('change', onChange)
   recorder.addEventListener('segment', onSeg)
+  recorder.addEventListener('partial', onPartial)
   recorder.addEventListener('level', onLevel)
   tick = setInterval(() => { if (els.timer && recorder.active) els.timer.textContent = fmtClock(recorder.elapsedMs()) }, 500)
   paint()
@@ -210,6 +213,7 @@ function recorderPanel(panel) {
     clearInterval(tick)
     recorder.removeEventListener('change', onChange)
     recorder.removeEventListener('segment', onSeg)
+    recorder.removeEventListener('partial', onPartial)
     recorder.removeEventListener('level', onLevel)
   }
 }

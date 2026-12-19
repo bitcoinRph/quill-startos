@@ -1,21 +1,35 @@
-// App shell, hash router, theme toggle.
+// App shell, hash router and global chrome (sidebar, search, palette, shortcuts, theme).
 import { api, onUnauthorized } from './api.js'
-import { h, icon, clear, THEMES, currentTheme, applyTheme } from './util.js'
+import { h, icon, clear, debounce, modal, THEMES, currentTheme, applyTheme, fmtClock, confirmDialog, fill } from './util.js'
 import { recorder } from './recorder.js'
-import * as signin from './views/signin.js'
-import * as library from './views/library.js'
-import * as meeting from './views/meeting.js'
-import * as newMeeting from './views/new.js'
-import * as settings from './views/settings.js'
-import { fmtClock } from './util.js'
+import { newMeetingRoom } from './flows.js'
+import { NAV, commands } from './components/commands.js'
+import { installShortcuts, setPageKeys, showShortcutHelp } from './components/shortcuts.js'
+import { openPalette } from './components/palette.js'
+import { searchAll, resultOption } from './components/search.js'
 
 const shell = document.getElementById('shell')
-let cleanup = null
-let navEls = {}
-let main = null
-let recPill = null
+const VIEWS = {
+  '': () => import('./views/home.js'),
+  meetings: () => import('./views/meetings.js'),
+  library: () => import('./views/meetings.js'),
+  meeting: () => import('./views/meeting.js'),
+  room: () => import('./views/room.js'),
+  ask: () => import('./views/ask.js'),
+  actions: () => import('./views/actions.js'),
+  people: () => import('./views/people.js'),
+  new: () => import('./views/new.js'),
+  settings: () => import('./views/settings/index.js'),
+  signin: () => import('./views/signin.js'),
+  s: () => import('./views/share.js'),
+}
+const CHROMELESS = new Set(['signin', 's'])
 
-const ROUTES = { '': library, library, meeting, new: newMeeting, settings, signin }
+let cleanup = null
+let main = null
+let navEls = {}
+let recPills = []
+let token = 0
 
 export function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '')
@@ -24,91 +38,169 @@ export function parseHash() {
   return { name: parts[0] || '', parts, query: Object.fromEntries(new URLSearchParams(qs)) }
 }
 
+const app = {
+  setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
+  go(hash) { location.hash = hash },
+  setKeys: setPageKeys,
+}
+
+async function signOut() {
+  if (recorder.active && !await confirmDialog({ title: 'Sign out?', body: 'A recording is running. Signing out stops it from being saved.', confirm: 'Sign out', danger: true })) return
+  try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { /* cookie may already be gone */ }
+  location.hash = '#/signin'
+}
+
+function themeButton(cls) {
+  const b = h('button', { class: cls, type: 'button', onclick: () => { applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]); sync() } })
+  function sync() {
+    const t = currentTheme()
+    fill(b, icon(t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'auto'), cls.includes('side-btn') ? h('span', null, `Theme: ${t}`) : null)
+    b.title = `Theme: ${t}. Click to change.`
+    b.setAttribute('aria-label', `Theme: ${t}. Click to change.`)
+  }
+  sync()
+  return b
+}
+
+function globalSearch() {
+  const input = h('input', { id: 'gsearch', class: 'gs-input', type: 'search', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'gs-list', 'aria-autocomplete': 'list', placeholder: 'Search meetings and transcripts', 'aria-label': 'Search meetings and transcripts', 'aria-keyshortcuts': '/', autocomplete: 'off' })
+  const list = h('div', { class: 'gs-list', id: 'gs-list', role: 'listbox', 'aria-label': 'Search results', hidden: true })
+  let items = []
+  let active = -1
+  let ctrl = null
+  const show = (on) => { list.hidden = !on; input.setAttribute('aria-expanded', String(on)) }
+  const mark = () => {
+    list.querySelectorAll('[role=option]').forEach((n, i) => n.setAttribute('aria-selected', String(i === active)))
+    input.setAttribute('aria-activedescendant', active >= 0 ? `gs-${active}` : '')
+  }
+  const run = debounce(async () => {
+    const q = input.value.trim()
+    if (q.length < 2) { show(false); return }
+    if (ctrl) ctrl.abort()
+    ctrl = new AbortController()
+    try {
+      items = await searchAll(q, ctrl.signal)
+      active = -1
+      fill(list, ...(items.length ? items.map((it, i) => resultOption(it, `gs-${i}`)) : [h('div', { class: 'pal-empty muted' }, 'No matches')]),
+        h('div', { class: 'gs-foot small muted' }, 'Press Enter to see every meeting that matches'))
+      show(true)
+    } catch (e) { if (e.name !== 'AbortError') show(false) }
+  }, 200)
+  input.addEventListener('input', run)
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); active = (active + 1) % items.length; mark() }
+    else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); active = (active - 1 + items.length) % items.length; mark() }
+    else if (e.key === 'Enter') {
+      e.preventDefault()
+      const q = input.value.trim()
+      location.hash = active >= 0 ? items[active].href : `#/meetings${q ? `?q=${encodeURIComponent(q)}` : ''}`
+      show(false); input.blur()
+    } else if (e.key === 'Escape') { if (!list.hidden) show(false); else { input.value = ''; input.blur() } }
+  })
+  list.addEventListener('mousedown', (e) => { // mousedown, so the click lands before blur hides the list
+    const opt = e.target.closest('[role=option]')
+    if (opt) { e.preventDefault(); location.hash = opt.dataset.href; show(false); input.value = ''; input.blur() }
+  })
+  input.addEventListener('blur', () => setTimeout(() => show(false), 120))
+  return h('div', { class: 'gsearch', role: 'search' }, icon('search'), input, list)
+}
+
+function moreSheet() {
+  const link = (n) => h('a', { class: 'sheet-link', href: n.hash, onclick: () => dlg.close() }, icon(n.icon), n.label)
+  const btn = (label, ic, fn) => h('button', { class: 'sheet-link', type: 'button', onclick: () => { dlg.close(); fn() } }, icon(ic), label)
+  const dlg = modal('More', h('div', { class: 'sheet-list' },
+    ...NAV.filter((n) => ['#/actions', '#/people', '#/settings'].includes(n.hash)).map(link),
+    btn('New meeting room', 'video', newMeetingRoom),
+    btn('Upload audio', 'download', () => { location.hash = '#/new/upload' }),
+    btn('Change theme', 'sun', () => { applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]) }),
+    btn('Sign out', 'logout', signOut)), { kind: 'sheet' })
+}
+
 function buildShell() {
   clear(shell)
-  const themeBtn = h('button', { class: 'btn ghost icon-btn', type: 'button', id: 'theme-btn' })
-  const syncTheme = () => {
-    const t = currentTheme()
-    themeBtn.replaceChildren(icon(t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'auto'))
-    themeBtn.title = `Theme: ${t} (click to change)`
-    themeBtn.setAttribute('aria-label', `Theme: ${t}. Click to change.`)
-  }
-  themeBtn.addEventListener('click', () => { applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % 3]); syncTheme() })
-  syncTheme()
-
-  const link = (hash, key, label, ic) => (navEls[key] = h('a', { href: hash }, icon(ic), h('span', null, label)))
-  recPill = h('a', { class: 'rec-pill', href: '#/new/recorder', hidden: true, 'aria-label': 'Recording in progress, open recorder' }, h('span', { class: 'dot pulse' }), h('span', { id: 'rec-time' }, '0:00'))
-  const signout = h('button', { class: 'btn ghost icon-btn', type: 'button', title: 'Sign out', 'aria-label': 'Sign out', onclick: async () => {
-    if (recorder.active && !confirm('A recording is running. Sign out anyway?')) return
-    try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { /* cookie may already be gone */ }
-    location.hash = '#/signin'
-  } }, icon('logout'))
-
+  navEls = {}
+  const link = (n, cls = '') => { const a = h('a', { href: n.hash, class: cls }, icon(n.icon), h('span', null, n.label)); (navEls[n.hash] ||= []).push(a); return a }
+  const pill = () => { const a = h('a', { class: 'rec-pill', href: '#/new/recorder', hidden: true, 'aria-label': 'Recording in progress. Open the recorder.' }, h('span', { class: 'dot pulse' }), h('span', { class: 'rec-time' }, '0:00')); recPills.push(a); return a }
+  recPills = []
+  const cmds = () => commands({ showHelp: showShortcutHelp })
   main = h('main', { id: 'app', tabindex: '-1' })
-  shell.append(
-    h('header', { class: 'topbar', id: 'topbar' }, h('div', { class: 'wrap bar' },
-      h('a', { class: 'brand', href: '#/' }, h('img', { src: 'favicon.svg', alt: '', width: 22, height: 22 }), 'Quill'),
-      h('nav', { class: 'nav', 'aria-label': 'Main' },
-        link('#/', 'library', 'Library', 'list'), link('#/new', 'new', 'New meeting', 'plus'), link('#/settings', 'settings', 'Settings', 'gear')),
-      h('div', { class: 'bar-end' }, recPill, themeBtn, signout))),
-    main)
+
+  shell.append(h('div', { class: 'app' },
+    h('aside', { class: 'side', 'aria-label': 'Sidebar' },
+      h('a', { class: 'brand', href: '#/' }, h('img', { src: 'favicon.svg', alt: '', width: 24, height: 24 }), 'Quill'),
+      h('nav', { class: 'side-nav', 'aria-label': 'Main' }, NAV.map((n) => link(n))),
+      h('div', { class: 'side-foot' }, pill(),
+        themeButton('btn ghost side-btn'),
+        h('button', { class: 'btn ghost side-btn', type: 'button', onclick: showShortcutHelp }, icon('keyboard'), h('span', null, 'Shortcuts')),
+        h('button', { class: 'btn ghost side-btn', type: 'button', onclick: signOut }, icon('logout'), h('span', null, 'Sign out')))),
+    h('div', { class: 'mainwrap' },
+      h('header', { class: 'topbar' },
+        h('a', { class: 'brand brand-phone', href: '#/' }, h('img', { src: 'favicon.svg', alt: '', width: 24, height: 24 }), 'Quill'),
+        globalSearch(),
+        h('button', { class: 'btn ghost icon-btn search-phone', type: 'button', 'aria-label': 'Search', onclick: () => openPalette(cmds()) }, icon('search')),
+        pill(),
+        h('button', { class: 'btn primary new-room', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')),
+      main),
+    h('nav', { class: 'bottomnav', 'aria-label': 'Main' },
+      link(NAV[0]), link(NAV[1]),
+      h('a', { class: 'bn-rec', href: '#/new/recorder', 'aria-label': 'Record' }, icon('mic'), h('span', null, 'Record')),
+      link(NAV[2], 'bn-ask'),
+      h('button', { class: 'bn-more', type: 'button', onclick: moreSheet }, icon('more'), h('span', null, 'More')))))
 }
 
-function updateRecPill() {
-  if (!recPill) return
-  recPill.hidden = !recorder.active
-  const t = document.getElementById('rec-time')
-  if (t) t.textContent = fmtClock(recorder.elapsedMs())
+function updateRecPills() {
+  for (const p of recPills) {
+    p.hidden = !recorder.active
+    const t = p.querySelector('.rec-time')
+    if (t) t.textContent = fmtClock(recorder.elapsedMs())
+  }
 }
-recorder.addEventListener('change', updateRecPill)
-setInterval(updateRecPill, 1000)
+recorder.addEventListener('change', updateRecPills)
+setInterval(updateRecPills, 1000)
 
 let redirecting = false
 onUnauthorized(() => {
-  if (location.hash.startsWith('#/signin') || redirecting) return
+  if (['#/signin', '#/s/'].some((p) => location.hash.startsWith(p)) || redirecting) return
   redirecting = true
   try { sessionStorage.setItem('quill.returnTo', location.hash || '#/') } catch { /* private mode */ }
   location.hash = '#/signin'
   setTimeout(() => { redirecting = false }, 500)
 })
 
-const app = {
-  setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
-  go(hash) { location.hash = hash },
-}
-
-function route() {
+async function route() {
+  const mine = ++token
   if (cleanup) { try { cleanup() } catch (e) { console.warn(e) } cleanup = null }
+  setPageKeys(null)
   const r = parseHash()
-  const view = ROUTES[r.name] || library
-  const isSignin = r.name === 'signin'
-  if (isSignin) {
+  const loader = VIEWS[r.name] || VIEWS.meetings
+  const bare = CHROMELESS.has(r.name)
+  let view
+  try { view = await loader() } catch (e) { console.error(e); clear(shell).append(h('p', { style: 'padding:24px' }, 'Quill could not load this page. Reload to try again.')); return }
+  if (mine !== token) return
+  if (bare) {
     clear(shell)
-    main = h('main', { id: 'app', tabindex: '-1', style: 'padding:0' })
+    main = h('main', { id: 'app', tabindex: '-1', class: 'bare' })
     shell.append(main)
     navEls = {}
-  } else if (!document.getElementById('topbar')) {
-    buildShell()
-  }
-  for (const [k, el] of Object.entries(navEls)) {
-    if (k === (r.name || 'library')) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current')
-  }
+    recPills = []
+  } else if (!document.querySelector('.app')) buildShell()
+  const key = { library: '#/meetings', meeting: '#/meetings', room: '#/', new: '' }[r.name] ?? `#/${r.name}`
+  for (const [hash, els] of Object.entries(navEls)) for (const el of els) { if (hash === key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current') }
   clear(main)
   app.setTitle('')
-  const holder = isSignin ? main : h('div', { class: 'wrap' })
-  if (!isSignin) main.append(holder)
-  cleanup = view.render(holder, r, app) || null
+  const holder = h('div', { class: bare ? 'bare-wrap' : 'wrap' })
+  main.append(holder)
+  const dispose = view.render(holder, r, app)
+  cleanup = typeof dispose === 'function' ? dispose : null
   window.scrollTo(0, 0)
-  if (!isSignin) main.focus({ preventScroll: true })
-  updateRecPill()
+  main.focus({ preventScroll: true })
+  updateRecPills()
 }
 
-document.addEventListener('keydown', (e) => {
-  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
-    const q = document.getElementById('q')
-    if (q) { e.preventDefault(); q.focus() }
-  }
-})
-
+installShortcuts({ openPalette: () => openPalette(commands({ showHelp: showShortcutHelp })), newRoom: newMeetingRoom, go: (hash) => { location.hash = hash } })
 window.addEventListener('hashchange', route)
 route()
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { /* the app works without it */ }))
+}

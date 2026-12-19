@@ -95,8 +95,8 @@ export function upload(path, formData, onProgress) {
   })
 }
 
-export const audioUrl = (meetingId, trackId) => resolve(`/meetings/${encodeURIComponent(meetingId)}/audio/${encodeURIComponent(trackId)}`).href
-export const eventsUrl = (meetingId) => resolve(`/meetings/${encodeURIComponent(meetingId)}/events`).href
+export const audioUrl = (meetingId, trackId, segment = 0) => resolve(`/meetings/${encodeURIComponent(meetingId)}/audio/${encodeURIComponent(trackId)}`, { segment }).href
+export const eventsUrl = (meetingId, sinceSeq) => resolve(`/meetings/${encodeURIComponent(meetingId)}/events`, { since_seq: sinceSeq }).href
 export const liveUrl = (meetingId) => resolve(`/meetings/${encodeURIComponent(meetingId)}/live`).href.replace(/^http/, 'ws')
 
 // Lists come back as an array or wrapped in an object; accept the likely wrappers.
@@ -105,4 +105,58 @@ export function listOf(res, ...keys) {
   if (!res || typeof res !== 'object') return []
   for (const k of [...keys, 'items', 'data', 'results']) if (Array.isArray(res[k])) return res[k]
   return []
+}
+
+// The endpoint is not part of this server's feature set (404 or 405 on a feature route).
+export const isMissing = (e) => !!e && (e.status === 404 || e.status === 405)
+export const isNoLlm = (e) => !!e && e.status === 409 && e.code === 'no_llm'
+
+// Public share data: no cookie, no auth handler. The share page must never call an authenticated endpoint.
+export async function publicGet(path) {
+  let res
+  try { res = await fetch(resolve(path), { credentials: 'omit', headers: { Accept: 'application/json' } }) } catch {
+    throw new ApiError('Cannot reach the Quill server. Check your connection and try again.', { code: 'network' })
+  }
+  if (!res.ok) throw await toError(res)
+  return res.json()
+}
+
+// POST that answers with Server-Sent Events (EventSource cannot POST). Calls onEvent(name, data) per event.
+// A JSON error response (for example 409 no_llm) rejects with an ApiError before any event arrives.
+export async function stream(path, body, { signal, onEvent }) {
+  let res
+  try {
+    res = await fetch(resolve(path), { method: 'POST', credentials: 'same-origin', signal, headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body) })
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err
+    throw new ApiError('Cannot reach the Quill server. Check your connection and try again.', { code: 'network' })
+  }
+  if (!res.ok) {
+    const err = await toError(res)
+    if (res.status === 401) unauthorized(err)
+    throw err
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  const dispatch = (frame) => {
+    let name = 'message'
+    const data = []
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('event:')) name = line.slice(6).trim()
+      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+    }
+    if (!data.length) return
+    let parsed = null
+    try { parsed = JSON.parse(data.join('\n')) } catch { return }
+    onEvent(name, parsed)
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+    let i
+    while ((i = buf.indexOf('\n\n')) >= 0) { dispatch(buf.slice(0, i)); buf = buf.slice(i + 2) }
+  }
+  if (buf.trim()) dispatch(buf)
 }
