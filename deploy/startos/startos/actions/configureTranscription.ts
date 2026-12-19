@@ -29,6 +29,10 @@ const engineVariants = Variants.of({
     name: i18n('Built-in Parakeet v2 (English only)'),
     spec: InputSpec.of({}),
   },
+  'parakeet-110m': {
+    name: i18n('Parakeet 110M (English, low memory)'),
+    spec: InputSpec.of({}),
+  },
   openwhispr: {
     name: i18n('OpenWhispr service on this server (99 languages)'),
     spec: InputSpec.of({
@@ -100,7 +104,7 @@ export const inputSpec = InputSpec.of({
   engine: Value.union({
     name: i18n('Speech engine'),
     description: i18n(
-      'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.',
+      'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.\n\nParakeet 110M (English, low memory): English only. Uses about 200 MB of RAM instead of about 800 MB, and about one fifth of the CPU. It makes somewhat more mistakes than the larger models. The download is about 110 MB.',
     ),
     default: 'parakeet-v3',
     variants: engineVariants,

@@ -59,7 +59,7 @@ const dict = {
   'Server URL': 55,
   'Base URL of a server that implements /v1/audio/transcriptions, for example http://192.168.1.20:8000': 56,
   'Speech engine': 57,
-  'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.': 58,
+  'The built-in engines run on this server and download their model on first start (about 490 MB). Changing the engine restarts Quill.\n\nParakeet 110M (English, low memory): English only. Uses about 200 MB of RAM instead of about 800 MB, and about one fifth of the CPU. It makes somewhat more mistakes than the larger models. The download is about 110 MB.': 58,
   'CPU threads': 59,
   'Threads for the built-in engines. 0 chooses automatically: the smaller of 4 and the number of CPUs.': 60,
   'Configure Transcription': 61,
@@ -114,6 +114,7 @@ const dict = {
   'Choose the mail server Quill uses to send meeting notes and follow-ups by email: the StartOS system SMTP, a custom server, or none. Quill sends email only to the addresses you set in the web app.': 110,
   'Let participants control the bot from the chat': 111,
   'Anyone in the meeting can type /quill stop, pause, resume or mark in the chat. Turn this off if other participants must not be able to stop the recording.': 112,
+  'Parakeet 110M (English, low memory)': 113,
 } as const
 
 /**
