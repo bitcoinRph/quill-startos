@@ -254,7 +254,7 @@ def test_mirror_manifest_and_workflow_match_the_pins():
         mirror, upstream = spec_.urls
         name = mirror.rsplit("/", 1)[1]
         assert mirror == models._MIRROR + name
-        assert upstream in (models._UPSTREAM + name, models._UPSTREAM_SPEAKERS + name)
+        assert upstream in (models._UPSTREAM + name, models._UPSTREAM_SPEAKERS + name, models._UPSTREAM_SEGMENTATION + name)
         assert manifest[name] == spec_.sha256[0]  # the mirrored copy is the first accepted digest
 
 
@@ -328,3 +328,33 @@ def test_the_speaker_model_waits_for_the_speech_models(tmp_path):
     m.ensure()
     assert wait_for(lambda: m.is_installed(models.SPEAKER_ID), timeout=10)
     assert asked.index("https://x/s") > asked.index("https://x/asr")
+
+
+def test_the_segmentation_model_is_an_optional_pinned_archive_that_keeps_one_file():
+    spec_ = models.MODELS[models.SEGMENTATION_ID]
+    assert spec_.optional and spec_.kind == "archive" and spec_.files == ("model.onnx",)
+    assert (spec_.size, spec_.sha256) == (6958444, ("24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",))
+    assert spec_.urls[1].endswith("/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2")
+    assert models.MODELS[models.SPEAKER_ID].optional and len(models.MODELS) == 5  # five files in the models-2 mirror
+
+
+def test_the_segmentation_archive_installs_only_its_model_and_never_blocks_readiness(tmp_path):
+    seg_members = {
+        "sherpa-onnx-pyannote-segmentation-3-0/model.onnx": b"seg" * 5,
+        "sherpa-onnx-pyannote-segmentation-3-0/model.int8.onnx": b"int8",
+        "sherpa-onnx-pyannote-segmentation-3-0/run.sh": b"#!",
+    }
+    seg = make_archive(seg_members, tmp_path / "seg.tar.bz2")
+    vad = b"vad"
+    seg_spec = ModelSpec(models.SEGMENTATION_ID, ("https://x/seg",), (hashlib.sha256(seg).hexdigest(),), len(seg),
+                         "archive", files=("model.onnx",), optional=True)  # fmt: skip
+    m = manager(tmp_path, [spec(VAD_ID, vad, "file"), seg_spec], {f"https://x/{VAD_ID}": vad, "https://x/seg": seg},
+                asr_engine="openai", remote_asr_url="http://asr:8081")  # fmt: skip
+    m.ensure()
+    assert m.ready and m.optional_status(models.SEGMENTATION_ID)["state"] == "off"
+    m.want(models.SEGMENTATION_ID)
+    assert wait_for(lambda: m.is_installed(models.SEGMENTATION_ID), timeout=10)
+    assert sorted(p.name for p in (m.config.models_dir / models.SEGMENTATION_ID).iterdir()) == ["model.onnx"]
+    assert m.segmentation_model_path.read_bytes() == b"seg" * 5
+    assert m.status()["model_error"] is None
+    m.stop()

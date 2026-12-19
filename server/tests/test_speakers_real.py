@@ -18,7 +18,7 @@ from quill_server.features.speakers import matching
 from quill_server.features.speakers.embedder import SherpaEmbedder
 
 from .conftest import MODELS_DIR, TEST_WAV, state_of
-from .test_speakers import audio_meeting_from, speakers_of
+from .test_speakers import ToneDiarizer, audio_meeting_from, speakers_of
 
 MODEL = MODELS_DIR / "nemo_en_titanet_small.onnx"
 SPK = Path(os.environ.get("QUILL_TEST_SPKDATA", "/nonexistent"))
@@ -83,6 +83,8 @@ def test_a_meeting_of_real_voices_is_labelled_and_a_remembered_voice_is_found_ag
     service = state_of(client).features["speakers"]
     if not service.can_embed():
         pytest.skip("speaker model not active in this configuration")
+    service.diarizer = ToneDiarizer()
+    service.diarizer.is_ready = False  # this is the utterance clustering path; the diarization path is in test_diarization_real.py
     c = clips()
     meeting = [c["fangjun"][0], c["leijun"][0], c["fangjun"][1], c["liudehua"][0], c["leijun"][1]]
     mid = audio_meeting_from(client, meeting)

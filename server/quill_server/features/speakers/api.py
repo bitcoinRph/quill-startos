@@ -64,4 +64,5 @@ async def identify_speakers(meeting_id: str, state: AppState = Depends(get_state
         raise conflict(f"meeting is {row['status']}; identify its speakers once the transcript is ready", "not_ready")
     service.require_ready()
     await service.identify(row["id"])
-    return meeting_view(state, state.meetings.require(row["id"]))
+    # Says whether every track could be read and diarized, and why not when it could not.
+    return {**meeting_view(state, state.meetings.require(row["id"]), stats=True), "identification": service.identification(row["id"])}

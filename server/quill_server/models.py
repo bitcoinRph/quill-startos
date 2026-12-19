@@ -43,6 +43,10 @@ VAD_ID = "silero-vad"
 VAD_FILE = "silero_vad.onnx"
 SPEAKER_ID = "titanet-small"
 SPEAKER_FILE = "nemo_en_titanet_small.onnx"
+SEGMENTATION_ID = "pyannote-segmentation-3-0"
+SEGMENTATION_FILE = "model.onnx"
+_SEGMENTATION_ARCHIVE = "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
+_UPSTREAM_SEGMENTATION = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/"
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,8 @@ class ModelSpec:
     kind: str  # "archive" (tar.bz2 holding the ASR files) or "file"
     # Where a "file" model lands in the models directory (the VAD's name when unset).
     filename: str = ""
+    # What an "archive" model keeps from its tar.bz2 (the ASR files unless stated).
+    files: tuple[str, ...] = _ASR_FILES
     # Fetched only on request (``want``), after the required models, and never part of ``ready``.
     optional: bool = False
 
@@ -103,6 +109,16 @@ MODELS: dict[str, ModelSpec] = {
             40257283,
             "file",
             SPEAKER_FILE,
+            optional=True,
+        ),
+        # pyannote segmentation 3.0 (MIT), exported by sherpa-onnx: splits mixed tracks by speaker.
+        ModelSpec(
+            SEGMENTATION_ID,
+            _sources(_SEGMENTATION_ARCHIVE, _UPSTREAM_SEGMENTATION),
+            ("24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",),
+            6958444,
+            "archive",
+            files=(SEGMENTATION_FILE,),
             optional=True,
         ),
     )
@@ -155,14 +171,14 @@ def http_fetch(url: str):
             yield (int(length) if length else None), resp.iter_bytes(1 << 20)
 
 
-def extract_asr_files(archive: Path, dest: Path) -> None:
-    """Copy the four ASR files out of a tar.bz2 into ``dest``.
+def extract_asr_files(archive: Path, dest: Path, files: tuple[str, ...] = _ASR_FILES) -> None:
+    """Copy the wanted files (the four ASR files unless told otherwise) out of a tar.bz2 into ``dest``.
 
     Member paths are only inspected, never used to build output paths: output
     names come from our fixed allowlist. Any absolute or ``..`` member path,
     anywhere in the archive, rejects the whole archive, as do links.
     """
-    wanted = set(_ASR_FILES)
+    wanted = set(files)
     found: set[str] = set()
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r|bz2") as tar:
@@ -233,13 +249,18 @@ class ModelManager:
     def speaker_model_path(self) -> Path:
         return self.file_path(SPEAKER_ID)
 
+    @property
+    def segmentation_model_path(self) -> Path:
+        return self.model_dir(SEGMENTATION_ID) / SEGMENTATION_FILE
+
     def is_installed(self, model_id: str) -> bool:
         spec = self.specs.get(model_id) or MODELS.get(model_id)
         if model_id == VAD_ID or (spec is not None and spec.kind == "file"):
             path = self.file_path(model_id)
             return path.is_file() and path.stat().st_size > 0
         d = self.model_dir(model_id)
-        return all((d / f).is_file() and (d / f).stat().st_size > 0 for f in _ASR_FILES)
+        files = spec.files if spec is not None else _ASR_FILES
+        return all((d / f).is_file() and (d / f).stat().st_size > 0 for f in files)
 
     @property
     def vad_ready(self) -> bool:
@@ -424,7 +445,7 @@ class ModelManager:
             else:
                 staging = work / f"{spec.id}.staging"
                 shutil.rmtree(staging, ignore_errors=True)
-                extract_asr_files(part, staging)
+                extract_asr_files(part, staging, spec.files)
                 final = self.model_dir(spec.id)
                 shutil.rmtree(final, ignore_errors=True)
                 os.replace(staging, final)
