@@ -28,17 +28,21 @@ _ASR_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tok
 # The publisher overwrites its release files when it re-exports a model, which
 # breaks a pinned digest. The mirror holds one fixed copy of each file (see
 # server/MODELS.md), so it goes first; the publisher is the fallback.
-_MIRROR = "https://github.com/bitcoinRph/quill-startos/releases/download/models-1/"
+_MIRROR = "https://github.com/bitcoinRph/quill-startos/releases/download/models-2/"
 _UPSTREAM = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+# The publisher's tag really is spelled "recongition".
+_UPSTREAM_SPEAKERS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
 
 
-def _sources(name: str) -> tuple[str, ...]:
-    return (_MIRROR + name, _UPSTREAM + name)
+def _sources(name: str, upstream: str = _UPSTREAM) -> tuple[str, ...]:
+    return (_MIRROR + name, upstream + name)
 
 
 SETTLED_RETRY_S = 6 * 3600.0
 VAD_ID = "silero-vad"
 VAD_FILE = "silero_vad.onnx"
+SPEAKER_ID = "titanet-small"
+SPEAKER_FILE = "nemo_en_titanet_small.onnx"
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,14 @@ class ModelSpec:
     sha256: tuple[str, ...]
     size: int
     kind: str  # "archive" (tar.bz2 holding the ASR files) or "file"
+    # Where a "file" model lands in the models directory (the VAD's name when unset).
+    filename: str = ""
+    # Fetched only on request (``want``), after the required models, and never part of ``ready``.
+    optional: bool = False
+
+    @property
+    def target(self) -> str:
+        return self.filename or (VAD_FILE if self.id == VAD_ID else f"{self.id}.bin")
 
 
 MODELS: dict[str, ModelSpec] = {
@@ -81,9 +93,31 @@ MODELS: dict[str, ModelSpec] = {
             ("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",),
             643854,
             "file",
+            VAD_FILE,
+        ),
+        # NVIDIA TitaNet-small (CC BY 4.0), exported by sherpa-onnx: voice identification only.
+        ModelSpec(
+            SPEAKER_ID,
+            _sources(SPEAKER_FILE, _UPSTREAM_SPEAKERS),
+            ("ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",),
+            40257283,
+            "file",
+            SPEAKER_FILE,
+            optional=True,
         ),
     )
 }
+
+
+@dataclass
+class _Optional:
+    """Progress of one optional model's download (see :meth:`ModelManager.want`)."""
+
+    thread: threading.Thread | None = None
+    downloading: bool = False
+    done: int = 0
+    total: int = 0
+    error: str | None = None
 
 
 class ModelError(Exception):
@@ -169,6 +203,9 @@ class ModelManager:
         self._error: str | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        # Optional models (voice identification) keep their own progress and errors: a failure
+        # there must never show up as the transcription model's.
+        self._optional: dict[str, _Optional] = {}
 
     # --- paths and status ---
 
@@ -187,9 +224,20 @@ class ModelManager:
     def vad_path(self) -> Path:
         return self.config.models_dir / VAD_FILE
 
+    def file_path(self, model_id: str) -> Path:
+        """Where a single-file model lives (the VAD, the speaker model)."""
+        spec = self.specs.get(model_id) or MODELS[model_id]
+        return self.config.models_dir / spec.target
+
+    @property
+    def speaker_model_path(self) -> Path:
+        return self.file_path(SPEAKER_ID)
+
     def is_installed(self, model_id: str) -> bool:
-        if model_id == VAD_ID:
-            return self.vad_path.is_file()
+        spec = self.specs.get(model_id) or MODELS.get(model_id)
+        if model_id == VAD_ID or (spec is not None and spec.kind == "file"):
+            path = self.file_path(model_id)
+            return path.is_file() and path.stat().st_size > 0
         d = self.model_dir(model_id)
         return all((d / f).is_file() and (d / f).stat().st_size > 0 for f in _ASR_FILES)
 
@@ -214,6 +262,61 @@ class ModelManager:
                 else None,
                 "model_error": self._error,
             }
+
+    # --- optional models ---
+
+    def want(self, model_id: str) -> None:
+        """Fetch an optional model in the background, once the required ones are in place.
+
+        It never delays ``model_ready`` and never sets ``model_error``; ask
+        :meth:`optional_status` how it went. Calling it again is harmless.
+        """
+        spec = self.specs.get(model_id) or MODELS[model_id]
+        if not spec.optional:
+            raise ValueError(f"{model_id} is not optional")
+        with self._lock:
+            state = self._optional.setdefault(model_id, _Optional())
+            if state.thread is not None and state.thread.is_alive():
+                return
+            if self.is_installed(model_id):
+                return
+            state.error = None
+            state.thread = threading.Thread(
+                target=self._run_optional, args=(spec, state), name=f"quill-model-{model_id}", daemon=True
+            )
+            state.thread.start()
+
+    def optional_status(self, model_id: str) -> dict:
+        """``state``: ready, downloading, waiting (for the required models), error or off."""
+        with self._lock:
+            state = self._optional.get(model_id)
+            if self.is_installed(model_id):
+                return {"state": "ready", "download": None, "error": None}
+            if state is None or state.thread is None or not state.thread.is_alive():
+                return {"state": "error" if state and state.error else "off", "download": None,
+                        "error": state.error if state else None}  # fmt: skip
+            if state.downloading:
+                return {"state": "downloading", "download": {"bytes": state.done, "total": state.total}, "error": state.error}
+            return {"state": "error" if state.error else "waiting", "download": None, "error": state.error}
+
+    def _run_optional(self, spec: ModelSpec, state: "_Optional") -> None:
+        delay = 10.0
+        while not self._stop.is_set() and not all(self.is_installed(m) for m in self.required):
+            if self._stop.wait(2.0):  # transcription first: it gets the bandwidth
+                return
+        while not self._stop.is_set():
+            try:
+                self.install(spec)
+                with self._lock:
+                    state.error = None
+                return
+            except Exception as exc:
+                log.warning("optional model %s failed: %s", spec.id, exc)
+                with self._lock:
+                    state.error = str(exc)
+                if self._stop.wait(SETTLED_RETRY_S if isinstance(exc, SettledError) else delay):
+                    return
+                delay = min(delay * 2, 300.0)
 
     # --- download ---
 
@@ -285,21 +388,31 @@ class ModelManager:
         work.mkdir(parents=True, exist_ok=True)
         part = work / f"{spec.id}.part"
         digest = hashlib.sha256()
+        opt = self._optional.setdefault(spec.id, _Optional()) if spec.optional else None
         with self._lock:
-            self._current, self._done, self._total = spec.id, 0, spec.size
-            self._error = None  # a new attempt is progress, not the last failure
+            if opt is not None:
+                opt.downloading, opt.done, opt.total = True, 0, spec.size
+            else:
+                self._current, self._done, self._total = spec.id, 0, spec.size
+                self._error = None  # a new attempt is progress, not the last failure
         try:
             with self._fetch(url) as (length, chunks), open(part, "wb") as out:
                 if length:
                     with self._lock:
-                        self._total = length
+                        if opt is not None:
+                            opt.total = length
+                        else:
+                            self._total = length
                 for chunk in chunks:
                     if self._stop.is_set():
                         raise ModelError("stopped")
                     out.write(chunk)
                     digest.update(chunk)
                     with self._lock:
-                        self._done += len(chunk)
+                        if opt is not None:
+                            opt.done += len(chunk)
+                        else:
+                            self._done += len(chunk)
             if digest.hexdigest() not in spec.sha256:
                 raise ChecksumError(
                     f"{spec.id}: SHA-256 mismatch (got {digest.hexdigest()[:12]}..., "
@@ -307,7 +420,7 @@ class ModelManager:
                     "The publisher may have replaced the file: update Quill."
                 )
             if spec.kind == "file":
-                os.replace(part, self.vad_path)
+                os.replace(part, self.config.models_dir / spec.target)
             else:
                 staging = work / f"{spec.id}.staging"
                 shutil.rmtree(staging, ignore_errors=True)
@@ -319,6 +432,9 @@ class ModelManager:
             part.unlink(missing_ok=True)
             shutil.rmtree(work / f"{spec.id}.staging", ignore_errors=True)
             with self._lock:
-                self._current = None
+                if opt is not None:
+                    opt.downloading = False
+                else:
+                    self._current = None
         log.info("installed model %s", spec.id)
 

@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ from quill_server.models import (
     UnsafeArchiveError,
     extract_asr_files,
 )
+
+from .conftest import wait_for
 
 FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
 
@@ -250,5 +253,78 @@ def test_mirror_manifest_and_workflow_match_the_pins():
     for spec_ in models.MODELS.values():
         mirror, upstream = spec_.urls
         name = mirror.rsplit("/", 1)[1]
-        assert mirror == models._MIRROR + name and upstream == models._UPSTREAM + name
+        assert mirror == models._MIRROR + name
+        assert upstream in (models._UPSTREAM + name, models._UPSTREAM_SPEAKERS + name)
         assert manifest[name] == spec_.sha256[0]  # the mirrored copy is the first accepted digest
+
+
+def test_the_speaker_model_is_optional_and_pinned():
+    spec_ = models.MODELS[models.SPEAKER_ID]
+    assert spec_.optional and spec_.kind == "file" and spec_.target == "nemo_en_titanet_small.onnx"
+    assert spec_.size == 40257283
+    assert spec_.sha256 == ("ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",)
+    assert spec_.urls[1].endswith("/speaker-recongition-models/nemo_en_titanet_small.onnx")  # the publisher's spelling
+    assert not any(models.MODELS[m].optional for m in ModelManager(Config()).required)
+
+
+def test_the_speaker_model_never_blocks_transcription_readiness(tmp_path):
+    asr = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    vad, speaker = b"vad-bytes", b"speaker-bytes"
+    specs = [
+        spec("asr", asr, "archive"), spec(VAD_ID, vad, "file"),
+        ModelSpec(models.SPEAKER_ID, (f"https://x/{models.SPEAKER_ID}",), (hashlib.sha256(speaker).hexdigest(),),
+                  len(speaker), "file", models.SPEAKER_FILE, optional=True),
+    ]  # fmt: skip
+    blobs = {"https://x/asr": asr, f"https://x/{VAD_ID}": vad, f"https://x/{models.SPEAKER_ID}": speaker}
+    m = manager(tmp_path, specs, blobs, asr_model="asr")
+    assert m.optional_status(models.SPEAKER_ID)["state"] == "off"
+    m.ensure()
+    assert m.ready and not m.is_installed(models.SPEAKER_ID)  # ready without it
+    m.want(models.SPEAKER_ID)
+    assert wait_for(lambda: m.is_installed(models.SPEAKER_ID), timeout=10)
+    assert m.speaker_model_path.read_bytes() == speaker
+    assert m.optional_status(models.SPEAKER_ID) == {"state": "ready", "download": None, "error": None}
+    assert m.status()["model_error"] is None and m.status()["model_download"] is None
+
+
+def test_a_failed_speaker_download_is_reported_apart_from_the_speech_models(tmp_path):
+    speaker = b"speaker-bytes"
+    bad = ModelSpec(models.SPEAKER_ID, ("https://x/s",), ("0" * 64,), len(speaker), "file", models.SPEAKER_FILE, optional=True)
+    vad = b"v"
+    specs = [spec(VAD_ID, vad, "file"), bad]
+    m = manager(tmp_path, specs, {f"https://x/{VAD_ID}": vad, "https://x/s": speaker}, asr_engine="openai",
+                remote_asr_url="http://asr:8081")  # fmt: skip
+    m.ensure()
+    m.want(models.SPEAKER_ID)
+    assert wait_for(lambda: m.optional_status(models.SPEAKER_ID)["state"] == "error", timeout=10)
+    assert "SHA-256 mismatch" in m.optional_status(models.SPEAKER_ID)["error"]
+    assert m.ready and m.status()["model_error"] is None  # transcription is untouched
+    assert not m.is_installed(models.SPEAKER_ID)
+    m.stop()
+
+
+def test_the_speaker_model_waits_for_the_speech_models(tmp_path):
+    asr = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    vad, speaker = b"vad-bytes", b"speaker-bytes"
+    specs = [
+        spec("asr", asr, "archive"), spec(VAD_ID, vad, "file"),
+        ModelSpec(models.SPEAKER_ID, ("https://x/s",), (hashlib.sha256(speaker).hexdigest(),), len(speaker), "file",
+                  models.SPEAKER_FILE, optional=True),
+    ]  # fmt: skip
+    asked: list[str] = []
+    base = fetcher({"https://x/asr": asr, f"https://x/{VAD_ID}": vad, "https://x/s": speaker})
+
+    @contextlib.contextmanager
+    def fetch(url):
+        asked.append(url)
+        with base(url) as got:
+            yield got
+
+    m = manager(tmp_path, specs, {}, asr_model="asr")
+    m._fetch = fetch
+    m.want(models.SPEAKER_ID)
+    time.sleep(0.5)
+    assert asked == [] and m.optional_status(models.SPEAKER_ID)["state"] == "waiting"
+    m.ensure()
+    assert wait_for(lambda: m.is_installed(models.SPEAKER_ID), timeout=10)
+    assert asked.index("https://x/s") > asked.index("https://x/asr")
