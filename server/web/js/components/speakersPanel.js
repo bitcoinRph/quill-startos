@@ -29,7 +29,13 @@ export function createSpeakersPanel({ meetingId, onRenamed, onReload }) {
 
   async function identify(btn) {
     busy(btn, true, 'Matching')
-    try { await api.post(`/meetings/${enc}/speakers/identify`); toast('Voices matched again', 'ok', 1800); onReload() } catch (e) { busy(btn, false); toast(isMissing(e) ? 'Voice recognition is not available on this server yet.' : e.message, 'error') }
+    try {
+      const res = await api.post(`/meetings/${enc}/speakers/identify`)
+      const problems = res?.identification?.problems || []
+      if (problems.length) toast(`Voice matching was not complete: ${problems.join(' ')}`, 'error', 9000)
+      else toast('Voices matched again', 'ok', 1800)
+      onReload()
+    } catch (e) { busy(btn, false); toast(isMissing(e) ? 'Voice recognition is not available on this server yet.' : e.message, 'error') }
   }
 
   return {

@@ -544,7 +544,9 @@ try {
     await page.keyboard.press('g'); await page.keyboard.press('m')
     await page.waitForFunction(() => /#\/meetings/.test(location.hash), null, { timeout: 3000 })
     await page.keyboard.press('/')
-    expect(await page.evaluate(() => document.activeElement && document.activeElement.type === 'search'), 'search focused')
+    // The meetings view is still drawing when the key lands, so wait for the focus instead of reading it at once.
+    const focused = await page.waitForFunction(() => document.activeElement && document.activeElement.type === 'search', null, { timeout: 3000 }).then(() => true, () => false)
+    expect(focused, 'search focused')
     await page.keyboard.press('Escape')
   })
   await step('global search dropdown finds meetings as you type', async () => {

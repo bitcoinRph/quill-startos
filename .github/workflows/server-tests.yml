@@ -64,8 +64,11 @@ jobs:
           mkdir -p "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8"
 
           # The mirror first, as the server does; the digests are in server/models.sha256.
+          # models-1 holds the same two files, and covers the time before models-2 is published.
+          previous=https://github.com/${{ github.repository }}/releases/download/models-1
           for name in silero_vad.onnx "$model.tar.bz2"; do
             curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
+              || curl -fsSL --retry 3 -o "$work/$name" "$previous/$name" \
               || curl -fsSL --retry 3 -o "$work/$name" "$upstream/$name"
             grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
           done
