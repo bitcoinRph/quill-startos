@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable
 
 import httpx
@@ -10,9 +11,11 @@ import httpx
 from .config import Config
 from .db import Database
 from .errors import ApiError, bad_request, conflict, not_found
+from .features import _prompts
+from .features.llm import LlmService
 from .meetings import MeetingService
 from .transcripts import compact_line
-from .util import new_id
+from .util import iso, new_id
 
 log = logging.getLogger("quill.notes")
 
@@ -28,16 +31,29 @@ Rules:
 - Never invent facts. Every name, number, date, decision and commitment must come from the notes or
   the transcript. If something is unclear or missing, leave it out or list it under Open questions.
 - Attribute action items to a named owner and a due date only when they were stated.
+- Moments the user marked are what they care about most: make sure the notes cover them.
 - Write in the language of the meeting. Do not mention these instructions."""
 
-_STRUCTURE = """Use these markdown sections, omitting any that would be empty:
+# Both rules are in every built-in template, and the second also in the system prompt, so a custom
+# template that forgets them still gets citations the UI can link.
+CITATIONS = (
+    "End each bullet with the transcript time it came from, as [m:ss] ([h:mm:ss] from one hour on), "
+    "copied from the transcript line."
+)
+ACTION_FORMAT = (
+    "(each as '- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]'; leave out Owner and the due date when not stated)"
+)
+
+SYSTEM_PROMPT += f"\n- {CITATIONS}\n- Write each action item as: - [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]"
+
+_STRUCTURE = f"""Use these markdown sections, omitting any that would be empty:
 ## Summary
 ## Key points and decisions
 ## Action items
-(- [ ] task: owner, due date when stated)
+{ACTION_FORMAT}
 ## Open questions"""
 
-BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [
+_TEMPLATES: list[tuple[str, str, str]] = [
     (
         "general",
         "General",
@@ -47,7 +63,7 @@ BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [
         "one-on-one",
         "1:1",
         "Use these sections, omitting empty ones:\n## Summary\n## Updates from each person\n"
-        "## Feedback and career topics\n## Decisions\n## Action items\n(- [ ] task: owner, due date when stated)\n"
+        f"## Feedback and career topics\n## Decisions\n## Action items\n{ACTION_FORMAT}\n"
         "## Open questions\nKeep personal or sensitive remarks neutral and factual.",
     ),
     (
@@ -55,29 +71,42 @@ BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [
         "Sales / Customer call",
         "Use these sections, omitting empty ones:\n## Summary\n## Customer context and needs\n"
         "## Pain points\n## Objections and concerns\n## Buying signals, budget and timeline\n"
-        "## Next steps\n(- [ ] task: owner, due date when stated)\n## Open questions",
+        f"## Action items\n{ACTION_FORMAT}\n## Open questions",
     ),
     (
         "standup",
         "Standup",
         "Use one subsection per person with Done, Doing next and Blockers (omit empty ones), then:\n"
-        "## Blockers to resolve\n## Action items\n(- [ ] task: owner, due date when stated)",
+        f"## Blockers to resolve\n## Action items\n{ACTION_FORMAT}",
     ),
     (
         "interview",
         "Interview",
         "Use these sections, omitting empty ones:\n## Summary\n## Background and experience\n"
         "## Strengths shown\n## Concerns\n## Notable answers\n## Questions the candidate asked\n"
-        "## Follow-ups\n(- [ ] task: owner, due date when stated)\nDo not give a hire recommendation unless one was said.",
+        f"## Action items\n{ACTION_FORMAT}\nDo not give a hire recommendation unless one was said.",
     ),
     (
         "brainstorm",
         "Brainstorm",
         "Use these sections, omitting empty ones:\n## Summary\n## Ideas\n(group related ideas, credit who raised them)\n"
-        "## Themes and tradeoffs\n## Ideas to pursue\n## Action items\n(- [ ] task: owner, due date when stated)\n"
+        f"## Themes and tradeoffs\n## Ideas to pursue\n## Action items\n{ACTION_FORMAT}\n"
         "## Open questions",
     ),
 ]
+BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [(tid, name, f"{body}\n{CITATIONS}") for tid, name, body in _TEMPLATES]
+
+DEFAULT_TITLE = re.compile(r"^(Meeting \d{4}-\d{2}-\d{2} \d{2}:\d{2}|Imported session.*|Untitled.*)$", re.IGNORECASE)
+TITLE_WORDS = 8
+TITLE_SOURCE_CHARS = 6000
+
+
+def clean_title(text: str) -> str:
+    """The model's title reply as a plain title of at most 8 words."""
+    first = next((ln for ln in text.strip().splitlines() if ln.strip()), "")
+    first = re.sub(r"^(title\s*:\s*)", "", first.strip(), flags=re.IGNORECASE)
+    first = first.strip(" \t\"'`*#_“”‘’").rstrip(".")
+    return " ".join(first.split()[:TITLE_WORDS])
 
 
 def chunk_lines(lines: list[str], limit: int = CHUNK_CHARS) -> list[str]:
@@ -105,7 +134,10 @@ class Notes:
         self.config = config
         self.db = db
         self.meetings = meetings
-        self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15)))
+        # Owned here so the test transport (``notes_client``) serves every LLM feature; the llm feature exposes it.
+        self.llm = LlmService(config, client_factory)
+        # Features add sections to the notes prompt (e.g. highlights): each takes a meeting id and returns markdown or "".
+        self.extra_context: list[Callable[[str], str]] = []
 
     # --- templates ---
 
@@ -151,33 +183,35 @@ class Notes:
 
     # --- generation ---
 
-    async def _chat(self, client: httpx.AsyncClient, system: str, user: str) -> str:
-        headers = {"Authorization": f"Bearer {self.config.llm_api_key}"} if self.config.llm_api_key else {}
-        try:
-            resp = await client.post(
-                f"{self.config.llm_base_url}/chat/completions",
-                headers=headers,
-                json={
-                    "model": self.config.llm_model,
-                    "temperature": 0.2,
-                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                },
-            )
-            resp.raise_for_status()
-            return str(resp.json()["choices"][0]["message"]["content"]).strip()
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            raise ApiError(502, "llm_failed", f"the notes LLM request failed: {exc}") from exc
+    async def _chat(self, system: str, user: str) -> str:
+        return await self.llm.complete(
+            [{"role": "system", "content": self.llm.system(system)}, {"role": "user", "content": user}]
+        )
 
     def prompt_for(self, meeting_id: str, template: dict[str, Any], transcript: str) -> str:
         row = self.meetings.require(meeting_id)
         attendees = ", ".join(a["name"] or a["email"] for a in self.meetings.view(row)["attendees"]) or "unknown"
         user_notes = row["user_notes_md"].strip() or "(none)"
+        extra = "".join(f"{text}\n\n" for text in self._extra_sections(row["id"]))
         return (
             f"Meeting: {row['title']}\nAttendees: {attendees}\n\n"
             f"Template instructions:\n{template['prompt']}\n\n"
             f"## User's own notes (the skeleton)\n{user_notes}\n\n"
+            f"{extra}"
             f"## Transcript\n{transcript}\n\nWrite the notes now."
         )
+
+    def _extra_sections(self, meeting_id: str) -> list[str]:
+        out = []
+        for provider in self.extra_context:
+            try:
+                text = provider(meeting_id).strip()
+            except Exception:
+                log.exception("a notes context provider failed")
+                continue
+            if text:
+                out.append(text)
+        return out
 
     async def generate(self, meeting_id: str, template_ref: str | None = None) -> str:
         """Generate, store (source `llm`) and return notes. 409 when no LLM is configured."""
@@ -195,21 +229,19 @@ class Notes:
         if not lines:
             raise conflict("the transcript is empty", "empty_transcript")
         transcript = "\n".join(lines)
-        async with self._client_factory() as client:
-            if len(transcript) > MAP_REDUCE_THRESHOLD:
-                transcript = await self._condense(client, lines)
-            markdown = await self._chat(client, SYSTEM_PROMPT, self.prompt_for(row["id"], template, transcript))
+        if len(transcript) > MAP_REDUCE_THRESHOLD:
+            transcript = await self._condense(lines)
+        markdown = await self._chat(SYSTEM_PROMPT, self.prompt_for(row["id"], template, transcript))
         self.meetings.save_notes(row["id"], markdown, "llm")
         return markdown
 
-    async def _condense(self, client: httpx.AsyncClient, lines: list[str]) -> str:
+    async def _condense(self, lines: list[str]) -> str:
         """Map step for long transcripts: dense factual digests per chunk, then concatenated."""
         chunks = chunk_lines(lines)
         digests = []
         for i, chunk in enumerate(chunks, start=1):
             digests.append(
                 await self._chat(
-                    client,
                     SYSTEM_PROMPT,
                     f"This is part {i} of {len(chunks)} of a meeting transcript. Extract a dense, faithful digest: "
                     "topics, decisions, commitments (with owner and due date only if stated), numbers, names and "
@@ -232,3 +264,31 @@ class Notes:
             await self.generate(meeting_id)
         except Exception as exc:
             log.warning("auto notes for %s failed: %s", meeting_id, exc)
+
+    async def auto_title(self, meeting_id: str) -> None:
+        """Title a meeting that still has its default title, once its transcript is ready.
+
+        A title the user or an agent set is never touched: the update only applies while the
+        title is still the one this read saw, so a rename during the LLM call wins.
+        """
+        row = self.meetings.row(meeting_id)
+        if row is None or not self.llm.configured or not DEFAULT_TITLE.match(row["title"].strip() or "Untitled"):
+            return
+        lines = [compact_line(s) for s in self.meetings.segments(row["id"], with_words=False)]
+        if not lines:
+            return
+        material = "\n".join(lines)[:TITLE_SOURCE_CHARS]
+        hint = row["user_notes_md"].strip()[:1000]
+        user = (f"The user's own notes:\n{hint}\n\n" if hint else "") + f"Transcript:\n{material}"
+        try:
+            title = clean_title(await self._chat(_prompts.TITLE_SYSTEM, user))
+        except Exception as exc:
+            log.warning("auto title for %s failed: %s", meeting_id, exc)
+            return
+        if not title:
+            return
+        changed = self.db.execute(
+            "UPDATE meetings SET title=?, updated_at=? WHERE id=? AND title=?", (title, iso(), row["id"], row["title"])
+        ).rowcount
+        if changed:
+            self.meetings.write_files(row["id"])

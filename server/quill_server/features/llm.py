@@ -1,0 +1,176 @@
+"""The shared LLM client: an OpenAI-compatible chat API (``QUILL_LLM_*``), plain and streaming.
+
+``state.features["llm"]`` is the service every intelligence feature uses. The
+LLM is optional: nothing here runs, or fails, at start without one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+
+import httpx
+
+from ..config import Config
+from ..errors import ApiError, conflict
+from ._prompts import GROUNDING
+
+if TYPE_CHECKING:
+    from ..state import AppState
+
+log = logging.getLogger("quill.llm")
+
+AGENT_BRIEF_MAX = 4000
+VOCABULARY_MAX_CHARS = 1000
+Messages = list[dict[str, str]]
+
+
+def default_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15))
+
+
+class LlmService:
+    def __init__(self, config: Config, client_factory: Callable[[], httpx.AsyncClient] | None = None) -> None:
+        self.config = config
+        self._client_factory = client_factory or default_client
+        self._state: "AppState | None" = None
+
+    @property
+    def configured(self) -> bool:
+        return self.config.llm_enabled
+
+    def bind(self, state: "AppState") -> None:
+        """Give the service the settings and the vocabulary feature that prompts read."""
+        self._state = state
+
+    def require(self) -> None:
+        if not self.configured:
+            raise conflict(
+                "no LLM is configured: set QUILL_LLM_BASE_URL and QUILL_LLM_MODEL (any OpenAI-compatible server)",
+                "no_llm",
+            )
+
+    # --- prompts ---
+
+    def system(self, base: str) -> str:
+        """``base`` plus the grounding rule, the user's agent brief and the vocabulary terms."""
+        parts = [base.strip(), GROUNDING]
+        state = self._state
+        if state is not None:
+            brief = str(state.settings.get("ai.agent_brief") or "").strip()
+            if brief:
+                parts.append(f"About the user and their company (background, not meeting content):\n{brief}")
+            terms = self._vocabulary_terms()
+            if terms:
+                parts.append("Write these names and terms exactly as spelled here: " + ", ".join(terms))
+        return "\n\n".join(parts)
+
+    def _vocabulary_terms(self) -> list[str]:
+        vocabulary = self._state.features.get("vocabulary") if self._state else None  # built by another feature
+        if vocabulary is None:
+            return []
+        try:
+            terms = [str(t) for t in vocabulary.terms()]
+        except Exception:
+            log.exception("vocabulary terms unavailable")
+            return []
+        out, used = [], 0
+        for term in terms:
+            used += len(term) + 2
+            if used > VOCABULARY_MAX_CHARS:
+                break
+            out.append(term)
+        return out
+
+    # --- requests ---
+
+    def _request(self, messages: Messages, temperature: float, stream: bool) -> tuple[str, dict[str, str], dict[str, Any]]:
+        headers = {"Authorization": f"Bearer {self.config.llm_api_key}"} if self.config.llm_api_key else {}
+        body: dict[str, Any] = {"model": self.config.llm_model, "temperature": temperature, "messages": messages}
+        if stream:
+            body["stream"] = True
+        return f"{self.config.llm_base_url}/chat/completions", headers, body
+
+    @staticmethod
+    def _http_error(status: int, body: bytes) -> ApiError:
+        detail = body.decode("utf-8", "replace").strip()[:200]
+        return ApiError(502, "llm_failed", f"the LLM answered HTTP {status}" + (f": {detail}" if detail else ""))
+
+    async def complete(self, messages: Messages, *, temperature: float = 0.2) -> str:
+        """One reply as text. Raises 409 ``no_llm`` or 502 ``llm_failed``."""
+        self.require()
+        url, headers, body = self._request(messages, temperature, stream=False)
+        try:
+            async with self._client_factory() as client:
+                resp = await client.post(url, headers=headers, json=body)
+            if resp.status_code >= 400:
+                raise self._http_error(resp.status_code, resp.content)
+            text = str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+        except ApiError:
+            raise
+        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
+            raise ApiError(502, "llm_failed", f"the LLM request failed: {exc}") from exc
+        if not text:
+            raise ApiError(502, "llm_failed", "the LLM returned no text")
+        return text
+
+    async def stream(self, messages: Messages, *, temperature: float = 0.2) -> AsyncIterator[str]:
+        """Text deltas of one reply, from the server's ``stream: true`` SSE chunks."""
+        self.require()
+        url, headers, body = self._request(messages, temperature, stream=True)
+        try:
+            async with self._client_factory() as client:
+                async with client.stream("POST", url, headers=headers, json=body) as resp:
+                    if resp.status_code >= 400:
+                        raise self._http_error(resp.status_code, await resp.aread())
+                    async for line in resp.aiter_lines():
+                        delta = self._delta(line)
+                        if delta is None:
+                            break
+                        if delta:
+                            yield delta
+        except ApiError:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ApiError(502, "llm_failed", f"the LLM stream failed: {exc}") from exc
+
+    @staticmethod
+    def _delta(line: str) -> str | None:
+        """Text of one SSE line; "" for lines to skip; None at ``[DONE]``."""
+        line = line.strip()
+        if not line.startswith("data:"):
+            return ""  # comments, event names, blank separators
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return None
+        try:
+            choices = json.loads(data).get("choices") or [{}]
+            content = (choices[0].get("delta") or {}).get("content")
+        except (ValueError, AttributeError, IndexError):
+            return ""  # a malformed chunk loses its text, not the whole answer
+        return content if isinstance(content, str) else ""
+
+
+def llm_of(state: "AppState") -> LlmService:
+    service = state.features.get("llm")
+    if service is None:  # the llm feature failed to load: behave as if no LLM were configured
+        raise conflict("the LLM client is not available on this server", "no_llm")
+    return service
+
+
+def _validate_brief(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("must be text")
+    value = value.strip()
+    if len(value) > AGENT_BRIEF_MAX:
+        raise ValueError(f"at most {AGENT_BRIEF_MAX} characters")
+    return value
+
+
+def setup(state: "AppState") -> None:
+    state.settings.define("ai.agent_brief", "", _validate_brief)
+    service = state.notes.llm  # the notes code owns the client so its test transport applies to every feature
+    service.bind(state)
+    state.features["llm"] = service
+    state.hooks.on("transcript.ready", state.notes.auto_title)

@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import transcripts
 from .api.deps import bearer_token
 from .api.system import search_hits
-from .errors import ApiError, bot_error
+from .errors import ApiError, bad_request, bot_error
 from .state import AppState
 from .util import clock
 
@@ -195,8 +195,14 @@ class QuillTools:
         return "\n".join([*lines, footer])
 
     @tool_errors
-    def save_notes(self, meeting_id: str, markdown: str) -> str:
-        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items (owner, due date if stated), Open questions."""
+    def save_notes(self, meeting_id: str, markdown: str, title: str | None = None) -> str:
+        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items as `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]` (owner, due and time optional), Open questions. Cite transcript times as [m:ss]. `title` renames the meeting."""
+        new_title = title.strip()[:200] if title else ""
+        if title is not None and not new_title:
+            raise bad_request("title cannot be empty")
+        self.s.meetings.require(meeting_id)  # fail before anything is written
+        if new_title:  # first, so the notes.ready event already carries the new title
+            self.s.meetings.update(meeting_id, title=new_title)
         self.s.meetings.save_notes(meeting_id, markdown, "agent")
         return "ok"
 
