@@ -59,9 +59,10 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_INTERNAL_TOKEN` | random per start | bot -> server live ingest token |
 | `QUILL_PUBLIC_URL` | (empty) | base URL used in links and webhooks |
 | `QUILL_ASR_ENGINE` | `parakeet` | `parakeet` or `openai` |
-| `QUILL_ASR_MODEL` | `parakeet-tdt-0.6b-v3-int8` | or `parakeet-tdt-0.6b-v2-int8` (English only) |
+| `QUILL_ASR_MODEL` | `parakeet-tdt-0.6b-v3-int8` | or `parakeet-tdt-0.6b-v2-int8` (English only), or `parakeet-tdt-110m-en-int8` (English only, about a quarter of the memory: section 3) |
 | `QUILL_ASR_THREADS` | `0` | 0 = `min(4, cpu_count)` |
 | `QUILL_ASR_IDLE_UNLOAD_SECONDS` | `600` | release the loaded model (about 1 GB of RAM) after this long without work; 0 = keep it loaded |
+| `QUILL_INPUT_GAIN` | `true` | raise quiet audio to a working level before the voice detector (never attenuates, at most +40 dB); `false` = feed the detector the audio as received |
 | `QUILL_REMOTE_ASR_URL` | (empty) | base URL of an OpenAI-compatible engine, e.g. `http://openwhispr.startos:8081` |
 | `QUILL_REMOTE_ASR_KEY` | (empty) | Bearer for the remote engine |
 | `QUILL_REMOTE_ASR_MODEL` | `whisper-1` | `model` form field sent to it |
@@ -116,8 +117,10 @@ every source is missing the file or serves a wrong one, the server reports
 The two 0.6B Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
 sherpa-onnx project (Apache-2.0); Silero VAD is MIT. `parakeet-tdt-110m-en-int8`
 is NVIDIA's `parakeet-tdt_ctc-110m` (English, 36,000 hours of training data,
-punctuation and capitals) exported by sherpa-onnx; NVIDIA lists it under
-CC BY 4.0 on its model card (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m).
+punctuation and capitals) exported by sherpa-onnx. Its model card
+(https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) is the place that states
+the licence (CC BY 4.0, as recalled). That page was not reachable when this model was
+added, so the licence is not re-checked: read the card before you redistribute the file.
 It is meant for servers short of RAM (`QUILL_ASR_MODEL=parakeet-tdt-110m-en-int8`).
 
 Measured on FLEURS en_us dev (197 utterances, 32 minutes), 4 vCPU, same pipeline for all:

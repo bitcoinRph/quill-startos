@@ -104,7 +104,7 @@ const dict = {
   'Speech Model': 100,
   'The health endpoint answered with an error': 101,
   'The speech model ${model} is ready': 102,
-  'Downloading the speech model on first start (about 490 MB)': 103,
+  'Downloading the speech model on first start (110 to 490 MB)': 103,
   'Downloading the speech model: ${percent}%': 104,
   'The health endpoint is not reachable': 105,
   'Ollama service on this server (experimental)': 106,

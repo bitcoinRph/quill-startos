@@ -266,7 +266,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
               message:
                 percent === null
                   ? i18n(
-                      'Downloading the speech model on first start (about 490 MB)',
+                      'Downloading the speech model on first start (110 to 490 MB)',
                     )
                   : i18n('Downloading the speech model: ${percent}%', {
                       percent,

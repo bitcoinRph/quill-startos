@@ -61,9 +61,11 @@ equal to the pins in `server/quill_server/models.py`.
   endorse this package.
 - **Parakeet TDT 110M (English).** NVIDIA's `parakeet-tdt_ctc-110m`, trained on
   36,000 hours of English (punctuation and capitals), exported to ONNX by the
-  sherpa-onnx project (Apache-2.0). NVIDIA lists the model under CC BY 4.0 on
-  its model card (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m). The
-  mirrored archive is an unmodified copy. NVIDIA does not endorse this package.
+  sherpa-onnx project (Apache-2.0). The licence is stated on NVIDIA's model card
+  (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m): CC BY 4.0 as recalled,
+  but the card was not reachable when this file was added and the archive
+  carries no licence file, so this is not re-checked. The mirrored archive is an
+  unmodified copy. NVIDIA does not endorse this package.
 - **TitaNet-small.** NVIDIA's
   [speakerverification_en_titanet_large](https://huggingface.co/nvidia/speakerverification_en_titanet_large)
   family (the small variant), licensed under
