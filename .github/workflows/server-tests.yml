@@ -50,14 +50,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QUILL_MODELS_DIR }}
-          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-testwav
+          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-titanet-ad4a1802-testwav
 
       - name: Download and verify the speech models
         if: steps.models.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mirror=https://github.com/${{ github.repository }}/releases/download/models-1
+          mirror=https://github.com/${{ github.repository }}/releases/download/models-2
           upstream=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+          speakers=https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models
           model=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
           work=$(mktemp -d)
           mkdir -p "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8"
@@ -69,7 +70,14 @@ jobs:
             grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
           done
 
+          # The speaker model (voice identification tests), from the same two kinds of source.
+          name=nemo_en_titanet_small.onnx
+          curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
+            || curl -fsSL --retry 3 -o "$work/$name" "$speakers/$name"
+          grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
+
           mv "$work/silero_vad.onnx" "$QUILL_MODELS_DIR/silero_vad.onnx"
+          mv "$work/$name" "$QUILL_MODELS_DIR/$name"
           tar -xjf "$work/$model.tar.bz2" -C "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8" \
             --strip-components=1 --wildcards \
             '*/encoder.int8.onnx' '*/decoder.int8.onnx' '*/joiner.int8.onnx' '*/tokens.txt' \

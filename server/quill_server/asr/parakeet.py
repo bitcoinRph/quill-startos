@@ -66,6 +66,7 @@ def _return_freed_memory() -> None:
 
 class ParakeetEngine:
     name = "parakeet"
+    supports_partials = True  # local and cheap enough to re-decode an utterance every 1.5 s
 
     def __init__(self, models: "ModelManager", model: str, threads: int) -> None:
         self.model = model

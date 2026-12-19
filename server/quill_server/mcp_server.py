@@ -180,17 +180,22 @@ class QuillTools:
 
     @tool_errors
     def get_live_transcript(self, meeting_id: str, since_seq: int = 0, max_chars: int = 8000) -> str:
-        """New transcript lines of a running (or finished) meeting since `since_seq`. The last line reports next_seq (pass it next time) and the meeting status, so poll cheaply."""
+        """New transcript lines of a running (or finished) meeting since `since_seq`. Lines that start with `(speaking)` are partial text still being said: not final, not counted in next_seq. The last line reports next_seq (pass it next time) and the meeting status, so poll cheaply."""
         row = self.s.meetings.require(meeting_id)
-        lines, used, next_seq = [], 0, since_seq
+        lines, used, next_seq, more = [], 0, since_seq, False
         for seg in self.s.meetings.segments(row["id"], since_seq=since_seq, by_seq=True, with_words=False):
             line = transcripts.compact_line(seg)
             if lines and used + len(line) > max_chars:
+                more = True
                 break
             lines.append(line)
             used += len(line) + 1
             next_seq = seg["seq"]
-        lag = self.s.hub.sessions[row["id"]].pending_ms if row["id"] in self.s.hub.sessions else 0
+        session = self.s.hub.sessions.get(row["id"])
+        lag = session.pending_ms if session is not None else 0
+        # What is being said right now, after the final lines. Never stored, so never in next_seq.
+        if session is not None and not more:  # partials follow the final lines they come after
+            lines += [f"(speaking) {p['speaker']}: {p['text']}" for p in session.partials()]
         footer = f"-- next_seq={next_seq} status={row['status']}" + (f" lag_ms={lag}" if lag else "")
         return "\n".join([*lines, footer])
 
