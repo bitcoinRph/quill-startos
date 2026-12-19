@@ -18,6 +18,7 @@ TRUE = {"1", "true", "yes", "on"}
 
 DEFAULT_BOT_NAME = "Quill Notetaker"
 DEFAULT_MAX_CONCURRENT = 3
+DEFAULT_RECONNECT_DELAYS = (5.0, 15.0, 45.0)  # seconds before each rejoin try after a dropped connection
 
 
 def _flag(value: Any, default: bool) -> bool:
@@ -50,6 +51,14 @@ class BotSettings:
     chromium_path: str | None = None
     # Test-only: accept a self-signed Jitsi certificate. Never on by default.
     insecure_tls: bool = False
+    # QUILL_BOT_PARTICIPANT_COMMANDS: chat commands (/quill ...) from people in the room.
+    participant_commands: bool = True
+    # QUILL_PUBLIC_URL, without a trailing slash; empty = no link in the chat.
+    public_url: str = ""
+    # Seconds to wait before each rejoin try; its length is the number of tries. Tests shorten it.
+    reconnect_delays: tuple[float, ...] = DEFAULT_RECONNECT_DELAYS
+    # How long one rejoin try may take before it counts as failed.
+    rejoin_timeout_s: float = 60.0
 
     @property
     def enabled(self) -> bool:
@@ -67,6 +76,10 @@ class BotSettings:
             value = getattr(config, attr, None) if config is not None else None
             return value if value is not None else e.get(var)
 
+        extra = getattr(config, "extra", None)  # Config.extra("BOT_PARTICIPANT_COMMANDS")
+        commands = extra("BOT_PARTICIPANT_COMMANDS", "") if callable(extra) else None
+        if commands is None or not str(commands).strip():
+            commands = e.get("QUILL_BOT_PARTICIPANT_COMMANDS")
         domains = pick("jitsi_domains", "QUILL_JITSI_DOMAINS")
         token = pick("internal_token", "QUILL_INTERNAL_TOKEN") or ""
         return cls(
@@ -80,6 +93,8 @@ class BotSettings:
             max_concurrent=max(1, int(_number(pick("bot_max_concurrent", "QUILL_BOT_MAX_CONCURRENT"), DEFAULT_MAX_CONCURRENT))),
             chromium_path=(pick("chromium_path", "QUILL_CHROMIUM_PATH") or None),
             insecure_tls=_flag(pick("bot_insecure_tls", "QUILL_BOT_TEST_INSECURE_TLS"), False),
+            participant_commands=_flag(commands, True),
+            public_url=str(pick("public_url", "QUILL_PUBLIC_URL") or "").strip().rstrip("/"),
         )
 
 

@@ -181,7 +181,74 @@
     }
   }
 
-  const api = { SAMPLE_RATE, encodeFrame, decodeFrame, trackMessage, LiveIngest };
+  // ---- chat commands ---------------------------------------------------------
+
+  const COMMAND_RE = /^[/!]quill(?:\s+([\s\S]*))?$/i;
+  const NO_ARGUMENT = new Set(['stop', 'pause', 'resume', 'link']);
+  const MAX_MARK_CHARS = 500;
+  const HELP_TEXT = 'Quill commands: /quill help, stop, pause, resume, mark <text>, link (or use !quill).';
+
+  /**
+   * Parse a chat message. Returns null when it is not for the bot, else
+   * `{cmd, arg}`. `cmd` is help, stop, pause, resume, mark, link, or unknown (the
+   * caller answers unknown with the help text). The prefix and the command word
+   * are case-insensitive. Only a message that starts with the prefix counts. The
+   * commands that act (stop, pause, resume, link) take no extra words, so a
+   * sentence like "/quill stop talking" is `unknown` and does not end the meeting.
+   */
+  function parseCommand(text) {
+    if (typeof text !== 'string') return null;
+    const m = COMMAND_RE.exec(text.trim());
+    if (!m) return null;
+    const rest = (m[1] || '').trim();
+    if (!rest) return { cmd: 'help', arg: '' };
+    const space = rest.search(/\s/);
+    const word = (space < 0 ? rest : rest.slice(0, space)).toLowerCase();
+    const arg = (space < 0 ? '' : rest.slice(space)).trim().replace(/\s+/g, ' ');
+    if (word === 'help') return { cmd: 'help', arg: '' };
+    if (word === 'mark') return { cmd: 'mark', arg: arg.slice(0, MAX_MARK_CHARS) };
+    if (NO_ARGUMENT.has(word) && !arg) return { cmd: word, arg: '' };
+    return { cmd: 'unknown', arg: rest };
+  }
+
+  /** The line the bot posts when it joins. Names the commands only when they are on. */
+  function joinNotice(botName, commandsEnabled) {
+    const base = botName + ' is recording and transcribing this meeting.';
+    return commandsEnabled ? base + ' Commands: /quill help, stop, pause, resume, mark <text>, link.' : base;
+  }
+
+  /** `allow()` is true at most once per `gapMs`; the rest are dropped, not queued. */
+  function makeLimiter(gapMs, now) {
+    const clock = now || (() => Date.now());
+    let last = -Infinity;
+    return {
+      allow() {
+        const t = clock();
+        if (t - last < gapMs) return false;
+        last = t;
+        return true;
+      },
+    };
+  }
+
+  /**
+   * True when a chat message may be old chat the room replays to a new joiner:
+   * it carries a send time (lib-jitsi-meet sets one on replayed history) that is
+   * unreadable or earlier than the moment the bot joined, or it arrives before
+   * `armedAt` (the replay burst right after joining). `joinedAt` and `armedAt`
+   * are epoch milliseconds.
+   */
+  function isReplayed(ts, now, joinedAt, armedAt) {
+    if (now < armedAt) return true;
+    if (ts === undefined || ts === null || ts === '') return false;
+    const sent = typeof ts === 'number' ? ts : Date.parse(ts);
+    return !Number.isFinite(sent) || sent < joinedAt;
+  }
+
+  const api = {
+    SAMPLE_RATE, encodeFrame, decodeFrame, trackMessage, LiveIngest,
+    parseCommand, joinNotice, makeLimiter, isReplayed, HELP_TEXT, MAX_MARK_CHARS,
+  };
   root.QuillProtocol = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : this);

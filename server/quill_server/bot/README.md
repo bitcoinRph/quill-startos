@@ -46,6 +46,8 @@ meeting_id: str = await bots.join(url, title=None, display_name=None, password=N
 state: dict     = await bots.leave(meeting_id)       # waits until Chromium is closed
 bots.list() -> list[dict]; bots.get(meeting_id) -> dict | None
 await bots.shutdown()                                # call on app shutdown
+state: dict     = await bots.pause(meeting_id)       # stop sending audio (meeting stays live)
+state: dict     = await bots.resume(meeting_id)
 ```
 
 * `BotError` has `.code` and `.message`: `bot_disabled`, `invalid_url`,
@@ -56,9 +58,12 @@ await bots.shutdown()                                # call on app shutdown
   the rest 500/502.
 * State dict: `meeting_id, state, error, reason, host, room, title,
   display_name, participants, created_at, joined_at, ended_at`. `state` is
-  `starting | lobby | joined | leaving | ended | failed`. `reason` says why a
+  `starting | lobby | joined | leaving | ended | failed`. It also has
+  `paused` (no audio is being sent) and `reconnecting` (the bot lost the room
+  and is rejoining; `state` stays `joined`). `reason` says why a
   bot ended (`leave`, `alone`, `max_duration`, `conference_ended`, `kicked`,
-  `server_closed`, `connection_lost`, `shutdown`). Password and JWT never appear.
+  `server_closed`, `connection_lost`, `shutdown`, `chat_stop`,
+  `reconnect_failed: ...`). Password and JWT never appear.
 * Without `create_meeting` the manager calls `POST /api/v1/meetings` on
   `127.0.0.1:QUILL_PORT` with `Authorization: Bearer <QUILL_INTERNAL_TOKEN>` and
   body `{"title", "source": "bot"}`; it reads `id` (or `meeting.id`) from the
@@ -81,12 +86,61 @@ attribute is missing, from the environment variable of spec section 2. Extras:
 | Variable | Default | Meaning |
 |---|---|---|
 | `QUILL_BOT_MAX_CONCURRENT` | `3` | Chromium instances at once (about 300 to 500 MB each). |
+| `QUILL_BOT_PARTICIPANT_COMMANDS` | `true` | `false` turns chat commands off; the join notice then does not mention them. Read with `config.extra("BOT_PARTICIPANT_COMMANDS")`. |
+| `QUILL_PUBLIC_URL` | unset | With it, `/quill link` and the line the bot posts when it leaves carry `<url>/#/meeting/<id>`. |
 | `QUILL_CHROMIUM_PATH` | unset | Use this Chromium instead of Playwright's. For sandboxes only. |
 | `QUILL_BOT_TEST_INSECURE_TLS` | `false` | **Tests only.** Accept a self-signed Jitsi certificate. |
 
 `QUILL_BOT_MAX_MINUTES=0` and `QUILL_BOT_ALONE_MINUTES=0` switch that limit off.
 Fractions work (`0.5`). Fixed timeouts: 90 s to get into the conference, 10 min
 waiting in a lobby.
+
+## Chat commands, pause and reconnect
+
+**Commands.** Anyone in the room can type `/quill` or `!quill` followed by one
+of: `help`, `stop` (the bot confirms, posts the notes link and leaves; the
+meeting finalizes through the same flush-and-`stop` path as a leave),
+`pause`, `resume`, `mark <text>` and `link`. The prefix and the word are
+case-insensitive; a message counts only when it starts with the prefix. The
+commands that act take no extra words, so "/quill stop talking" is answered with
+the help text and does not stop anything. An unknown word gets the help text.
+The parser is `parseCommand` in `page/protocol.js`, unit tested in
+`tests/bot/js_units.js`. The bot ignores its own lines (the room echoes them),
+and ignores chat that the room replays to a new joiner (a message that carries
+a send time before the join, or that arrives in the first 2 s after it).
+Replies are limited to one per 2 s; the rest are dropped, the actions still
+run. Everyone in the room can stop the bot: set
+`QUILL_BOT_PARTICIPANT_COMMANDS=false` if that is not wanted.
+
+`mark <text>` posts `{"text", "author"}` (the sender's display name) to
+`POST /api/v1/meetings/{id}/highlights` with the internal token as Bearer; the
+server adds the time. A 404 gets "not available on this Quill server" and the
+bot carries on.
+
+**Notices.** The join notice names the commands in one line (and only when
+commands are on). On leaving, when `QUILL_PUBLIC_URL` is set, the bot posts
+`Quill has left. Notes will be at <url>` before it goes. It does not post when
+it was kicked or the connection or room is gone.
+
+**Pause.** `/quill pause`, `BotManager.pause()` or `POST /api/v1/bot/{id}/pause`
+stop every PCM frame at the page. The page also sends `track_end` for each
+open track and registers it again on resume. The server places a track's audio
+by when its first frame arrives and does not fill gaps, so a track kept open
+across a pause would pull later segments earlier by the length of the pause;
+a re-registered track gets a new segment file starting at the right clock
+time. Jitsi tracks and the audio graph keep running. A pause lasts across a
+rejoin. `tests/bot/test_bot_timeline.py` checks this against the real hub.
+
+**Reconnect.** When the XMPP connection drops or the conference fails for a
+reason other than a kick, the room ending or its time limit (and not before the
+bot first joined), the page closes its tracks, leaves, waits 5 s, rejoins
+(15 s, then 45 s for the next tries), and keeps the live socket open, so it is
+one meeting; each track gets a new segment, as for a participant who rejoins.
+A good rejoin gives the next outage a fresh set of three tries. After the third
+failure the bot ends with a reason such as
+`reconnect_failed: connection_lost (after 3 tries; last error: ...)`.
+`BotSettings.reconnect_delays` and `rejoin_timeout_s` (60 s per try) are the
+knobs; tests shorten them.
 
 ## Safety rules
 
@@ -125,6 +179,7 @@ Checked on 2026.10.24 against `master` of
 | `join(password)`, `joinLobby(displayName, email)`, `setDisplayName`, `sendTextMessage`, `leave()`, `getParticipants()`, `getParticipantById`, `setReceiverConstraints`, `isP2PEnabled` (`p2p.enabled`) | `JitsiConference.ts` |
 | After `joinLobby`, approval re-runs `mainRoom.join(invitePassword)` and fires `CONFERENCE_JOINED`; denial fires `MUC_DENIED_ACCESS` | `modules/xmpp/Lobby.js` |
 | `getOriginalStream()` | `modules/RTC/JitsiTrack.ts` |
+| **Not checked against sources or a real server** (the fake covers them): `MESSAGE_RECEIVED` `(id, text, ts, nick)`, with `ts` set only on replayed history; `conference.myUserId()` | `JitsiConferenceEvents.ts`, `JitsiConference.ts` |
 | `getParticipantId()`, owner changes with ssrc rewriting (`TRACK_REMOVED` then `TRACK_ADDED` on the same track) | `modules/RTC/JitsiRemoteTrack.ts`, `JitsiConferenceEventManager.ts` (`TRACK_OWNER_SET`) |
 | `getDisplayName()`, `getId()`, `isHidden()`, `getTracks()` | `JitsiParticipant.ts` |
 | `Listenable.addEventListener` | `modules/util/Listenable.ts` |
@@ -187,6 +242,10 @@ PYTHONPATH=. python -m pytest --confcutdir=tests/bot tests/bot --timeout=120
 ```
 
 * `test_bot_urls.py`, `test_bot_routes.py`, `test_bot_js_units.py` (Node): fast, no browser.
+* `test_bot_commands.py`, `test_bot_reconnect.py`: every chat command, notices, pause and
+  reconnect through the real page and the fake Jitsi.
+* `test_bot_api.py` (pause and resume routes) and `test_bot_timeline.py` (pause against the real
+  live hub) use the shared `tests/conftest.py`: do not run them with `--confcutdir=tests/bot`.
 * `test_bot_audio_path.py`: Chromium, real WebRTC loopback, real worklet and frames.
 * `test_bot_manager.py`: Chromium plus a scripted fake Jitsi (`fakejitsi.py`).
 * `test_bot_e2e_jitsi.py`: opt-in, a real docker-jitsi-meet. Set

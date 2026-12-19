@@ -14,12 +14,12 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
 from .settings import BotSettings
-from .urls import JitsiTarget
+from .urls import BotError, JitsiTarget
 
 log = logging.getLogger("quill.bot")
 
@@ -28,6 +28,7 @@ FINAL_STATES = frozenset({ENDED, FAILED})
 
 START_TIMEOUT_S = 90.0  # config.js, library, XMPP and the first join
 LOBBY_TIMEOUT_S = 600.0  # nobody admitted the bot
+PAUSE_TIMEOUT_S = 10.0
 PAGE_LEAVE_TIMEOUT_S = 25.0
 CLOSE_TIMEOUT_S = 10.0
 TICK_S = 1.0
@@ -71,6 +72,9 @@ class BotSession:
         self.error: str | None = None
         self.reason: str | None = None
         self.others = 0
+        self.paused = False
+        self.reconnecting = False
+        self.reconnect_attempt = 0
         self.created_at = time.time()
         self.joined_at: float | None = None
         self.ended_at: float | None = None
@@ -111,6 +115,8 @@ class BotSession:
             "title": self.title,
             "display_name": self.display_name,
             "participants": self.others,
+            "paused": self.paused,
+            "reconnecting": self.reconnecting,
             "created_at": _iso(self.created_at),
             "joined_at": _iso(self.joined_at),
             "ended_at": _iso(self.ended_at),
@@ -132,6 +138,7 @@ class BotSession:
             self._lobby_since = now
         if state in FINAL_STATES:
             self.ended_at = now
+            self.reconnecting = False
         log.info("bot %s -> %s%s", self.meeting_id, state, f" ({error})" if error else "")
         if self._on_change is not None:
             try:
@@ -167,17 +174,45 @@ class BotSession:
     async def open_page(self, announce: bool) -> None:
         """Navigate to the bot page (needs `meeting_id`) and start supervising."""
         assert self.meeting_id and self._page
-        query = urlencode(
-            {
-                "internal": self.settings.internal_token,
-                "host": self.target.netloc,
-                "room": self.target.room,
-                "meeting": self.meeting_id,
-                "name": self.display_name,
-                "announce": "1" if announce else "0",
-            }
-        )
+        params = {
+            "internal": self.settings.internal_token,
+            "host": self.target.netloc,
+            "room": self.target.room,
+            "meeting": self.meeting_id,
+            "name": self.display_name,
+            "announce": "1" if announce else "0",
+            "commands": "1" if self.settings.participant_commands else "0",
+            "reconnect": ",".join(str(int(d * 1000)) for d in self.settings.reconnect_delays),
+            "rejoin_ms": str(int(self.settings.rejoin_timeout_s * 1000)),
+        }
+        link = self.meeting_link
+        if link:
+            params["link"] = link
+        query = urlencode(params)
         self._task = asyncio.create_task(self._run(f"{self.settings.local_base}/bot/page?{query}"))
+
+    @property
+    def meeting_link(self) -> str | None:
+        """Where the notes will be, as the web UI routes it (`#/meeting/<id>`); None without a public URL."""
+        if not self.settings.public_url or not self.meeting_id:
+            return None
+        return f"{self.settings.public_url}/#/meeting/{quote(self.meeting_id, safe='')}"
+
+    # ---- pause and resume ---------------------------------------------------
+
+    async def set_paused(self, paused: bool) -> None:
+        """Stop or restart sending audio. The page confirms; raises BotError when it cannot."""
+        if self.state != JOINED or self._page is None or self._finalizing or self.reconnecting:
+            raise BotError("not_active", "the bot is not in the meeting right now")
+        try:
+            result = await asyncio.wait_for(
+                self._page.evaluate("(v) => window.QuillBot.setPaused(v)", paused), PAUSE_TIMEOUT_S
+            )
+        except Exception as exc:
+            raise BotError("pause_failed", f"the bot page did not answer: {exc}") from exc
+        if not (isinstance(result, dict) and result.get("ok")):
+            raise BotError("not_active", "the bot is not in the meeting right now")
+        self.paused = bool(result.get("paused"))
 
     # ---- network allowlist --------------------------------------------------
 
@@ -234,6 +269,19 @@ class BotSession:
                     self._alone_since = None
                 elif self._alone_since is None:
                     self._alone_since = time.time()
+        elif kind == "paused":
+            self.paused = bool(event.get("paused"))
+        elif kind == "reconnect":
+            self.reconnecting = bool(event.get("active"))
+            self.reconnect_attempt = int(event.get("attempt") or 0)
+            if self.reconnecting:
+                self._alone_since = None  # nobody can be counted while the bot is out of the room
+                log.warning(
+                    "bot %s lost the conference (%s); rejoin %s of %s",
+                    self.meeting_id, event.get("cause"), self.reconnect_attempt, event.get("of"),
+                )
+            elif self.state == JOINED and self.others == 0:
+                self._alone_since = time.time()
         elif kind == "ingest":
             ev = event.get("event")
             if ev == "open":
