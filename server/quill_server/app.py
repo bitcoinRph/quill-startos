@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from .api import admin, bot, granola, imports, live, meetings, openai_compat, system
+from .api import admin, bot, granola, imports, live, meetings, openai_compat, settings, system
 from .config import Config
 from .errors import ApiError
 from .mcp_server import McpGate, build_mcp, mcp_http_app
@@ -22,7 +22,7 @@ from .state import AppState
 
 log = logging.getLogger("quill.app")
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 # Request paths that belong to the API; they must 404 as JSON, never fall back to the UI shell.
 API_PREFIXES = ("api", "v1", "mcp", "bot", "health", "openapi.json", "docs", "redoc")
 GRANOLA_PREFIXES = ("/v1/notes", "/v1/folders", "/v1/spaces", "/v1/webhook-endpoints")
@@ -91,8 +91,12 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
         status = 400 if request.url.path.startswith(GRANOLA_PREFIXES) else 422
         return error_response(status, "bad_request" if status == 400 else "validation_error", message)
 
-    for module in (system, meetings, live, admin, imports, bot, openai_compat, granola):
+    for module in (system, meetings, live, admin, imports, bot, openai_compat, granola, settings):
         app.include_router(module.router)
+    for feature in state.feature_modules:
+        router = getattr(feature, "router", None)
+        if router is not None:
+            app.include_router(router)
     app.add_route("/mcp", McpGate(mcp_http_app(mcp), state))
 
     try:

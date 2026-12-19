@@ -237,6 +237,8 @@ def build_mcp(state: AppState) -> tuple[MCPServer, QuillTools]:
         "get_live_transcript", "save_notes", "generate_notes", "list_templates", "get_status",
     ):  # fmt: skip
         mcp.add_tool(getattr(tools, name), name=name)
+    for name, fn in state.mcp_tools:  # added by feature plugins
+        mcp.add_tool(tool_errors(fn), name=name)
     mcp.prompt(
         name="meeting_notes",
         description="Template plus transcript for writing meeting notes yourself; save them with save_notes.",
