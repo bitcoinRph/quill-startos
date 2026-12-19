@@ -110,7 +110,8 @@ class QuillTools:
         ]
         bot = self.s.bot_state(row["id"]) if row["source"] == "bot" else None
         if bot:
-            out.append(f"bot: {bot['state']}" + (f" ({bot['error']})" if bot.get("error") else ""))
+            flags = "".join(f", {flag}" for flag in ("paused", "reconnecting") if bot.get(flag))
+            out.append(f"bot: {bot['state']}{flags}" + (f" ({bot['error']})" if bot.get("error") else ""))
         out.append(f"\n## User notes\n{v['user_notes_md'].strip() or '(none)'}")
         out.append(f"\n## AI notes ({v['ai_notes_source'] or 'none'})\n{v['ai_notes_md'].strip() or '(none)'}")
         return "\n".join(out)

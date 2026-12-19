@@ -15,7 +15,7 @@ You turn a transcript plus the user's rough notes into clean notes. You write th
 4. **Pick a template.** Read `references/templates.md`. Choose by meeting type or the user's request. When unsure, use General. If the user names a server template, call `list_templates` and follow its prompt.
 5. **Read the transcript in windows.** See "Windowed reading".
 6. **Write the notes** with the rules below.
-7. **Show a short preview** (the summary and action items) and save with `save_notes(meeting_id, markdown)`. Say that it replaces earlier AI notes. The user's own notes are not touched.
+7. **Show a short preview** (the summary and action items) and save with `save_notes(meeting_id, markdown)`. Say that it replaces earlier AI notes. The user's own notes are not touched. If the meeting still has a default title such as "Meeting 2026-12-19", pass `title` with a title of at most 8 words.
 
 ## Windowed reading
 
@@ -31,9 +31,9 @@ Do not fetch the whole transcript at once.
 ## Writing rules
 
 - **Never invent facts.** Every claim must come from the transcript or the user's notes. If you are unsure, write "unclear" or leave it out.
-- **Cite times.** Put `[h:mm:ss]` after decisions, actions and key numbers. Times are from the start of the recording.
+- **Cite times.** Put `[m:ss]` or `[h:mm:ss]` at the end of each decision, action and key number. Times are from the start of the recording. The Quill web app turns them into links that play that moment.
 - **Keep the user's notes.** Keep their lines in their order and words. Add transcript detail under each line as indented sub-bullets. Never edit a user line. This keeps the user's words easy to tell apart from yours.
-- **Action items** need an owner and a due date only when the speakers said them. Write `owner: unassigned` or `due: not stated` when they did not. Do not guess.
+- **Action items** go under a heading `## Action items`, one per line, in this exact form: `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]`. Quill reads this form and tracks each item. Leave out `**Owner**:` or `(due ...)` when the speakers did not say them. Do not guess.
 - **Attribute carefully.** Use speaker labels as they appear. If a name looks wrong because of a bad transcript, say "speaker label may be wrong".
 - **Numbers and names.** Copy them exactly. Speech recognition can err on names, so flag odd spellings once.
 - **Language.** Write in the language of the meeting unless the user asks otherwise.
@@ -61,5 +61,5 @@ User: "Notes for my call with Acme."
 2. `get_meeting`. The user typed four bullets: pricing, rollout, security, next steps.
 3. Template: Customer / sales call.
 4. `get_transcript(offset=0, max_chars=20000)`, then the returned `next_offset`, then once more. Keep a running list after each.
-5. Write the notes. Pricing bullet gets sub-bullets with `[0:09:14]`. Action: `Send revised quote (owner: Lee, due: Fri) [0:41:30]`.
+5. Write the notes. Pricing bullet gets sub-bullets with `[9:14]`. Action: `- [ ] **Lee**: Send revised quote (due 2026-12-25) [41:30]`.
 6. Show summary and actions. `save_notes(meeting_id, markdown)`.

@@ -10,7 +10,7 @@ You join a Jitsi meeting as a silent note-taker. You read the live transcript in
 ## Before you join
 
 1. Remind the user about consent, in one or two sentences. People in the meeting must know it is recorded and transcribed. The bot posts a notice in the meeting chat when the server setting allows it. Some places require everyone's consent by law. The user decides.
-2. Check that you have a Jitsi URL. Quill only joins `https` links on hosts the admin allowed.
+2. Check that you have a Jitsi URL. Quill only joins `https` links on hosts the admin allowed. If the user says "my next meeting", call `list_upcoming_meetings` and use its join link. An event with auto-join on needs no `join_meeting` call: the bot joins by itself.
 3. Ask for the room password only if the user says the room has one.
 
 ## Join
@@ -31,7 +31,7 @@ You join a Jitsi meeting as a silent note-taker. You read the live transcript in
 Keep one number in your memory: `next_seq`. Start it at `0`.
 
 1. Call `get_live_transcript` with `meeting_id` and `since_seq=next_seq`.
-2. Read the new lines. Set `next_seq` to the returned value.
+2. Read the new lines. Set `next_seq` to the returned value. Lines that start with `(speaking)` are words still being spoken: they can change, so use them to answer "what is being said right now" and never store or quote them as final.
 3. Update your running list (below).
 4. Repeat every 30 to 60 s while the user is waiting for updates. After three empty answers in a row, wait 90 to 120 s.
 
@@ -61,7 +61,13 @@ Keep three short lists in your own notes. Add a timestamp to each item.
 - **Actions**: who does what, and the due date only if someone said it.
 - **Open questions**: asked but not answered.
 
+When the user says "mark that" or a decision lands, call `add_highlight(meeting_id, text)`. It marks the current moment, and the server puts highlights into the notes later.
+
 Flag a new action item in one line when you see it, for example `Action [0:31:05] Dana: send the contract by Friday.` Batch flags per fetch. Do not flag more than once per poll. Show the full lists when the user asks.
+
+## What people in the meeting can do
+
+People in the meeting can type commands in the Jitsi chat (unless the admin turned this off): `/quill pause`, `/quill resume`, `/quill mark <text>`, `/quill stop`, `/quill help`. If the transcript stops growing, the bot may be paused: `get_meeting` shows the bot state. Tell the user, and do not join a second time.
 
 ## End
 

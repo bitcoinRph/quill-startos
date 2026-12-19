@@ -1,11 +1,16 @@
 # Quill Server :: implementation spec
 
-Last updated: `2026.10.24`
+Last updated: `2026.12.19`
 
 This is the contract between the parts of the Quill server: the Python
 service, the web UI, the Jitsi bot, the StartOS package and the agent skills.
 Change it first when a contract changes. See
 [ADR-002](decisions/002-server-platform.md) for the reasons.
+
+Release 0.2 adds to this spec without replacing it: live partial text, voice
+identification, Ask Quill, action items, people, calendar auto-join, share
+links, destinations, Jitsi rooms and bot chat commands are specified in
+[quill-0.2.md](quill-0.2.md).
 
 ## 1. Layout
 
@@ -67,6 +72,9 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
 | `QUILL_BOT_ANNOUNCE` | `true` | bot posts a recording notice in the meeting chat |
+| `QUILL_BOT_PARTICIPANT_COMMANDS` | `true` | people in the meeting can type `/quill stop`, `pause`, `resume`, `mark`, `link`, `help` in the chat |
+| `QUILL_LIVE_PARTIALS` | `true` | show the words of an utterance while it is still being spoken (built-in engines only) |
+| `QUILL_SMTP_HOST`, `QUILL_SMTP_PORT`, `QUILL_SMTP_USER`, `QUILL_SMTP_PASSWORD`, `QUILL_SMTP_FROM`, `QUILL_SMTP_TLS` | empty | mail server for email destinations; `QUILL_SMTP_TLS` is `starttls` (default), `tls` or `none`. Email is off without a host and a sender address |
 | `QUILL_BOT_MAX_MINUTES` | `240` | hard stop |
 | `QUILL_BOT_ALONE_MINUTES` | `3` | leave when no other participant for this long |
 | `QUILL_AUDIO_RETENTION_DAYS` | `0` | delete audio (keep transcripts) after N days; 0 = keep |
@@ -399,6 +407,8 @@ a full long transcript twice.
   notes plus the transcript, with templates, saved back with `save_notes`.
 - `quill-meeting-recall`: answer questions across past meetings with search.
 - `quill-follow-up`: turn notes into follow-up emails, tasks and CRM updates.
+- `quill-meeting-prep`: brief the user before a meeting from their own
+  history: people, last decisions, open action items.
 - `quill-setup`: connect Claude Code, Codex, Hermes Agent and OpenClaw to the
   MCP endpoint.
 
