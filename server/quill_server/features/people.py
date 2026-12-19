@@ -17,7 +17,7 @@ from ..api.deps import get_state, require_auth
 from ..errors import ApiError, bad_request, conflict, not_found
 from ..meetings import decode_cursor, encode_cursor, normalize_attendees
 from ..state import AppState
-from ..util import clock, iso, new_id, normalize_id
+from ..util import clock, iso, new_id, normalize_id, slug
 from ._text import like_pattern
 
 SCHEMA = """
@@ -175,10 +175,14 @@ class People:
         ]
         found = list(attendees)
         # An upload without a speaker name is labelled with its file name: that is not a person.
+        # The stored file is "<track id>-<slug of the file name>.<ext>", so compare slugs.
         file_names = {
             t["speaker"].casefold()
             for t in self.s.meetings.tracks(row["id"])
-            if t["kind"] == "upload" and t.get("label") and t["label"].rpartition(".")[0] in ("", t["speaker"])
+            if t["kind"] == "upload"
+            and any(
+                seg["file"].rpartition(".")[0] == f"{t['id']}-{slug(t['speaker'])}" for seg in t["segments"]
+            )
         }
         for speaker in self.s.meetings.speakers(row["id"]):
             if is_placeholder(speaker, bot) or speaker.casefold() in file_names:
