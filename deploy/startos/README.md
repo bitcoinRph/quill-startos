@@ -42,10 +42,10 @@ One daemon, `ui`, runs the image's own entrypoint (`sdk.useEntrypoint()`, `pytho
 
 | Volume | Mounted at | Backed up | Contents |
 | --- | --- | --- | --- |
-| `main` | `/data` | yes | `quill.db` (SQLite), `sessions/<id>/` (audio, `transcript.json`, `notes.md`), and `store.json` (read by the package, not by Quill) |
-| `models` | `/models` | no | Parakeet models and `silero_vad.onnx`, verified by SHA-256 on download |
+| `main` | `/data` | yes | `quill.db` (SQLite), `sessions/<id>/` (audio, `transcript.json`, `notes.md`), voice prints, calendar feeds, share links, destinations and web-app settings (all in `quill.db`), and `store.json` (read by the package, not by Quill) |
+| `models` | `/models` | no | Parakeet models, `silero_vad.onnx`, and the two speaker models (`nemo_en_titanet_small.onnx`, pyannote segmentation 3.0), verified by SHA-256 on download |
 
-`store.json` holds `adminPassword`, `apiKey`, `sessionSecret`, `internalToken`, and the settings objects `transcription`, `notes`, `jitsi`, `retention` and `profile`. Every key has a zod `.catch()` default, so a missing or invalid value self-heals on the next write.
+`store.json` holds `adminPassword`, `apiKey`, `sessionSecret`, `internalToken`, and the settings objects `transcription`, `notes`, `jitsi`, `retention`, `profile` and `smtp`. Every key has a zod `.catch()` default, so a missing or invalid value self-heals on the next write.
 
 ## Installation and First-Run Flow
 
@@ -53,6 +53,7 @@ One daemon, `ui`, runs the image's own entrypoint (`sdk.useEntrypoint()`, `pytho
 2. `watchCredentials` raises a critical task for **Set Admin Password** while no admin password is stored. Quill cannot start until it is set.
 3. On start, `main.ts` composes the environment from the store, the service's own addresses and the optional dependencies, then starts Quill.
 4. Quill downloads the speech model into `/models` (about 490 MB). The `model` health check reports `loading` until `/health` returns `model_ready: true`.
+5. While voice identification is on (the default; web app, Settings > Voices), Quill then downloads the two speaker models (about 47 MB). This download never delays `model_ready`. When it fails, voice identification stays off and `GET /api/v1/voices` gives the reason.
 
 ## Configuration Management
 
@@ -64,13 +65,16 @@ One daemon, `ui`, runs the image's own entrypoint (`sdk.useEntrypoint()`, `pytho
 | Public address (first public HTTPS address, else first non-local HTTPS, else first address of the `ui` interface; its origin) | `QUILL_PUBLIC_URL` |
 | Configure Transcription | `QUILL_ASR_ENGINE`, `QUILL_ASR_MODEL`, `QUILL_ASR_THREADS`, `QUILL_REMOTE_ASR_URL`, `QUILL_REMOTE_ASR_KEY`, `QUILL_REMOTE_ASR_MODEL` |
 | Configure Notes LLM | `QUILL_LLM_BASE_URL`, `QUILL_LLM_API_KEY`, `QUILL_LLM_MODEL`, `QUILL_AUTO_NOTES` |
-| Configure Jitsi Bot | `QUILL_JITSI_DOMAINS`, `QUILL_BOT_NAME`, `QUILL_BOT_ANNOUNCE`, `QUILL_BOT_MAX_MINUTES`, `QUILL_BOT_ALONE_MINUTES` |
+| Configure Jitsi Bot | `QUILL_JITSI_DOMAINS`, `QUILL_BOT_NAME`, `QUILL_BOT_ANNOUNCE`, `QUILL_BOT_MAX_MINUTES`, `QUILL_BOT_ALONE_MINUTES`, `QUILL_BOT_PARTICIPANT_COMMANDS` |
+| Configure Email | `QUILL_SMTP_HOST`, `QUILL_SMTP_PORT`, `QUILL_SMTP_USER`, `QUILL_SMTP_PASSWORD`, `QUILL_SMTP_FROM`, `QUILL_SMTP_TLS` (unset when email is disabled) |
 | Configure Retention | `QUILL_AUDIO_RETENTION_DAYS`, `QUILL_COMPRESS_AUDIO` |
 | Configure Profile | `QUILL_SPEAKER_NAME`, `QUILL_OWNER_EMAIL` |
 
 Engine mapping: built-in Parakeet v3 sets `QUILL_ASR_ENGINE=parakeet` and the v3 model id; Parakeet v2 sets the v2 id. The OpenWhispr service, the Ollama service and a custom server set `QUILL_ASR_ENGINE=openai`. For OpenWhispr, `QUILL_REMOTE_ASR_URL` is `http://<bridge address>` of OpenWhispr's `ui-multi` host, port 8081 (resolved with `sdk.host.getBridgeAddress`), and the key is the token the user pasted. For Ollama transcription, `QUILL_REMOTE_ASR_URL` is `http://<bridge address of ollama api-multi:11434>`, the key is empty and `QUILL_REMOTE_ASR_MODEL` is the model tag; Ollama's `/v1/audio/transcriptions` (added in Ollama v0.20.0) prompts an audio-capable chat model and returns `{"text"}` only, so Quill gets one segment per VAD cut and no word timings. For the Ollama notes source, `QUILL_LLM_BASE_URL` is `http://<bridge address of ollama api-multi:11434>/v1`.
 
-Upstream's own settings in the web app (API keys, webhooks, templates, folders) are untouched and live in `quill.db`.
+Email: **Configure Email** stores the SDK's SMTP selection (`disabled`, `system` or `custom`). With `system`, `main.ts` reads the StartOS system SMTP account with `sdk.getSystemSmtp(effects).const()`, so a change to it restarts Quill.
+
+Settings made in the web app (API keys, webhooks, templates, folders, calendar feeds, destinations, voices, vocabulary, recipes, the agent brief, the default Jitsi server) live in `quill.db` and are not managed by StartOS. The full 0.2 feature contract is `docs/quill-0.2.md`.
 
 ## Network Access and Interfaces
 
@@ -93,7 +97,8 @@ Reachability (LAN, domain, Tor) is the user's choice on the Interfaces tab. The 
 | Rotate API Key (`rotate-api-key`) | Replace the service API key | Any status | none | New key, masked |
 | Configure Transcription (`configure-transcription`) | Engine: Parakeet v3, Parakeet v2, OpenWhispr (token, model), Ollama (model id, experimental), custom OpenAI-compatible (URL, key, model); CPU threads | Any status | Union form | none |
 | Configure Notes LLM (`configure-notes-llm`) | None, Ollama (model id) or custom (base URL, key, model); automatic notes | Any status | Union form, toggle | none |
-| Configure Jitsi Bot (`configure-jitsi`) | Allowed hosts (empty disables the bot), bot name, announce toggle, maximum minutes, alone minutes | Any status | List, text, toggle, numbers | none |
+| Configure Jitsi Bot (`configure-jitsi`) | Allowed hosts (empty disables the bot), bot name, announce toggle, chat-command toggle, maximum minutes, alone minutes | Any status | List, text, toggles, numbers | none |
+| Configure Email (`configure-email`) | SMTP for notes and follow-ups by email: disabled, the StartOS system account, or a custom server | Any status | SDK SMTP form | none |
 | Configure Retention (`configure-retention`) | Audio retention days (0 keeps), compress audio | Any status | Number, toggle | none |
 | Configure Profile (`configure-profile`) | Your name (`QUILL_SPEAKER_NAME`) and email (`QUILL_OWNER_EMAIL`) | Any status | Two text fields | none |
 
@@ -131,10 +136,13 @@ Quill cannot read another package's store, so the OpenWhispr token is pasted by 
 4. The model download needs outbound access to GitHub on first start and after a restore.
 5. A remote engine or LLM that is not on this server receives audio or transcripts.
 6. GPU acceleration is not used.
+7. Calendar feeds, chat-webhook destinations, email and embedded Jitsi rooms make outbound connections to the addresses the user enters in the web app. A share link is public to anyone who has it, on whatever address the interface is reachable at.
+8. Notes, Ask Quill, automatic action items and briefs need a notes LLM or an MCP agent. Without one they return `409 no_llm`.
+9. Voice separation of mixed tracks is approximate, and tracks longer than 60 minutes use a simpler method.
 
 ## What Is Unchanged from Upstream
 
-The web UI, the REST API, MCP tools, live ingest, notes templates, webhooks, folders, the OpenAI-compatible transcription endpoint and the Granola-compatible API behave as `docs/server-spec.md` describes.
+The web UI, the REST API, MCP tools, live ingest, notes templates, webhooks, folders, the OpenAI-compatible transcription endpoint and the Granola-compatible API behave as `docs/server-spec.md` and `docs/quill-0.2.md` describe.
 
 ## Contributing
 
@@ -146,7 +154,7 @@ See [UPDATING.md](UPDATING.md) for version rules and `AGENTS.md` for repository 
 
 ```yaml
 package_id: quill
-upstream_version: server version in server/pyproject.toml (package 0.1.3:1)
+upstream_version: server version in server/pyproject.toml (package 0.2.0:0)
 image: quill (built from ../../server)
 architectures: [x86_64, aarch64]
 volumes:
@@ -183,6 +191,13 @@ startos_managed_env_vars:
   - QUILL_BOT_ANNOUNCE
   - QUILL_BOT_MAX_MINUTES
   - QUILL_BOT_ALONE_MINUTES
+  - QUILL_BOT_PARTICIPANT_COMMANDS
+  - QUILL_SMTP_HOST
+  - QUILL_SMTP_PORT
+  - QUILL_SMTP_USER
+  - QUILL_SMTP_PASSWORD
+  - QUILL_SMTP_FROM
+  - QUILL_SMTP_TLS
   - QUILL_AUDIO_RETENTION_DAYS
   - QUILL_COMPRESS_AUDIO
   - QUILL_SPEAKER_NAME
@@ -196,4 +211,5 @@ actions:
   - configure-jitsi
   - configure-retention
   - configure-profile
+  - configure-email
 ```

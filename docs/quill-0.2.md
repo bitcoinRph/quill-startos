@@ -14,7 +14,7 @@ x86_64 sandbox (2026.12.19) or is marked as not measured.
 
 | Capability | Basis |
 |---|---|
-| Live partial transcript | Re-decoding the utterance in progress every 1.5 s showed first words a median 0.9 s after speech began (42 utterances). Cost: +13.8% of real time per speaking track. |
+| Live partial transcript | First spike: re-decoding the utterance in progress every 1.5 s showed first words a median 0.9 s after speech began (42 utterances). As built and measured through the server: 1.65 to 1.72 s (section 10). |
 | Voice identification | NVIDIA TitaNet-small embeddings: same-speaker cosine min 0.58, different-speaker max 0.39 (8 voices, 16 clips). Speaker count correct on 4 of 4 test recordings at clustering threshold 0.8. Embedding runs at 163× real time. Small sample: treat as promising. |
 | Engine-level custom vocabulary | Not available: `hotwords_file` had no visible effect with the NeMo transducer. Vocabulary is a correction list instead. |
 | Whole-clip decoding | A 16 s clip with silent gaps decoded to empty text, while its VAD cuts all decoded (0 of 65 cuts empty). Rule: the recognizer only ever gets one VAD cut. |
@@ -380,3 +380,59 @@ direct CRM connectors (Notion, HubSpot, Salesforce and the like need their
 accounts to test against), PII redaction, mobile apps. Tools that speak the
 Granola API, webhooks, Slack-format webhooks, email and MCP cover delivery
 until then.
+
+## 10. As built
+
+Where the code differs from the sections above, this section and the code
+are right.
+
+### 10.1 Differences
+
+- **Partials are bounded.** A first partial needs 1.5 s of audio
+  (`PARTIAL_MIN_MS`). A partial decodes at most the last 8 s of the utterance
+  (`PARTIAL_MAX_MS`). After a partial decode that took `t` seconds, the worker
+  takes no other partial for `5 × t` seconds (`PARTIAL_DUTY_K`), so partials
+  use at most about one sixth of the recognizer.
+- **Mixed tracks are diarized at finalization.** For `system` and `upload`
+  tracks Quill runs `sherpa_onnx.OfflineSpeakerDiarization` (pyannote
+  segmentation 3.0 and TitaNet-small, clustering threshold 0.8) and splits
+  utterances at speaker changes on word boundaries. Tracks longer than
+  3600 s (`MAX_AUDIO_S`), or a missing segmentation model, fall back to
+  clustering whole utterances. The segmentation model is a fifth mirror file
+  (`sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`, see `server/MODELS.md`).
+- **Voices API.** `GET /api/v1/voices` also returns `status` (whether the
+  models are ready, whether diarization is ready, and `problems` by meeting).
+  `POST /api/v1/meetings/{id}/speakers/identify` returns the meeting view
+  plus `identification: {ok, problems}`. It answers 409 `not_ready` before
+  the transcript is ready and 409 `speakers_off` when the setting is off.
+- **`speaker_stats`** is in `GET /api/v1/meetings/{id}` only, not in list
+  responses.
+- **Upload names are not people.** An upload's speaker starts as its file
+  name. People skips that name until the speaker is renamed or diarized.
+- **Bot pause** closes the bot's tracks on the server and opens them again
+  on resume, so timestamps after a pause stay right. Bot state gains
+  `paused` and `reconnecting`.
+- **Deleting a meeting** removes feature rows through foreign keys
+  (`ON DELETE CASCADE`). The `meeting.deleted` hook is for state outside the
+  database.
+
+### 10.2 Measurements (4-vCPU x86_64 sandbox, shared machine, 2026.12.19)
+
+| What | Result |
+|---|---|
+| First partial after the start of an utterance | median 1.65 to 1.72 s (two runs) |
+| Recognizer time used by partials | 14.3% and 15.0% |
+| Final segment latency, partials off | p50 0.25 s, p95 0.49 to 0.56 s |
+| Final segment latency, partials on | p50 0.25 to 0.27 s, p95 0.58 to 0.76 s |
+| Voice embedding speed | 73 to 77× real time |
+| Diarization speed | 11 to 14× real time on short files, about 8× on 10 to 30 minute tracks |
+| Diarization memory | about 0.15 MB per second of audio |
+| TitaNet-small separation | same speaker: cosine at least 0.585. Different speakers: at most 0.387 (8 voices, 16 clips) |
+| Speaker count on real uploads | correct on 3 two-speaker clips. 2 of 4 found on a short four-speaker clip with 8.4 s of speech |
+
+### 10.3 Not verified
+
+No real LLM (tests and the end-to-end run used a scripted one), no real
+Jitsi server (the bot tests use a fake conference page), no real calendar,
+Slack or SMTP service, no browser other than Chromium, and no install on
+StartOS. The sample for speaker separation is small.

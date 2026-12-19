@@ -1,18 +1,18 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.1.3:1',
+  version: '0.2.0:0',
   releaseNotes: {
     en_US:
-      'Fixes the speech model download, which failed its integrity check after the publisher replaced the model files. Frees about 1 GB of RAM when Quill is idle, makes paged transcript reads for agents and Granola-compatible tools much faster, and makes the package smaller.',
+      'Quill 0.2. The transcript now appears while people speak. Quill separates and names speakers by voice, and remembers a voice when you ask. With a notes LLM it writes notes that link to the recording, answers questions about your meetings, and tracks action items and people. New: calendar feeds with auto-join, rooms on your Jitsi server inside Quill, bot chat commands, share links, delivery to chat webhooks and email, and a new web app. Quill downloads two small voice models (about 47 MB) on the first start.',
     es_ES:
-      'Corrige la descarga del modelo de voz, que fallaba la comprobación de integridad después de que el editor sustituyera los archivos del modelo. Libera cerca de 1 GB de RAM cuando Quill está inactivo, acelera mucho la lectura paginada de transcripciones para agentes y herramientas compatibles con Granola, y reduce el tamaño del paquete.',
+      'Quill 0.2. La transcripción aparece ahora mientras las personas hablan. Quill separa y nombra a los hablantes por la voz, y recuerda una voz cuando usted lo pide. Con un LLM de notas escribe notas enlazadas a la grabación, responde preguntas sobre sus reuniones y sigue las tareas y las personas. Novedades: calendarios con unión automática, salas de su servidor Jitsi dentro de Quill, comandos de chat para el bot, enlaces para compartir, envío a webhooks de chat y por correo, y una nueva aplicación web. Quill descarga dos modelos de voz pequeños (unos 47 MB) en el primer inicio.',
     de_DE:
-      'Behebt den Download des Sprachmodells, der die Integritätsprüfung nicht bestand, nachdem der Herausgeber die Modelldateien ersetzt hatte. Gibt etwa 1 GB RAM frei, wenn Quill im Leerlauf ist, beschleunigt das seitenweise Lesen von Transkripten für Agenten und Granola-kompatible Werkzeuge deutlich und verkleinert das Paket.',
+      'Quill 0.2. Das Transkript erscheint jetzt, während gesprochen wird. Quill trennt und benennt Sprecher anhand der Stimme und merkt sich eine Stimme, wenn Sie es wünschen. Mit einem Notizen-LLM schreibt Quill Notizen mit Verweisen auf die Aufnahme, beantwortet Fragen zu Ihren Besprechungen und verfolgt Aufgaben und Personen. Neu: Kalender mit automatischem Beitritt, Räume Ihres Jitsi-Servers direkt in Quill, Chat-Befehle für den Bot, Freigabelinks, Versand an Chat-Webhooks und per E-Mail sowie eine neue Web-App. Quill lädt beim ersten Start zwei kleine Stimmmodelle (etwa 47 MB) herunter.',
     pl_PL:
-      'Naprawia pobieranie modelu mowy, które nie przechodziło kontroli integralności po tym, jak wydawca podmienił pliki modelu. Zwalnia około 1 GB pamięci RAM, gdy Quill jest bezczynny, znacznie przyspiesza stronicowany odczyt transkrypcji przez agentów i narzędzia zgodne z Granola oraz zmniejsza rozmiar pakietu.',
+      'Quill 0.2. Transkrypcja pojawia się teraz w trakcie rozmowy. Quill rozdziela i nazywa mówców na podstawie głosu oraz zapamiętuje głos, gdy o to poprosisz. Z modelem LLM do notatek pisze notatki z odnośnikami do nagrania, odpowiada na pytania o spotkania oraz śledzi zadania i osoby. Nowości: kalendarze z automatycznym dołączaniem, pokoje na Twoim serwerze Jitsi wewnątrz Quill, polecenia czatu dla bota, linki do udostępniania, wysyłka do webhooków czatu i e-mailem oraz nowa aplikacja internetowa. Przy pierwszym uruchomieniu Quill pobiera dwa małe modele głosu (około 47 MB).',
     fr_FR:
-      'Corrige le téléchargement du modèle vocal, qui échouait au contrôle d’intégrité depuis que l’éditeur avait remplacé les fichiers du modèle. Libère environ 1 Go de RAM quand Quill est inactif, accélère nettement la lecture paginée des transcriptions pour les agents et les outils compatibles Granola, et réduit la taille du paquet.',
+      'Quill 0.2. La transcription apparaît maintenant pendant que les personnes parlent. Quill sépare et nomme les intervenants d’après leur voix, et mémorise une voix quand vous le demandez. Avec un LLM de notes, il rédige des notes liées à l’enregistrement, répond aux questions sur vos réunions et suit les actions et les personnes. Nouveautés : calendriers avec participation automatique, salles de votre serveur Jitsi dans Quill, commandes de chat pour le bot, liens de partage, envoi vers des webhooks de chat et par e-mail, et une nouvelle application web. Quill télécharge deux petits modèles de voix (environ 47 Mo) au premier démarrage.',
   },
   migrations: {
     up: async ({ effects }) => {},

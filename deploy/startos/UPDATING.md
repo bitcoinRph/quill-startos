@@ -13,7 +13,7 @@ git merge upstream/main
 Then check the three places the server contract touches the package:
 
 1. `docs/server-spec.md` section 2 (environment variables) against `startos/main.ts`. A new variable that the server reads belongs in `main.ts`, in `store.json.ts` and in an action when users should change it.
-2. Section 3 (models) against the size quoted in `instructions.md` and in the health check text (about 490 MB).
+2. Section 3 (models) against the size quoted in `instructions.md` and in the health check text (about 490 MB). The speaker models (about 47 MB) are quoted in `instructions.md` and in the release notes.
 3. Section 10 (the package contract) against `startos/manifest/index.ts`, `startos/interfaces.ts` and `startos/actions/`.
 
 ## Version bump rules
