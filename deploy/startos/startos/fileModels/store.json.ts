@@ -1,4 +1,4 @@
-import { FileHelper, z } from '@start9labs/start-sdk'
+import { FileHelper, smtpShape, z } from '@start9labs/start-sdk'
 import { sdk } from '../sdk'
 import {
   defaultBotAloneMinutes,
@@ -61,6 +61,7 @@ const jitsiShape = z.object({
   announce: z.boolean().catch(true),
   maxMinutes: z.number().int().catch(defaultBotMaxMinutes),
   aloneMinutes: z.number().int().catch(defaultBotAloneMinutes),
+  participantCommands: z.boolean().catch(true),
 })
 
 const retentionShape = z.object({
@@ -83,6 +84,9 @@ const shape = z.object({
   jitsi: jitsiShape.catch(() => jitsiShape.parse({})),
   retention: retentionShape.catch(() => retentionShape.parse({})),
   profile: profileShape.catch(() => profileShape.parse({})),
+  // An install from before 0.2 has no smtp key: email stays off until the
+  // user runs Configure Email.
+  smtp: smtpShape.catch({ selection: 'disabled', value: {} }),
 })
 
 export type Store = z.infer<typeof shape>

@@ -1,3 +1,4 @@
+import { T } from '@start9labs/start-sdk'
 import { storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
@@ -127,6 +128,34 @@ export const main = sdk.setupMain(async ({ effects }) => {
     llm.QUILL_LLM_MODEL = notes.custom.model
   }
 
+  let mail: T.SmtpValue | null = null
+  if (store.smtp.selection === 'system') {
+    const system = await sdk.getSystemSmtp(effects).const()
+    if (system)
+      mail = { ...system, from: store.smtp.value.customFrom || system.from }
+  } else if (store.smtp.selection === 'custom') {
+    const { host, from, username, password, security } =
+      store.smtp.value.provider.value
+    mail = {
+      host,
+      port: Number(security.value.port),
+      from,
+      username,
+      password: password ?? null,
+      security: security.selection,
+    }
+  }
+  const smtp: Record<string, string> = mail
+    ? {
+        QUILL_SMTP_HOST: mail.host,
+        QUILL_SMTP_PORT: String(mail.port),
+        QUILL_SMTP_USER: mail.username,
+        QUILL_SMTP_PASSWORD: mail.password ?? '',
+        QUILL_SMTP_FROM: mail.from,
+        QUILL_SMTP_TLS: mail.security,
+      }
+    : {}
+
   const env: Record<string, string> = {
     QUILL_DATA_DIR: dataDir,
     QUILL_MODELS_DIR: modelsDir,
@@ -139,10 +168,12 @@ export const main = sdk.setupMain(async ({ effects }) => {
     QUILL_ASR_THREADS: String(transcription.threads),
     ...asr,
     ...llm,
+    ...smtp,
     QUILL_AUTO_NOTES: String(notes.autoNotes && notes.source !== 'none'),
     QUILL_JITSI_DOMAINS: store.jitsi.domains.join(','),
     QUILL_BOT_NAME: store.jitsi.botName,
     QUILL_BOT_ANNOUNCE: String(store.jitsi.announce),
+    QUILL_BOT_PARTICIPANT_COMMANDS: String(store.jitsi.participantCommands),
     QUILL_BOT_MAX_MINUTES: String(store.jitsi.maxMinutes),
     QUILL_BOT_ALONE_MINUTES: String(store.jitsi.aloneMinutes),
     QUILL_AUDIO_RETENTION_DAYS: String(store.retention.audioDays),

@@ -1,4 +1,5 @@
 import { sdk } from '../sdk'
+import { configureEmail } from './configureEmail'
 import { configureJitsi } from './configureJitsi'
 import { configureNotesLlm } from './configureNotesLlm'
 import { configureProfile } from './configureProfile'
@@ -15,5 +16,6 @@ export const actions = sdk.Actions.of()
   .addAction(configureTranscription)
   .addAction(configureNotesLlm)
   .addAction(configureJitsi)
+  .addAction(configureEmail)
   .addAction(configureRetention)
   .addAction(configureProfile)
