@@ -137,8 +137,12 @@ async def upload_audio(
         stem, dot, ext = original.rpartition(".")
         name = f"{track_id}-{slug(stem if dot else original)}.{slug(ext) if dot else 'bin'}"
         await save_upload(upload, safe_child(directory, name))
-        label = speaker[i].strip() if i < len(speaker) and speaker[i].strip() else (stem or original)
-        state.meetings.add_uploaded_track(row["id"], track_id, label, name)
+        given = speaker[i].strip() if i < len(speaker) else ""
+        # Without a speaker name the file name stands in. The track label records that, so the
+        # file name is never taken for a person.
+        state.meetings.add_uploaded_track(
+            row["id"], track_id, given or stem or original, name, label=None if given else original
+        )
         added += 1
     if not added:
         raise bad_request("no files uploaded")

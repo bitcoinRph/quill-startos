@@ -78,7 +78,7 @@ export function render(root, route, app) {
     return h('li', { class: 'ev' },
       h('div', { class: 'ev-time mono' }, fmtTime(e.starts_at)),
       h('div', { class: 'grow' }, h('div', { class: 'ev-title' }, e.title || 'Untitled event'),
-        h('div', { class: 'small muted' }, `${fmtTime(e.starts_at)} to ${fmtTime(e.ends_at)}`, (e.attendees || []).length ? `, ${(e.attendees || []).length} attendees` : '', e.url ? '' : ', no Jitsi link')),
+        h('div', { class: 'small muted' }, `${fmtTime(e.starts_at)} to ${fmtTime(e.ends_at)}`, (e.attendees || []).length ? `, ${(e.attendees || []).length} ${(e.attendees || []).length === 1 ? 'attendee' : 'attendees'}` : '', e.url ? '' : ', no Jitsi link')),
       h('div', { class: 'ev-tools' },
         e.meeting_id ? h('a', { class: 'btn sm', href: `#/meeting/${encodeURIComponent(e.meeting_id)}` }, 'Open') : join,
         e.url ? switchEl('Auto-join', auto, async (on, input) => {

@@ -174,8 +174,14 @@ class People:
             if not is_placeholder(a["name"] or a["email"], bot)
         ]
         found = list(attendees)
+        # An upload without a speaker name is labelled with its file name: that is not a person.
+        file_names = {
+            t["speaker"].casefold()
+            for t in self.s.meetings.tracks(row["id"])
+            if t["kind"] == "upload" and t.get("label") and t["label"].rpartition(".")[0] in ("", t["speaker"])
+        }
         for speaker in self.s.meetings.speakers(row["id"]):
-            if is_placeholder(speaker, bot):
+            if is_placeholder(speaker, bot) or speaker.casefold() in file_names:
                 continue
             key = speaker.casefold()
             if any(n.casefold() == key for n, _ in found):

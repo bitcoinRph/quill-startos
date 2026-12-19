@@ -365,13 +365,16 @@ class MeetingService:
             "UPDATE tracks SET speaker=?, label=? WHERE meeting_id=? AND id=?", (speaker, label, meeting_id, track_id)
         )
 
-    def add_uploaded_track(self, meeting_id: str, track_id: str, speaker: str, file: str, kind: str = "upload") -> None:
+    def add_uploaded_track(
+        self, meeting_id: str, track_id: str, speaker: str, file: str, kind: str = "upload", label: str | None = None
+    ) -> None:
+        """``label`` is the original file name when the speaker name was only derived from it."""
         segment = {
             "file": file, "start_offset_ms": 0, "end_offset_ms": 0,
             "frames_written": 0, "sample_rate_hz": 16000, "channels": 1,
         }  # fmt: skip
         self.upsert_track(
-            meeting_id, track_id, kind=kind, speaker=speaker, label=None, participant_id=None,
+            meeting_id, track_id, kind=kind, speaker=speaker, label=label, participant_id=None,
             offset_ms=0, segment=segment,
         )  # fmt: skip
         self.db.execute("UPDATE tracks SET status='complete' WHERE meeting_id=? AND id=?", (meeting_id, track_id))

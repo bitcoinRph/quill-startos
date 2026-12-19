@@ -104,9 +104,9 @@ try {
   // ================================================================ home
   await step('home: live banner, calendar, recent meetings and open actions', async () => {
     await go('#/')
+    if (REAL) { await page.waitForSelector('main h1', { timeout: 8000 }); return } // a real server has its own data
     await page.waitForSelector('.live-banner', { timeout: 8000 })
     expect((await page.textContent('.live-banner')).includes('Design critique'), 'live banner names the live meeting')
-    if (REAL) return
     await page.waitForSelector('.ev', { timeout: 5000 })
     expect(await page.locator('.ev').count() === 3, 'three calendar events')
     await page.waitForSelector('.mrow', { timeout: 5000 })
@@ -525,8 +525,8 @@ try {
       await page.waitForSelector('.pal-group:has-text("In transcripts")', { timeout: 4000 })
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => /#\/meeting\/MOCKREADY/.test(location.hash), null, { timeout: 4000 })
+      await page.keyboard.press('Control+k') // the search closed the palette; a real server still has it open
     }
-    await page.keyboard.press('Control+k')
     await page.fill('.pal-input', 'actions')
     await page.waitForSelector('.opt', { timeout: 3000 })
     await page.keyboard.press('Enter')

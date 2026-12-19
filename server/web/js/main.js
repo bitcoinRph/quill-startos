@@ -35,6 +35,8 @@ export function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '')
   const [path, qs = ''] = raw.split('?')
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent)
+  // Links the server writes (chat messages, the Granola-compatible API) use #/meetings/<id>.
+  if (parts[0] === 'meetings' && parts[1]) parts[0] = 'meeting'
   return { name: parts[0] || '', parts, query: Object.fromEntries(new URLSearchParams(qs)) }
 }
 

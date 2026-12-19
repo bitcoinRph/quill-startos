@@ -216,3 +216,33 @@ def test_mcp_find_person(client):
     assert tool("amy@acme.com").startswith("Amy Ng")
     assert tool("zzzz nobody") == "no matching person"
     assert tool("  ") == "no matching person"
+
+
+def test_an_upload_file_name_is_not_a_person_until_the_speaker_is_renamed(client):
+    s = state_of(client)
+
+    async def create() -> str:
+        row = s.meetings.create("Call", "api", started_at="2026-12-02T10:00:00Z")
+        # What the upload route stores for a file sent without a speaker name.
+        s.meetings.add_uploaded_track(row["id"], "u1", "budget-call", "u1-budget-call.wav", label="budget-call.wav")
+        s.meetings.add_uploaded_track(row["id"], "u2", "Priya", "u2-voice-memo.m4a")  # a speaker name was given
+        s.meetings.replace_segments(
+            row["id"],
+            [
+                {"track_id": "u1", "speaker": "budget-call", "start_ms": 0, "end_ms": 800, "text": "hello"},
+                {"track_id": "u2", "speaker": "Priya", "start_ms": 1000, "end_ms": 1800, "text": "hi"},
+            ],
+        )
+        s.meetings.complete(row["id"], engine="fake", model="m")
+        return row["id"]
+
+    mid = client.portal.call(create)
+    assert [p["name"] for p in people(client)] == ["Priya"]
+
+    client.portal.call(lambda: _rename(s, mid))
+    assert sorted(p["name"] for p in people(client)) == ["Dana", "Priya"]
+
+
+async def _rename(state, meeting_id: str) -> None:
+    state.meetings.rename_speakers(meeting_id, {"budget-call": "Dana"})
+    state.features["people"].index_meeting(meeting_id)
