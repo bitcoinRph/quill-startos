@@ -5,11 +5,11 @@ Live meetings use one thread of their own (``quill-voice``): a mixed-voice
 utterance waits for it, tens of milliseconds, before its segment is stored.
 Meetings that were not live (uploads, finalization) use a second, lower-priority
 thread (``quill-voice-batch``), so a long upload cannot hold a live segment back.
-Each thread builds its own ONNX session with one intra-op thread.
+The embedder shares one extractor between them (calls are serialized) and drops it when idle.
 
 Finalizing a meeting runs the diarization pipeline over every system and upload
-track on the batch thread (about 8 to 14 times faster than real time with one
-ONNX thread, and the whole track in memory: see ``diarize.py``). Live
+track on the batch thread (one ONNX thread while a meeting is live, up to four
+otherwise; the whole track is in memory and the pipeline is freed after each run: see ``diarize.py``). Live
 segments keep the labels the live pass gave them until then.
 """
 
@@ -74,6 +74,7 @@ class _Out:
 
 
 _FILE_ATTEMPTS = 4
+MAX_DIARIZE_THREADS = 4
 
 
 def _readable(path: Path) -> Path:
@@ -119,6 +120,7 @@ class SpeakerService:
         self.diarizer: Diarizer = diarizer or SherpaDiarizer(
             lambda: state.models.segmentation_model_path, lambda: state.models.speaker_model_path
         )
+        self.meeting_is_live: Callable[[], bool] = lambda: state.hub.live_count > 0
         self._live_pool = ThreadPoolExecutor(1, thread_name_prefix="quill-voice")
         self._batch_pool = ThreadPoolExecutor(1, thread_name_prefix="quill-voice-batch", initializer=_lower_priority)
         self._clusters: dict[str, LiveClusters] = {}
@@ -127,6 +129,12 @@ class SpeakerService:
         self._settings: tuple[float, bool, float] = (0.0, True, DEFAULT_THRESHOLD)
         self._maintainer: asyncio.Task | None = None
         self._problems: dict[str, list[str]] = {}  # meeting id -> why identification could not do everything
+
+    def _diarize_threads(self) -> int:
+        """A finalizing upload takes every core unless a meeting is live: then one, so live transcription is not starved."""
+        if self.meeting_is_live():
+            return 1
+        return min(MAX_DIARIZE_THREADS, os.cpu_count() or 1)
 
     # --- what went wrong, for the API (not only the log) ---
 
@@ -433,7 +441,7 @@ class SpeakerService:
                         log.info("not diarizing %s: longer than %d s", path.name, MAX_AUDIO_S)
                         self._problem(meeting_id, f"{path.name} is longer than {MAX_AUDIO_S / 3600:g} h: labelled by utterance")
                         continue
-                    turns = self.diarizer.diarize(samples)
+                    turns = self.diarizer.diarize(samples, threads=self._diarize_threads())
                     by_speaker: dict[int, list[Turn]] = {}
                     for t in turns:
                         by_speaker.setdefault(t.speaker, []).append(t)
@@ -593,3 +601,6 @@ class SpeakerService:
             await asyncio.gather(self._maintainer, return_exceptions=True)
         self._live_pool.shutdown(wait=False, cancel_futures=True)
         self._batch_pool.shutdown(wait=False, cancel_futures=True)
+        close = getattr(self.embedder, "close", None)
+        if close is not None:
+            close()

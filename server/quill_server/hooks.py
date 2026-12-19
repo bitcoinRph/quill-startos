@@ -71,4 +71,9 @@ class Hooks:
     async def drain(self) -> None:
         """Wait for running async handlers (shutdown and tests)."""
         while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            tasks = list(self._tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # A finished task leaves the set in its done callback, which runs one loop turn later. gather
+            # returns without a loop turn when every task is already done, so remove them here: waiting for
+            # the callback would spin forever.
+            self._tasks.difference_update(tasks)

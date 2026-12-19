@@ -12,6 +12,7 @@ import {
 export const transcriptionEngines = [
   'parakeet-v3',
   'parakeet-v2',
+  'parakeet-110m',
   'openwhispr',
   'ollama',
   'custom',

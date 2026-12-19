@@ -59,9 +59,10 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_INTERNAL_TOKEN` | random per start | bot -> server live ingest token |
 | `QUILL_PUBLIC_URL` | (empty) | base URL used in links and webhooks |
 | `QUILL_ASR_ENGINE` | `parakeet` | `parakeet` or `openai` |
-| `QUILL_ASR_MODEL` | `parakeet-tdt-0.6b-v3-int8` | or `parakeet-tdt-0.6b-v2-int8` (English only) |
+| `QUILL_ASR_MODEL` | `parakeet-tdt-0.6b-v3-int8` | or `parakeet-tdt-0.6b-v2-int8` (English only), or `parakeet-tdt-110m-en-int8` (English only, about a quarter of the memory: section 3) |
 | `QUILL_ASR_THREADS` | `0` | 0 = `min(4, cpu_count)` |
 | `QUILL_ASR_IDLE_UNLOAD_SECONDS` | `600` | release the loaded model (about 1 GB of RAM) after this long without work; 0 = keep it loaded |
+| `QUILL_INPUT_GAIN` | `true` | raise quiet audio to a working level before the voice detector (never attenuates, at most +40 dB); `false` = feed the detector the audio as received |
 | `QUILL_REMOTE_ASR_URL` | (empty) | base URL of an OpenAI-compatible engine, e.g. `http://openwhispr.startos:8081` |
 | `QUILL_REMOTE_ASR_KEY` | (empty) | Bearer for the remote engine |
 | `QUILL_REMOTE_ASR_MODEL` | `whisper-1` | `model` form field sent to it |
@@ -91,10 +92,11 @@ Downloaded on first start into `QUILL_MODELS_DIR`, verified by SHA-256 before
 extraction. A partially downloaded file never counts as installed. `GET
 /health` reports `model_ready`.
 
-Each file has two sources, tried in order:
+Each file has three sources, tried in order:
 
-1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-1/<file>`;
-2. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>`.
+1. the mirror: `https://github.com/bitcoinRph/quill-startos/releases/download/models-3/<file>`;
+2. the previous mirror release, `models-2` (it holds every file except the small model, and serves while `models-3` is not yet published);
+3. the publisher: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/<file>` (other publisher tags for the speaker files).
 
 The publisher replaces its files in place when it re-exports a model, so its
 copy can stop matching the pin at any time. The mirror holds one fixed copy
@@ -105,14 +107,29 @@ mirrored digests, and the `Model mirror` workflow publishes the release from it.
 |---|---|---|---|
 | `parakeet-tdt-0.6b-v3-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` | `a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1` (export of 2026.12.14), `5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf` | 488251891 |
 | `parakeet-tdt-0.6b-v2-int8` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` (export of 2026.11.07), `157c157bc51155e03e37d2466522a3a737dd9c72bb25f36eb18912964161e1ad` | 482440461 |
+| `parakeet-tdt-110m-en-int8` | `sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2` | `f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b` | 108035095 |
 | `silero-vad` | `silero_vad.onnx` | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | 643854 |
 
 A file with any other digest is refused. When a source fails for a passing
 reason (network, server error) the download retries within minutes. When
 every source is missing the file or serves a wrong one, the server reports
 `model_error` and retries every six hours: each try can cost a full download.
-Both Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
-sherpa-onnx project (Apache-2.0); Silero VAD is MIT.
+The two 0.6B Parakeet models are NVIDIA weights under CC BY 4.0, exported by the
+sherpa-onnx project (Apache-2.0); Silero VAD is MIT. `parakeet-tdt-110m-en-int8`
+is NVIDIA's `parakeet-tdt_ctc-110m` (English, 36,000 hours of training data,
+punctuation and capitals) exported by sherpa-onnx. Its model card
+(https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) is the place that states
+the licence (CC BY 4.0, as recalled). That page was not reachable when this model was
+added, so the licence is not re-checked: read the card before you redistribute the file.
+It is meant for servers short of RAM (`QUILL_ASR_MODEL=parakeet-tdt-110m-en-int8`).
+
+Measured on FLEURS en_us dev (197 utterances, 32 minutes), 4 vCPU, same pipeline for all:
+
+| Id | Word error rate | Speed | Model memory |
+|---|---|---|---|
+| `parakeet-tdt-0.6b-v3-int8` (default, 25 languages) | 7.22% (7.56% at one thread) | 21x real time at 4 threads; 8.5x at one thread, 226 CPU-seconds | 792 MB |
+| `parakeet-tdt-0.6b-v2-int8` (English) | 6.98% | 18x at 4 threads | 776 MB |
+| `parakeet-tdt-110m-en-int8` (English) | 8.41% | 40x at 4 threads; 27 to 29x at one thread, 67 to 72 CPU-seconds | 194 MB |
 
 The archive holds `encoder.int8.onnx`, `decoder.int8.onnx`,
 `joiner.int8.onnx`, `tokens.txt` (and `test_wavs/`, which can be discarded).

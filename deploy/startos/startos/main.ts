@@ -6,6 +6,7 @@ import {
   dataDir,
   defaultAsrModel,
   englishAsrModel,
+  smallAsrModel,
   modelsDir,
   ollamaHostId,
   ollamaPackageId,
@@ -71,6 +72,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
   } else if (transcription.engine === 'parakeet-v2') {
     asr.QUILL_ASR_ENGINE = 'parakeet'
     asr.QUILL_ASR_MODEL = englishAsrModel
+  } else if (transcription.engine === 'parakeet-110m') {
+    asr.QUILL_ASR_ENGINE = 'parakeet'
+    asr.QUILL_ASR_MODEL = smallAsrModel
   } else if (transcription.engine === 'openwhispr') {
     const bridge = await sdk.host
       .getBridgeAddress(effects, {
@@ -262,7 +266,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
               message:
                 percent === null
                   ? i18n(
-                      'Downloading the speech model on first start (about 490 MB)',
+                      'Downloading the speech model on first start (110 to 490 MB)',
                     )
                   : i18n('Downloading the speech model: ${percent}%', {
                       percent,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import json
 import os
 import re
@@ -86,3 +88,12 @@ def clock(ms: int, always_hours: bool = False) -> str:
     total = max(0, ms) // 1000
     h, m, s = total // 3600, (total % 3600) // 60, total % 60
     return f"{h}:{m:02d}:{s:02d}" if (h > 0 or always_hours) else f"{m}:{s:02d}"
+
+
+def return_freed_memory() -> None:
+    """Collect garbage, then ask glibc to hand freed model memory back to the system (it keeps it in arenas otherwise)."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc: nothing to trim
+        pass

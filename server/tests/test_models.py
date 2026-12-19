@@ -251,11 +251,125 @@ def test_mirror_manifest_and_workflow_match_the_pins():
     assert f"TAG: {tag}\n" in (repo / ".github" / "workflows" / "models.yml").read_text()
     assert len(manifest) == len(models.MODELS)
     for spec_ in models.MODELS.values():
-        mirror, upstream = spec_.urls
+        mirror, previous, upstream = spec_.urls
         name = mirror.rsplit("/", 1)[1]
         assert mirror == models._MIRROR + name
+        assert previous == models._MIRROR_PREVIOUS + name
         assert upstream in (models._UPSTREAM + name, models._UPSTREAM_SPEAKERS + name, models._UPSTREAM_SEGMENTATION + name)
         assert manifest[name] == spec_.sha256[0]  # the mirrored copy is the first accepted digest
+
+
+def test_the_previous_mirror_release_is_the_one_before_and_never_changes():
+    assert models._MIRROR_PREVIOUS.endswith("/download/models-2/")
+    assert models._MIRROR.endswith("/download/models-3/")
+
+
+SMALL = "parakeet-tdt-110m-en-int8"
+
+
+def test_the_small_english_model_is_pinned_and_needs_no_new_files():
+    spec_ = models.MODELS[SMALL]
+    assert spec_.kind == "archive" and not spec_.optional and spec_.files == models._ASR_FILES
+    assert spec_.size == 108035095
+    assert spec_.sha256 == ("f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b",)
+    assert [u.rsplit("/", 2)[-2] for u in spec_.urls] == ["models-3", "models-2", "asr-models"]
+    assert all(u.endswith("sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2") for u in spec_.urls)
+
+
+def test_a_server_configured_for_the_small_model_requires_it_and_the_vad(monkeypatch, tmp_path):
+    monkeypatch.setenv("QUILL_ASR_MODEL", SMALL)
+    config = Config.from_env()
+    assert config.asr_model == SMALL
+    m = ModelManager(config)
+    assert m.required == [VAD_ID, SMALL]
+    config = Config(models_dir=tmp_path, asr_model=SMALL)
+    assert not ModelManager(config).ready  # nothing installed yet
+
+
+def test_an_archive_with_dot_slash_member_names_installs(tmp_path):
+    """The small model's archive names every member ``./top/file`` (a leading ``./``)."""
+    p = tmp_path / "dot.tar.bz2"
+    top = "./sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+    members = {f"{top}/{n}": n.encode() * 2 for n in FILES} | {f"{top}/test_wavs/0.wav": b"w"}
+    with tarfile.open(p, "w:bz2") as tar:
+        root = tarfile.TarInfo("./")
+        root.type = tarfile.DIRTYPE
+        tar.addfile(root)
+        d = tarfile.TarInfo(top)
+        d.type = tarfile.DIRTYPE
+        tar.addfile(d)
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    out = tmp_path / "out"
+    extract_asr_files(p, out)
+    assert sorted(f.name for f in out.iterdir()) == sorted(FILES)
+    assert (out / "tokens.txt").read_bytes() == b"tokens.txt" * 2
+    assert not (tmp_path / "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8").exists()
+
+
+@pytest.mark.parametrize("evil", ["./../evil.txt", "./pkg/../../evil.txt", ".//etc/../../evil.txt"])
+def test_dot_slash_traversal_is_still_rejected(tmp_path, evil):
+    p = tmp_path / "evil.tar.bz2"
+    make_archive({**{f"./pkg/{n}": b"x" for n in FILES}, evil: b"pwn"}, p)
+    with pytest.raises(UnsafeArchiveError):
+        extract_asr_files(p, tmp_path / "out")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_three_sources_fall_through_before_models_3_is_published(tmp_path):
+    """models-3 and models-2 both answer 404 (the file is new): the publisher serves it."""
+    archive = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    s = ModelSpec("asr", ("https://m3/asr", "https://m2/asr", "https://pub/asr"),
+                  (hashlib.sha256(archive).hexdigest(),), len(archive), "archive")  # fmt: skip
+    asked = []
+
+    @contextlib.contextmanager
+    def fetch(url):
+        asked.append(url)
+        if url.startswith("https://m"):
+            raise models.SourceMissingError(f"not found: {url}")
+        yield len(archive), iter([archive])
+
+    m = manager(tmp_path, [s], {}, asr_model="asr")
+    m._fetch = fetch
+    m.install(s)
+    assert m.is_installed("asr") and asked == ["https://m3/asr", "https://m2/asr", "https://pub/asr"]
+
+
+def test_the_previous_mirror_release_serves_when_the_new_one_is_missing(tmp_path):
+    archive = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    s = ModelSpec("asr", ("https://m3/asr", "https://m2/asr", "https://pub/asr"),
+                  (hashlib.sha256(archive).hexdigest(),), len(archive), "archive")  # fmt: skip
+    asked = []
+
+    @contextlib.contextmanager
+    def fetch(url):
+        asked.append(url)
+        if url == "https://m3/asr":
+            raise models.SourceMissingError("not found")
+        yield len(archive), iter([archive])
+
+    m = manager(tmp_path, [s], {}, asr_model="asr")
+    m._fetch = fetch
+    m.install(s)
+    assert asked == ["https://m3/asr", "https://m2/asr"]
+
+
+def test_every_source_missing_is_a_settled_error(tmp_path):
+    archive = make_archive(GOOD, tmp_path / "a.tar.bz2")
+    s = ModelSpec("asr", ("https://m3/a", "https://m2/a", "https://pub/a"), ("0" * 64,), len(archive), "archive")
+
+    @contextlib.contextmanager
+    def fetch(url):
+        raise models.SourceMissingError(f"not found: {url}")
+        yield  # pragma: no cover
+
+    m = manager(tmp_path, [s], {}, asr_model="asr")
+    m._fetch = fetch
+    with pytest.raises(models.SourceMissingError, match="m3.*m2.*pub"):
+        m.install(s)
 
 
 def test_the_speaker_model_is_optional_and_pinned():
@@ -263,7 +377,7 @@ def test_the_speaker_model_is_optional_and_pinned():
     assert spec_.optional and spec_.kind == "file" and spec_.target == "nemo_en_titanet_small.onnx"
     assert spec_.size == 40257283
     assert spec_.sha256 == ("ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",)
-    assert spec_.urls[1].endswith("/speaker-recongition-models/nemo_en_titanet_small.onnx")  # the publisher's spelling
+    assert spec_.urls[2].endswith("/speaker-recongition-models/nemo_en_titanet_small.onnx")  # the publisher's spelling
     assert not any(models.MODELS[m].optional for m in ModelManager(Config()).required)
 
 
@@ -334,8 +448,8 @@ def test_the_segmentation_model_is_an_optional_pinned_archive_that_keeps_one_fil
     spec_ = models.MODELS[models.SEGMENTATION_ID]
     assert spec_.optional and spec_.kind == "archive" and spec_.files == ("model.onnx",)
     assert (spec_.size, spec_.sha256) == (6958444, ("24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",))
-    assert spec_.urls[1].endswith("/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2")
-    assert models.MODELS[models.SPEAKER_ID].optional and len(models.MODELS) == 5  # five files in the models-2 mirror
+    assert spec_.urls[2].endswith("/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2")
+    assert models.MODELS[models.SPEAKER_ID].optional and len(models.MODELS) == 6  # six files in the models-3 mirror
 
 
 def test_the_segmentation_archive_installs_only_its_model_and_never_blocks_readiness(tmp_path):

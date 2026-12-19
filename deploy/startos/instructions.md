@@ -106,7 +106,9 @@ The REST API lives at `/api/v1` on the same address, with an OpenAPI document at
   - Ollama returns text only. Quill keeps the timing of each speech segment, but not of each word.
   - A language model writes the text. It can reword, skip or invent speech, and the audio itself can steer it. Check important transcripts.
   - On a server without a GPU it is usually much slower than the built-in engine.
-- **Configure Transcription** also offers Parakeet v2 (English only) and any other OpenAI-compatible transcription server. A server outside your network receives your audio.
+- **Configure Transcription** also offers Parakeet v2 (English only), Parakeet 110M and any other OpenAI-compatible transcription server. A server outside your network receives your audio.
+- **Low-memory model.** Parakeet 110M is for servers that are short of RAM. It understands English only, uses about a quarter of the memory of the other built-in models and makes somewhat more mistakes. Quill downloads it on first start after you choose it (about 110 MB).
+- **Memory.** Quill uses about 0.1 GB of RAM when it has no work. For a 10-minute recording it uses up to about 1.3 GB with the default model, and up to about 0.7 GB with Parakeet 110M. A longer recording needs more: about 0.5 GB more for one hour. Quill returns that memory after the work: the voice models within a minute, the speech model after 10 minutes.
 - **Configure Notes LLM** also accepts any OpenAI-compatible chat server. A remote one receives your transcripts.
 
 With no notes LLM, an MCP agent writes the notes itself and saves them to the meeting.
@@ -129,6 +131,7 @@ Backups include the `main` volume: the database, every meeting's audio, transcri
 - **The bot says the host is not allowed.** Add the host to **Configure Jitsi Bot**. The match is exact and only `https` links work.
 - **The Speech Model check reports an integrity (SHA-256) error.** Neither download source served a model file that Quill accepts. Update Quill: each release lists the files it accepts.
 - **The first words after a quiet period arrive about 3 seconds late.** Quill unloads the speech model after 10 minutes without work, which frees about 1 GB of RAM. The next speech loads it again.
+- **Quiet recordings.** Quill raises quiet audio before it looks for speech, so a distant or quiet voice is transcribed. Very low background noise can then give a short wrong word, such as "Yeah.", in a silent recording.
 - **Transcription is slow.** On a small CPU raise **CPU threads** in **Configure Transcription**, or send audio to the OpenWhispr service.
 - **Quill fails to start after choosing OpenWhispr or Ollama.** That service must be installed and running. StartOS shows the dependency on the Dashboard.
 - **Notes fail with a 409 error.** No notes LLM is set. Run **Configure Notes LLM**, or let an agent write the notes.
