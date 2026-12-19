@@ -51,7 +51,7 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
 
     async def forward() -> None:
         while (event := await sub.get()) is not None:
-            if event["type"] in ("segment", "status"):
+            if event["type"] in ("segment", "status", "highlight", "partial"):
                 await send(event)
 
     await send({"type": "ready", "meeting_id": session.id, "session_offset_ms": session.clock_ms()})

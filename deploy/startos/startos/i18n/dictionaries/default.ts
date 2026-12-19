@@ -110,6 +110,10 @@ const dict = {
   'Ollama service on this server (experimental)': 106,
   'An audio-capable model pulled in the Ollama service, for example gemma4:e2b or gemma4:e4b. Ollama returns text without word timings, and a language model can reword or invent speech: check important transcripts.': 107,
   'The speech model could not be installed: ${error}': 108,
+  'Configure Email': 109,
+  'Choose the mail server Quill uses to send meeting notes and follow-ups by email: the StartOS system SMTP, a custom server, or none. Quill sends email only to the addresses you set in the web app.': 110,
+  'Let participants control the bot from the chat': 111,
+  'Anyone in the meeting can type /quill stop, pause, resume or mark in the chat. Turn this off if other participants must not be able to stop the recording.': 112,
 } as const
 
 /**

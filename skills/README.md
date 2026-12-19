@@ -2,7 +2,7 @@
 
 A small library of [Agent Skills](https://github.com/anthropics/skills) for Quill, the self-hosted meeting recorder and transcriber. The skills teach an AI agent how to use Quill's MCP tools well: join a meeting, take notes, find old decisions, write follow-ups.
 
-Contract: [`docs/server-spec.md`](../docs/server-spec.md), sections 7 (MCP tools) and 11 (skills). Spec date: 2026.10.24.
+Contract: [`docs/server-spec.md`](../docs/server-spec.md), sections 7 (MCP tools) and 11 (skills), and [`docs/quill-0.2.md`](../docs/quill-0.2.md), section 8 (tools added in 0.2). Spec date: 2026.12.19.
 
 ## Skills
 
@@ -13,10 +13,11 @@ Contract: [`docs/server-spec.md`](../docs/server-spec.md), sections 7 (MCP tools
 | [`quill-meeting-notes`](quill-meeting-notes/SKILL.md) | Write Granola-style notes after a meeting and save them (6 templates). |
 | [`quill-meeting-recall`](quill-meeting-recall/SKILL.md) | Answer questions across past meetings, with citations. |
 | [`quill-follow-up`](quill-follow-up/SKILL.md) | Turn notes into email drafts, task lists and CRM updates. Asks before sending. |
+| [`quill-meeting-prep`](quill-meeting-prep/SKILL.md) | Brief the user before a meeting from their own history: people, last decisions, open action items. |
 
 ## Why skills and MCP
 
-MCP gives the agent tools: `join_meeting`, `get_transcript`, `save_notes` and so on. A tool list does not say how to use them well. A skill gives the procedure.
+MCP gives the agent tools: `join_meeting`, `get_transcript`, `save_notes`, `list_action_items`, `find_person` and so on. A tool list does not say how to use them well. A skill gives the procedure.
 
 - A skill loads only when it is relevant. The agent sees just the name and description at start (about 100 tokens each). It reads the body when the task matches. It reads `references/` files only when needed. This is called progressive disclosure. ([spec](https://github.com/agentskills/agentskills/blob/main/docs/specification.mdx))
 - The procedures here save tokens on purpose. They fetch transcripts in windows, read live deltas with `since_seq`, and never load a long transcript twice.

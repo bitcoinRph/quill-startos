@@ -67,6 +67,24 @@ class SpeechCutter:
         self._vad.flush()
         return self._drain()
 
+    @property
+    def speaking(self) -> bool:
+        return bool(self._vad.is_speech_detected())
+
+    def in_progress(self) -> Cut | None:
+        """The utterance being spoken now (not cut yet), or None between utterances.
+
+        Only VAD-selected audio is ever returned: a recognizer must not see
+        anything the VAD has not marked as speech. Reading it copies the
+        samples, so call it at the partial cadence, not on every frame.
+        """
+        if not self._vad.is_speech_detected():
+            return None
+        seg = self._vad.current_segment
+        if seg.start < 0 or len(seg.samples) == 0:
+            return None
+        return Cut(int(seg.start), np.asarray(seg.samples, dtype=np.float32))
+
     def _drain(self) -> list[Cut]:
         cuts: list[Cut] = []
         while not self._vad.empty():

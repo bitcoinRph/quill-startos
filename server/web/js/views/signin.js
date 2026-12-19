@@ -1,5 +1,5 @@
 import { api } from '../api.js'
-import { h, field, busy, notice } from '../util.js'
+import { h, field, busy, notice, fill, clear } from '../util.js'
 
 export function render(root, route, app) {
   app.setTitle('Sign in')
@@ -8,7 +8,7 @@ export function render(root, route, app) {
   const btn = h('button', { class: 'btn primary lg', type: 'submit', style: 'width:100%' }, 'Sign in')
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault()
-    err.replaceChildren()
+    clear(err)
     busy(btn, true, 'Signing in')
     try {
       await api.post('/auth/login', { password: pw.value }, { quiet401: true })
@@ -16,7 +16,7 @@ export function render(root, route, app) {
       try { back = sessionStorage.getItem('quill.returnTo') || '#/'; sessionStorage.removeItem('quill.returnTo') } catch { /* private mode */ }
       location.hash = back.startsWith('#/signin') ? '#/' : back
     } catch (ex) {
-      err.replaceChildren(notice('error', ex.status === 401 ? 'That password is not correct.' : ex.message))
+      fill(err, notice('error', ex.status === 401 ? 'That password is not correct.' : ex.message))
       pw.select()
     } finally { busy(btn, false) }
   } },

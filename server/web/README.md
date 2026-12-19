@@ -8,13 +8,17 @@ dependencies. Contract: `docs/server-spec.md`, section 9 (UI), sections 5 and 6 
 
 | Path | Purpose |
 |---|---|
-| `index.html`, `favicon.svg` | shell; loads `css/app.css` and `js/main.js` |
-| `css/app.css` | all styles; colors are CSS custom properties, light/dark via `prefers-color-scheme` plus a toggle (`data-theme`) |
-| `js/main.js` | app shell, hash router (`#/`, `#/meeting/<id>`, `#/new/<bot|recorder|upload>`, `#/settings/<tab>`, `#/signin`) |
-| `js/api.js` | the only module that calls the server; errors become `ApiError` with the server's `error.message`; any 401 goes to sign-in |
-| `js/recorder.js`, `js/worklet.js` | browser recorder: mic (+ tab audio) -> AudioWorklet (mono, 16 kHz, PCM16, 100 ms frames) -> live WebSocket, reconnect with backoff, wake lock |
-| `js/transcript.js`, `js/md.js`, `js/util.js` | transcript list, safe markdown renderer, DOM helpers |
-| `js/views/*.js` | signin, library, meeting, new (bot / recorder / upload), settings |
+| `index.html`, `favicon.svg`, `manifest.webmanifest`, `sw.js`, `icons/` | shell and PWA: the service worker caches the app shell only, never `/api`, audio or `/mcp` |
+| `css/tokens.css`, `base.css`, `shell.css`, `views.css` | design tokens (light, dark via `prefers-color-scheme` plus `data-theme`), base components, app shell, per-view styles |
+| `js/main.js` | app shell, hash router, global search, phone navigation. Routes: `#/`, `#/meetings`, `#/meeting/<id>?t=<ms>`, `#/room/<domain>/<room>?m=<meeting>`, `#/ask[/<thread>]`, `#/actions`, `#/people[/<id>]`, `#/new/<bot|recorder|upload>`, `#/settings/<tab>`, `#/signin`, `#/s/<token>` (public share, no app chrome) |
+| `js/api.js` | the only module that calls the server (`api`, `stream` for POST event streams, `publicGet` for the public share) |
+| `js/flows.js`, `js/segments.js`, `js/recorder.js`, `js/worklet.js` | new-room and bot flows, paged transcript loading, browser recorder |
+| `js/md.js`, `js/util.js` | safe DOM-only Markdown renderer (no raw HTML, http/https/mailto links, `[m:ss]` citations become buttons), DOM helpers |
+| `js/components/*.js` | virtualized transcript list, multi-track player, Ask Quill chat, command palette, shortcuts, speakers panel, action items, share/follow-up/send dialogs, empty and error states |
+| `js/views/*.js`, `js/views/settings/*.js` | one module per view, loaded on demand |
+
+The Jitsi IFrame API is loaded from `https://<domain>/external_api.js` only on the room view and
+only for a domain listed by `GET /api/v1/jitsi`.
 
 Recording needs a secure context (HTTPS or localhost); the UI detects this and explains how
 to use the HTTPS address from StartOS. Tab audio needs a Chromium browser.
@@ -27,12 +31,12 @@ to use the HTTPS address from StartOS. Tab audio needs a Chromium browser.
 node dev/mock_server.mjs --port 8099     # mock of spec sections 5 and 6; password "quill"
 node dev/smoke.mjs                       # Playwright smoke test against an in-process mock
 SMOKE_BASE_URL=http://127.0.0.1:8080 SMOKE_PASSWORD=... node dev/smoke.mjs   # against a real server
-node dev/shots.mjs [outDir]              # screenshots: desktop + phone, light + dark
+node dev/shots.mjs [outDir]              # every view, light + dark, 1440x900 and 390x844 at 2x
 ```
 
-Mock options: `MOCK_PASSWORD`, `MOCK_NO_LLM=1` (notes generation answers 409),
+Mock options: `MOCK_PASSWORD`, `MOCK_NO_LLM=1` (notes, ask and follow-up answer 409 `no_llm`),
 `MOCK_MODEL_LOADING=1` (health reports a model download in progress). Test hooks:
-`GET /__mock/state`, `POST /__mock/drop` (drops live sockets), `POST /__mock/reset`.
+`GET /__mock/state`, `POST /__mock/drop` (drops live sockets), `POST /__mock/reset`, `POST /__mock/config {noLlm, missing:["/calendar"]}` (prefixes that answer 404 like an older server).
 
 The smoke test needs `require('playwright')` to resolve and Chromium installed.
 It uses `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream` and asserts on the

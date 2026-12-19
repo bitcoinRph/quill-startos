@@ -19,12 +19,15 @@ from .auth import Auth
 from .config import Config
 from .db import Database
 from .events import EventBus
+from . import features as feature_plugins
 from .folders import Folders
+from .hooks import Hooks
 from .jobs import JobRunner
 from .live import LiveHub
 from .meetings import MeetingService
 from .models import Fetch, ModelManager, http_fetch
 from .notes import Notes
+from .settings import Settings
 from .webhooks import Webhooks
 
 log = logging.getLogger("quill.state")
@@ -44,6 +47,13 @@ class AppState:
     hub: LiveHub
     jobs: JobRunner
     notes: Notes
+    hooks: Hooks
+    settings: Settings
+    # Filled by feature plugins (quill_server/features): their service objects,
+    # the MCP tools they add as (name, function), and the loaded modules.
+    features: dict[str, Any] = field(default_factory=dict)
+    mcp_tools: list[tuple[str, Callable[..., Any]]] = field(default_factory=list)
+    feature_modules: list[Any] = field(default_factory=list)
     started_at: float = field(default_factory=time.time)
     bot: Any = None
     _bot_checked: bool = False
@@ -72,6 +82,8 @@ class AppState:
         models = ModelManager(config, fetch=fetch)
         worker = RecognizerWorker(engine or build_engine(config, models), idle_unload_s=config.asr_idle_unload_s)
         notes = Notes(config, db, meetings, notes_client)
+        hooks = Hooks(bus.run_on_loop)
+        meetings.hooks = hooks
         state = cls(
             config=config,
             db=db,
@@ -85,6 +97,8 @@ class AppState:
             hub=LiveHub(config, meetings, models, worker),
             jobs=JobRunner(config, db, meetings, worker, models),
             notes=notes,
+            hooks=hooks,
+            settings=Settings(db),
         )
 
         async def after_ready(meeting_id: str) -> None:
@@ -94,6 +108,7 @@ class AppState:
             )
 
         meetings.after_ready = after_ready
+        state.feature_modules = feature_plugins.load(state)
         return state
 
     def cutter_factory(self) -> SpeechCutter:
@@ -111,6 +126,19 @@ class AppState:
         self._tasks.append(loop.create_task(housekeeping.retention_loop(self.config, self.meetings)))
         if self.config.asr_engine == "openai":
             self._tasks.append(loop.create_task(self._probe_remote_asr()))
+        await self._each_feature("start")
+
+    async def _each_feature(self, hook: str) -> None:
+        """Run an optional async ``start``/``stop`` on every feature; one failure never stops the rest."""
+        modules = self.feature_modules if hook == "start" else reversed(self.feature_modules)
+        for module in modules:
+            fn = getattr(module, hook, None)
+            if fn is None:
+                continue
+            try:
+                await fn(self)
+            except Exception:
+                log.exception("feature %s failed in %s()", module.__name__, hook)
 
     async def _probe_remote_asr(self) -> None:
         """Log whether the remote engine answers. A configured URL counts as ready either way."""
@@ -129,6 +157,8 @@ class AppState:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self._each_feature("stop")
+        await self.hooks.drain()
         if self.bot is not None:
             await self.bot.shutdown()
         await self.hub.shutdown()
@@ -169,7 +199,12 @@ class AppState:
             return None
         for entry in self.bot.list():
             if entry.get("meeting_id") == meeting_id:
-                return {"state": entry.get("state"), "error": entry.get("error")}
+                return {
+                    "state": entry.get("state"),
+                    "error": entry.get("error"),
+                    "paused": bool(entry.get("paused")),
+                    "reconnecting": bool(entry.get("reconnecting")),
+                }
         return None
 
     def health(self) -> dict[str, Any]:

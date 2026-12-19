@@ -9,19 +9,25 @@ needs the muted media element).
 
 Rooms behave by name: `lobby*` forces MEMBERS_ONLY then admits after joinLobby
 (`lobby-deny*` denies, `lobby-hold*` waits forever), `pw*` needs the password `letmein`, `closed*` refuses guests,
-`stuck*` never answers, anything else joins at once. Tests drive the
-conference through `window.__fake`.
+`stuck*` never answers, `history*` replays two old chat commands right after the join (one with the
+send time lib-jitsi-meet gives replayed history, one without), anything else joins at once. Tests drive the
+conference through `window.__fake`: `chat`, `dropConnection`, `dropConference`, `kick`, and for the next
+connect attempts `connectFailures` (answer with CONNECTION_FAILED) and `connectStalls` (never answer); ...
+
+Chat: `sendTextMessage` records the line in `__fake.messages` and the room echoes it back to the bot
+(`MESSAGE_RECEIVED` with the bot's own id), as a real MUC does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import subprocess
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
 PASSWORD = "letmein"
@@ -34,6 +40,7 @@ FAKE_LIB = r"""
       USER_JOINED: 'conference.userJoined', USER_LEFT: 'conference.userLeft',
       DISPLAY_NAME_CHANGED: 'conference.displayNameChanged', CONFERENCE_JOINED: 'conference.joined',
       CONFERENCE_FAILED: 'conference.failed', KICKED: 'conference.kicked',
+      MESSAGE_RECEIVED: 'conference.messageReceived',
     },
     connection: {
       CONNECTION_ESTABLISHED: 'connection.connectionEstablished', CONNECTION_FAILED: 'connection.connectionFailed',
@@ -57,13 +64,27 @@ FAKE_LIB = r"""
     addEventListener(ev, fn) { (this.h[ev] = this.h[ev] || []).push(fn); }
     emit(ev, ...a) { (this.h[ev] || []).slice().forEach((fn) => fn(...a)); }
   }
-  const fake = (window.__fake = { calls: [], participants: new Map(), messages: [], remote: {} });
+  // The page that loaded this script came from the Quill double; the helper routes below live on the Jitsi origin.
+  const ORIGIN = new URL(document.currentScript.src).origin;
+  const fake = (window.__fake = { calls: [], participants: new Map(), messages: [], messageTimes: [], remote: {}, connectFailures: 0, connectStalls: 0, botId: 'bot00000' });
   const later = (fn, ms = 20) => setTimeout(fn, ms);
+
+  // freq 'speech': the clip served at /speech.wav, then `fake.speechGapS` (1.5) s of silence, in a loop.
+  async function speechSource(ctx) {
+    const raw = await (await fetch(ORIGIN + '/speech.wav')).arrayBuffer();
+    const clip = await ctx.decodeAudioData(raw);
+    const gap = fake.speechGapS === undefined ? 1.5 : fake.speechGapS; // tests set `__fake.speechGapS = 0.1` for near-continuous speech
+    const buf = ctx.createBuffer(1, clip.length + Math.round(gap * clip.sampleRate), clip.sampleRate);
+    buf.getChannelData(0).set(clip.getChannelData(0));
+    const src = ctx.createBufferSource();
+    src.buffer = buf; src.loop = true;
+    return src;
+  }
 
   async function remoteStream(freq) {
     const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    osc.frequency.value = freq;
+    const osc = freq === 'speech' ? await speechSource(ctx) : ctx.createOscillator();
+    if (freq !== 'speech') osc.frequency.value = freq;
     const gain = ctx.createGain();
     gain.gain.value = 0.5;
     const dest = ctx.createMediaStreamDestination();
@@ -95,7 +116,16 @@ FAKE_LIB = r"""
       if (room.startsWith('pw') && password !== '__PASSWORD__') return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.PASSWORD_REQUIRED));
       if (room.startsWith('stuck')) return; // never answers
       if (room.startsWith('closed')) return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.NOT_ALLOWED_ERROR));
-      later(() => { this.joined = true; this.emit(E.conference.CONFERENCE_JOINED); });
+      later(() => {
+        this.joined = true;
+        this.emit(E.conference.CONFERENCE_JOINED);
+        if (room.startsWith('history')) {
+          // What a MUC replays to a new joiner: old chat, the first with its delay stamp.
+          const old = new Date(Date.now() - 60000).toISOString();
+          this.emit(E.conference.MESSAGE_RECEIVED, 'old00000', '/quill stop', old, 'Old Timer');
+          this.emit(E.conference.MESSAGE_RECEIVED, 'old00000', '!quill pause', undefined, 'Old Timer');
+        }
+      });
     }
     joinLobby(name, email) {
       fake.calls.push('joinLobby');
@@ -109,18 +139,37 @@ FAKE_LIB = r"""
     }
     getParticipants() { return [...fake.participants.values()]; }
     getParticipantById(id) { return fake.participants.get(id); }
-    sendTextMessage(m) { fake.messages.push(m); }
+    myUserId() { return fake.botId; }
+    sendTextMessage(m) {
+      fake.messages.push(m);
+      fake.messageTimes.push(Date.now());
+      // The page is gone once the bot leaves; the Jitsi host keeps what was said (see FakeJitsi.said).
+      fetch(ORIGIN + '/__chat', { method: 'POST', mode: 'no-cors', keepalive: true, body: m }).catch(() => {});
+      later(() => this.emit(E.conference.MESSAGE_RECEIVED, fake.botId, m, undefined, this.displayName), 5);
+    }
     setReceiverConstraints(c) { fake.receiverConstraints = c; }
     async leave() { fake.calls.push('leave'); this.joined = false; }
   }
 
   class Connection extends Emitter {
     constructor(appId, token, options) {
-      super(); this.options = options; fake.token = token; fake.connectionOptions = options;
+      super(); this.options = options; fake.token = token; fake.connectionOptions = options; fake.connection = this;
     }
-    connect(o) { fake.calls.push('connect'); fake.connectOptions = o; later(() => this.emit(E.connection.CONNECTION_ESTABLISHED)); }
+    connect(o) {
+      fake.calls.push('connect'); fake.connectOptions = o; 
+      fetch(ORIGIN + '/__connect', { method: 'POST', mode: 'no-cors', keepalive: true, body: '' }).catch(() => {});
+      if (fake.connectStalls > 0) { fake.connectStalls--; return; } // the server never answers
+      if (fake.connectFailures > 0) {
+        fake.connectFailures--;
+        return later(() => this.emit(E.connection.CONNECTION_FAILED, 'connection.otherError', 'simulated outage'));
+      }
+      later(() => this.emit(E.connection.CONNECTION_ESTABLISHED));
+    }
     initJitsiConference(name, options) { return new Conference(name, options); }
-    async disconnect() { fake.calls.push('disconnect'); }
+    async disconnect() {
+      fake.calls.push('disconnect');
+      later(() => this.emit(E.connection.CONNECTION_DISCONNECTED), 5); // lib-jitsi-meet reports our own disconnect too
+    }
   }
 
   window.JitsiMeetJS = {
@@ -153,7 +202,16 @@ FAKE_LIB = r"""
   };
   fake.rename = (id, name) => { const p = fake.participants.get(id); p._name = name; fake.conference.emit(E.conference.DISPLAY_NAME_CHANGED, id, name); };
   fake.destroy = () => fake.conference.emit(E.conference.CONFERENCE_FAILED, ERR.conference.CONFERENCE_DESTROYED);
-  fake.kick = () => fake.conference.emit(E.conference.KICKED);
+  fake.kick = () => fake.conference.emit(E.conference.KICKED, { getId: () => 'mod00000' }, 'removed by a moderator');
+  // The XMPP connection drops under a joined bot (network loss).
+  fake.dropConnection = () => fake.connection.emit(E.connection.CONNECTION_DISCONNECTED);
+  // The conference fails for a reason that is neither a kick nor the room ending.
+  fake.dropConference = (error) => fake.conference.emit(E.conference.CONFERENCE_FAILED, error || ERR.conference.ICE_FAILED);
+  // A chat message from a participant. `ts` is set only on replayed history.
+  fake.chat = (id, text, ts) => {
+    const p = fake.participants.get(id);
+    fake.conference.emit(E.conference.MESSAGE_RECEIVED, id, text, ts, p ? p._name : id);
+  };
 })();
 """.replace("__PASSWORD__", PASSWORD)
 
@@ -172,6 +230,9 @@ def make_cert(directory: Path) -> tuple[Path, Path]:
 class FakeJitsi:
     port: int
     requests: list[str]
+    said: list[str] = field(default_factory=list)  # every chat line the bot sent, in order
+    connect_times: list[float] = field(default_factory=list)  # time.monotonic() of each connection attempt
+    speech: bytes | None = None  # a wav served at /speech.wav for participants added with freq 'speech'
 
     @property
     def host(self) -> str:
@@ -201,6 +262,25 @@ async def start_fake_jitsi(tmp: Path):
         requests.append("/libs/lib-jitsi-meet.min.js")
         return Response(FAKE_LIB, media_type="text/javascript")
 
+    jitsi = FakeJitsi(port=0, requests=requests)
+    cors = {"Access-Control-Allow-Origin": "*"}
+
+    @app.post("/__chat")
+    async def chat(request: Request):
+        jitsi.said.append((await request.body()).decode())
+        return Response(status_code=204, headers=cors)
+
+    @app.post("/__connect")
+    async def connected():
+        jitsi.connect_times.append(time.monotonic())
+        return Response(status_code=204, headers=cors)
+
+    @app.get("/speech.wav")
+    async def speech():
+        if jitsi.speech is None:
+            return Response(status_code=404, headers=cors)
+        return Response(jitsi.speech, media_type="audio/wav", headers=cors)
+
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ssl_keyfile=str(key), ssl_certfile=str(crt))
     )
@@ -216,4 +296,5 @@ async def start_fake_jitsi(tmp: Path):
         server.should_exit = True
         await asyncio.wait_for(task, 10)
 
-    return FakeJitsi(port=port, requests=requests), stop
+    jitsi.port = port
+    return jitsi, stop

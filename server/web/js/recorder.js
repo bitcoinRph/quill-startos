@@ -25,6 +25,7 @@ class Recorder extends EventTarget {
     this.title = ''
     this.mode = 'mic'
     this.segments = []
+    this.paused = false
     this.levels = {}
     this.tracks = [] // {track_id, kind, speaker, label, sample_rate, active}
     this.conn = 'closed' // closed | connecting | open | reconnecting
@@ -127,6 +128,7 @@ class Recorder extends EventTarget {
   }
 
   onFrame({ id, pcm, rms }) {
+    if (this.paused) { this.levels[id] = 0; return }
     const level = Math.min(1, Math.sqrt(rms) * 1.6)
     this.levels[id] = level
     this.emit('level')
@@ -182,7 +184,9 @@ class Recorder extends EventTarget {
       if (typeof ev.data !== 'string') return
       let msg
       try { msg = JSON.parse(ev.data) } catch { return }
-      if (msg.type === 'segment' && msg.segment) {
+      if (msg.type === 'partial') this.emit('partial', msg)
+      else if (msg.type === 'highlight') this.emit('highlight', msg.highlight)
+      else if (msg.type === 'segment' && msg.segment) {
         const s = msg.segment
         const i = this.segments.findIndex((x) => x.seq === s.seq)
         if (i >= 0) this.segments[i] = s
@@ -213,6 +217,18 @@ class Recorder extends EventTarget {
     const delay = Math.min(15000, 1000 * 2 ** Math.min(this.attempt - 1, 4)) + Math.random() * 300
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = setTimeout(() => this.connect(), delay)
+  }
+
+  // While paused no audio is sent; the tracks stay registered so recording resumes on the same clock.
+  setPaused(on) {
+    if (this.phase !== 'recording') return
+    this.paused = !!on
+    this.change()
+  }
+
+  async mark() {
+    if (!this.meetingId) return null
+    return api.post(`/meetings/${encodeURIComponent(this.meetingId)}/highlights`, {})
   }
 
   setNotes(markdown) {

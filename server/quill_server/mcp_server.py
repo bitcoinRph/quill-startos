@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import transcripts
 from .api.deps import bearer_token
 from .api.system import search_hits
-from .errors import ApiError, bot_error
+from .errors import ApiError, bad_request, bot_error
 from .state import AppState
 from .util import clock
 
@@ -110,7 +110,8 @@ class QuillTools:
         ]
         bot = self.s.bot_state(row["id"]) if row["source"] == "bot" else None
         if bot:
-            out.append(f"bot: {bot['state']}" + (f" ({bot['error']})" if bot.get("error") else ""))
+            flags = "".join(f", {flag}" for flag in ("paused", "reconnecting") if bot.get(flag))
+            out.append(f"bot: {bot['state']}{flags}" + (f" ({bot['error']})" if bot.get("error") else ""))
         out.append(f"\n## User notes\n{v['user_notes_md'].strip() or '(none)'}")
         out.append(f"\n## AI notes ({v['ai_notes_source'] or 'none'})\n{v['ai_notes_md'].strip() or '(none)'}")
         return "\n".join(out)
@@ -180,23 +181,34 @@ class QuillTools:
 
     @tool_errors
     def get_live_transcript(self, meeting_id: str, since_seq: int = 0, max_chars: int = 8000) -> str:
-        """New transcript lines of a running (or finished) meeting since `since_seq`. The last line reports next_seq (pass it next time) and the meeting status, so poll cheaply."""
+        """New transcript lines of a running (or finished) meeting since `since_seq`. Lines that start with `(speaking)` are partial text still being said: not final, not counted in next_seq. The last line reports next_seq (pass it next time) and the meeting status, so poll cheaply."""
         row = self.s.meetings.require(meeting_id)
-        lines, used, next_seq = [], 0, since_seq
+        lines, used, next_seq, more = [], 0, since_seq, False
         for seg in self.s.meetings.segments(row["id"], since_seq=since_seq, by_seq=True, with_words=False):
             line = transcripts.compact_line(seg)
             if lines and used + len(line) > max_chars:
+                more = True
                 break
             lines.append(line)
             used += len(line) + 1
             next_seq = seg["seq"]
-        lag = self.s.hub.sessions[row["id"]].pending_ms if row["id"] in self.s.hub.sessions else 0
+        session = self.s.hub.sessions.get(row["id"])
+        lag = session.pending_ms if session is not None else 0
+        # What is being said right now, after the final lines. Never stored, so never in next_seq.
+        if session is not None and not more:  # partials follow the final lines they come after
+            lines += [f"(speaking) {p['speaker']}: {p['text']}" for p in session.partials()]
         footer = f"-- next_seq={next_seq} status={row['status']}" + (f" lag_ms={lag}" if lag else "")
         return "\n".join([*lines, footer])
 
     @tool_errors
-    def save_notes(self, meeting_id: str, markdown: str) -> str:
-        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items (owner, due date if stated), Open questions."""
+    def save_notes(self, meeting_id: str, markdown: str, title: str | None = None) -> str:
+        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items as `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]` (owner, due and time optional), Open questions. Cite transcript times as [m:ss]. `title` renames the meeting."""
+        new_title = title.strip()[:200] if title else ""
+        if title is not None and not new_title:
+            raise bad_request("title cannot be empty")
+        self.s.meetings.require(meeting_id)  # fail before anything is written
+        if new_title:  # first, so the notes.ready event already carries the new title
+            self.s.meetings.update(meeting_id, title=new_title)
         self.s.meetings.save_notes(meeting_id, markdown, "agent")
         return "ok"
 
@@ -237,6 +249,8 @@ def build_mcp(state: AppState) -> tuple[MCPServer, QuillTools]:
         "get_live_transcript", "save_notes", "generate_notes", "list_templates", "get_status",
     ):  # fmt: skip
         mcp.add_tool(getattr(tools, name), name=name)
+    for name, fn in state.mcp_tools:  # added by feature plugins
+        mcp.add_tool(tool_errors(fn), name=name)
     mcp.prompt(
         name="meeting_notes",
         description="Template plus transcript for writing meeting notes yourself; save them with save_notes.",

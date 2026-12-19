@@ -52,6 +52,13 @@ export const inputSpec = InputSpec.of({
     ),
     default: true,
   }),
+  participantCommands: Value.toggle({
+    name: i18n('Let participants control the bot from the chat'),
+    description: i18n(
+      'Anyone in the meeting can type /quill stop, pause, resume or mark in the chat. Turn this off if other participants must not be able to stop the recording.',
+    ),
+    default: true,
+  }),
   maxMinutes: Value.number({
     name: i18n('Maximum meeting length'),
     description: i18n('The bot leaves and ends the meeting after this long.'),
@@ -103,6 +110,7 @@ export const configureJitsi = sdk.Action.withInput(
         domains: normalizeHosts(input.domains),
         botName: input.botName.trim(),
         announce: input.announce,
+        participantCommands: input.participantCommands,
         maxMinutes: input.maxMinutes,
         aloneMinutes: input.aloneMinutes,
       },

@@ -57,6 +57,9 @@ class Config:
     speaker_name: str = "Me"
     owner_email: str = ""
     web_dir: Path | None = None  # QUILL_WEB_DIR; default is ../web beside the package
+    # Every other QUILL_* variable, by its name without the prefix. Features read
+    # theirs with extra(), so a new feature needs no new field here.
+    extras: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -73,6 +76,10 @@ class Config:
     @property
     def threads(self) -> int:
         return self.asr_threads if self.asr_threads > 0 else min(4, os.cpu_count() or 1)
+
+    def extra(self, name: str, default: str = "") -> str:
+        """The value of ``QUILL_<name>``, for settings that only a feature knows about."""
+        return self.extras.get(name, default)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -111,4 +118,5 @@ class Config:
             speaker_name=e.get("QUILL_SPEAKER_NAME") or d.speaker_name,
             owner_email=e.get("QUILL_OWNER_EMAIL", ""),
             web_dir=Path(e["QUILL_WEB_DIR"]) if e.get("QUILL_WEB_DIR") else None,
+            extras={k[len("QUILL_"):]: v for k, v in e.items() if k.startswith("QUILL_")},
         )

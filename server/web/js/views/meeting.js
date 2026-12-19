@@ -1,31 +1,46 @@
-import { api, listOf, audioUrl, eventsUrl } from '../api.js'
-import { h, icon, clear, fill, debounce, fmtDate, fmtDuration, fmtClock, toast, copyText, saveBlob, slug, confirmDialog, menu, notice, tabList, busy, getPref } from '../util.js'
+// Meeting page: notes with citations, a windowed transcript, synced audio, speakers, Ask Quill and actions.
+import { api, listOf, eventsUrl, isMissing, isNoLlm } from '../api.js'
+import { h, icon, fmtDate, fmtDuration, fmtClock, toast, copyText, saveBlob, slug, confirmDialog, menu, notice, tabList, busy, getPref, fill, clear } from '../util.js'
 import { mdElement } from '../md.js'
-import { createTranscript } from '../transcript.js'
-import { statusBadge } from './library.js'
+import { normalizeSegment } from '../components/transcriptList.js'
+import { createTranscriptPanel } from '../components/transcriptPanel.js'
+import { createPlayer } from '../components/player.js'
+import { createChat } from '../components/chat.js'
+import { createNotesBox } from '../components/notesBox.js'
+import { loadSegments } from '../segments.js'
+import { createSpeakersPanel } from '../components/speakersPanel.js'
+import { openShare, openFollowUp, openSend } from '../components/meetingDialogs.js'
+import { actionList, addActionForm } from '../components/actionItems.js'
+import { explainError, noLlm, empty, notAvailable } from '../components/states.js'
+import { statusBadge, SOURCES } from './meetings.js'
 
-const SOURCES = { bot: 'Jitsi bot', browser: 'Browser', upload: 'Upload', import: 'Import', api: 'API' }
 const FORMATS = { md: 'Markdown', txt: 'Plain text', srt: 'SRT subtitles', vtt: 'WebVTT' }
-const wide = window.matchMedia('(min-width: 900px)')
-
-const segmentsOf = (t) => (Array.isArray(t) ? t : (t && Array.isArray(t.segments) ? t.segments : []))
-const tid = (t) => t.id ?? t.track_id
+const PANELS = [
+  { id: 'notes', label: 'Notes', grp: 'a' }, { id: 'mine', label: 'My notes', grp: 'a' }, { id: 'actions', label: 'Actions', grp: 'a' },
+  { id: 'transcript', label: 'Transcript', grp: 'b' }, { id: 'ask', label: 'Ask Quill', grp: 'b' }, { id: 'speakers', label: 'Speakers', grp: 'b' },
+]
+const wide = window.matchMedia('(min-width: 1000px)')
 
 export function render(root, route, app) {
+  root.classList.add('full')
   const id = route.parts[1]
   const enc = encodeURIComponent(id)
   let alive = true
   let m = null
   let tracks = new Map()
-  let segs = []
+  let player = null
   let es = null
   let esRetry = null
+  let pollTimer = null
   let botTimer = null
   let templates = []
   let firstLoad = true
-  let curTrack = null
-  let trackSegs = []
-  let flashSeq = route.query.seq !== undefined ? Number(route.query.seq) : null
+  let lastStatus = null
+  let highlights = []
+  let follow = true
+  let notesGenError = null
+  const seekTo0 = route.query.t !== undefined ? Number(route.query.t) : null
+  const sel = { a: 'notes', b: 'transcript', n: 'notes' }
 
   const nameOf = (s) => {
     const sp = s.speaker || 'Speaker'
@@ -37,298 +52,276 @@ export function render(root, route, app) {
     return sp
   }
 
-  const tr = createTranscript({ live: false, onSeek: seek, nameOf, emptyText: 'No transcript yet.' })
-  const audio = h('audio', { controls: true, preload: 'none', 'aria-label': 'Meeting audio' })
-  const playerLabel = h('span', { class: 'small muted', style: 'white-space:nowrap' })
-  const player = h('div', { class: 'player', hidden: true }, playerLabel, audio)
-
+  // ---------- structure
+  const tp = createTranscriptPanel({ nameOf, onSeek: (seg) => { if (player) player.seek(seg.start_ms, true) } })
   const titleInput = h('input', { class: 'title-input', 'aria-label': 'Meeting title', maxlength: 200 })
   const metaline = h('div', { class: 'metaline' })
   const tools = h('div', { class: 'tools' })
   const banner = h('div', { 'aria-live': 'polite' })
-  const count = h('span', { class: 'small muted' })
-
-  const notesArea = h('textarea', { class: 'notes-area', 'aria-label': 'Your notes', placeholder: 'Type your own notes here. They are saved automatically and combined with the transcript when AI notes are written.' })
-  const saveState = h('span', { class: 'savestate', 'aria-live': 'polite' })
   const aiHead = h('div', { class: 'pane-head' })
-  const aiBody = h('div', { class: 'pane-body' })
+  const aiBody = h('div', { class: 'pane-body notes-body' })
+  const notesBox = createNotesBox(id)
+  const actionsBox = h('div', { class: 'pane-body' })
+  const momentsBox = h('div', { class: 'moments' })
+  const speakers = createSpeakersPanel({ meetingId: id, onRenamed: () => load({ keepNotes: true, transcript: true }), onReload: () => load({ keepNotes: true, transcript: true }) })
+  const chat = createChat({ meetingId: id, history: true, onCite: (c) => seekTo(c.start_ms) })
+  const playerSlot = h('div', { class: 'mplayer', hidden: true })
 
-  const grid = h('div', { class: 'mgrid', dataset: { pane: 'mine', note: 'mine' } })
-  const selectPane = (p) => { grid.dataset.pane = p; if (p !== 'transcript') grid.dataset.note = p; syncTabs() }
-  const narrowTabs = tabList({ label: 'Meeting sections', cls: 'panetabs tabs-narrow', selected: 'mine', onSelect: selectPane,
-    tabs: [{ id: 'transcript', label: 'Transcript' }, { id: 'mine', label: 'My notes' }, { id: 'ai', label: 'AI notes' }] })
-  const wideTabs = tabList({ label: 'Notes', cls: 'tabs-wide', selected: 'mine', onSelect: (p) => selectPane(p),
-    tabs: [{ id: 'mine', label: 'My notes' }, { id: 'ai', label: 'AI notes' }] })
-  function syncTabs() {
-    narrowTabs.mark(grid.dataset.pane)
-    wideTabs.mark(grid.dataset.note)
+  const panels = {
+    notes: h('section', { class: 'mpanel', 'aria-label': 'Notes' }, aiHead, aiBody),
+    mine: h('section', { class: 'mpanel', 'aria-label': 'My notes' }, h('div', { class: 'pane-head' }, h('h2', null, 'My notes'), notesBox.state), notesBox.area),
+    actions: h('section', { class: 'mpanel', 'aria-label': 'Action items' }, actionsBox),
+    transcript: h('section', { class: 'mpanel tr-panel', 'aria-label': 'Transcript' }, momentsBox, tp.el),
+    ask: h('section', { class: 'mpanel', 'aria-label': 'Ask Quill' }, chat.el),
+    speakers: h('section', { class: 'mpanel', 'aria-label': 'Speakers' }, h('div', { class: 'pane-body' }, speakers.el)),
   }
-  wide.addEventListener('change', syncTabs)
+  const strip = (grp, selected, onSelect, cls) => tabList({ label: `Meeting sections ${cls}`, cls, selected, onSelect, tabs: PANELS.filter((p) => !grp || p.grp === grp).map((p) => ({ id: p.id, label: p.label })) })
+  const stripA = strip('a', 'notes', (p) => select(p), 'strip-a')
+  const stripB = strip('b', 'transcript', (p) => select(p), 'strip-b')
+  const stripN = strip(null, 'notes', (p) => select(p), 'strip-n')
+  const colA = h('div', { class: 'mcol' }, stripA.el, ...PANELS.filter((p) => p.grp === 'a').map((p) => panels[p.id]))
+  const colB = h('div', { class: 'mcol' }, stripB.el, ...PANELS.filter((p) => p.grp === 'b').map((p) => panels[p.id]))
 
-  grid.append(
-    narrowTabs.el,
-    h('section', { class: 'pane p-transcript', 'aria-label': 'Transcript' }, h('div', { class: 'card flat' },
-      h('div', { class: 'pane-head' }, h('h2', null, 'Transcript'), count), tr.el, player)),
-    h('div', { class: 'notes-col' },
-      wideTabs.el,
-      h('section', { class: 'pane p-mine', 'aria-label': 'My notes' }, h('div', { class: 'card flat' },
-        h('div', { class: 'pane-head' }, h('h2', null, 'My notes'), saveState), h('div', { class: 'pane-body' }, notesArea))),
-      h('section', { class: 'pane p-ai', 'aria-label': 'AI notes' }, h('div', { class: 'card flat' }, aiHead, aiBody))))
+  root.append(h('div', { class: 'mpage' },
+    h('div', { class: 'mhead' }, titleInput, metaline, tools), banner, stripN.el,
+    h('div', { class: 'mcols' }, colA, colB), playerSlot))
 
-  root.append(h('div', { class: 'mhead' }, titleInput, metaline, tools), banner, grid)
-
-  // ---------- user notes autosave ----------
-  let notesDirty = false
-  const saveNotes = debounce(async () => {
-    saveState.textContent = 'Saving…'
-    const value = notesArea.value
-    try {
-      await api.patch(`/meetings/${enc}`, { user_notes_md: value })
-      notesDirty = notesArea.value !== value
-      saveState.textContent = notesDirty ? '' : 'Saved'
-    } catch (e) {
-      saveState.textContent = 'Not saved'
-      toast(`Could not save notes: ${e.message}`, 'error')
-    }
-  }, 800)
-  notesArea.addEventListener('input', () => { notesDirty = true; saveState.textContent = 'Editing…'; saveNotes() })
-  notesArea.addEventListener('blur', () => saveNotes.flush())
+  function layout() {
+    const w = wide.matches
+    stripA.el.hidden = stripB.el.hidden = !w
+    stripN.el.hidden = w
+    for (const p of PANELS) panels[p.id].hidden = !(w ? sel[p.grp] === p.id : sel.n === p.id)
+    colA.hidden = PANELS.filter((p) => p.grp === 'a').every((p) => panels[p.id].hidden)
+    colB.hidden = PANELS.filter((p) => p.grp === 'b').every((p) => panels[p.id].hidden)
+    stripA.mark(sel.a); stripB.mark(sel.b); stripN.mark(sel.n)
+  }
+  function select(pid) {
+    const p = PANELS.find((x) => x.id === pid)
+    sel[p.grp] = pid
+    sel.n = pid
+    layout()
+  }
+  wide.addEventListener('change', layout)
+  layout()
 
   titleInput.addEventListener('change', async () => {
     const t = titleInput.value.trim() || 'Untitled meeting'
     try { await api.patch(`/meetings/${enc}`, { title: t }); m.title = t; app.setTitle(t); toast('Title saved', 'ok', 1800) } catch (e) { toast(e.message, 'error'); titleInput.value = m.title }
   })
 
-  // ---------- loading ----------
-  async function load({ keepNotes = false } = {}) {
+  // ---------- loading
+  async function load({ keepNotes = false, transcript = false } = {}) {
     try {
-      const res = await api.get(`/meetings/${enc}`, { query: { include: 'transcript,notes,tracks' } })
+      const res = await api.get(`/meetings/${enc}`, { query: { include: 'notes,tracks' } })
       if (!alive) return
       m = res
-      tracks = new Map(listOf(res.tracks).map((t) => [tid(t), t]))
-      segs = segmentsOf(res.transcript)
-      if (!res.transcript && res.status !== 'scheduled') {
-        try { segs = segmentsOf(await api.get(`/meetings/${enc}/transcript`, { query: { format: 'json' } })) } catch { /* transcript not ready yet */ }
-      }
-      segs = [...segs].sort((a, b) => (a.start_ms - b.start_ms) || ((a.seq ?? 0) - (b.seq ?? 0)))
-      paint({ keepNotes })
+      tracks = new Map(listOf(res.tracks).map((t) => [t.id ?? t.track_id, t]))
+      const first = firstLoad
+      const statusChanged = lastStatus !== null && lastStatus !== m.status
+      lastStatus = m.status
+      paintHeader()
+      if (!keepNotes) notesBox.set(m.user_notes_md)
+      paintAi()
+      if (first || statusChanged || transcript) { await loadTranscript(); paintAi() }
+      paintSpeakers()
+      paintPlayer()
+      if (first) {
+        firstLoad = false
+        select(m.ai_notes_md ? 'notes' : (m.status === 'live' ? 'transcript' : 'notes'))
+        if (wide.matches && m.status === 'live') select('transcript')
+        loadActions(); loadHighlights()
+        if (seekTo0 !== null && !Number.isNaN(seekTo0)) requestAnimationFrame(() => seekTo(seekTo0, { play: false }))
+      } else if (statusChanged) loadActions()
+      syncEvents(); syncBot()
     } catch (e) {
       if (!alive || e.status === 401) return
-      clear(banner)
-      if (e.status === 404) {
-        clear(root)
-        root.append(h('div', { class: 'empty' }, h('h2', null, 'Meeting not found'), h('p', null, 'It may have been deleted.'), h('a', { class: 'btn', href: '#/' }, 'Back to library')))
-      } else banner.append(notice('error', e.message, ' ', h('button', { class: 'btn sm', type: 'button', onclick: () => load() }, 'Retry')))
+      if (e.status === 404 && firstLoad) { fill(root, empty('Meeting not found', 'It may have been deleted.', { href: '#/meetings', label: 'Back to meetings' })); return }
+      fill(banner, notice('error', e.message, ' ', h('button', { class: 'btn sm', type: 'button', onclick: () => load() }, 'Retry')))
     }
   }
 
-  function paint({ keepNotes }) {
+  async function loadTranscript() {
+    const all = await loadSegments(id, (page) => tp.list.setItems(page))
+    if (!alive) return
+    tp.list.setItems(all)
+    const live = m.status === 'live'
+    tp.list.setEmptyText(live ? 'Waiting for speech…' : m.status === 'processing' ? 'Transcribing…' : m.status === 'scheduled' ? 'The meeting has not started yet.' : 'No transcript yet.')
+    tp.setNames(namesOf())
+    tp.paintCount()
+    if (live) tp.list.scrollToEnd()
+  }
+
+  const namesOf = () => [...new Set(tp.list.items.map(nameOf))]
+
+  function paintHeader() {
     app.setTitle(m.title || 'Meeting')
     if (document.activeElement !== titleInput) titleInput.value = m.title || ''
-    const dur = m.status === 'live' ? '' : fmtDuration(m.duration_ms)
     const attendees = listOf(m.attendees).map((a) => (typeof a === 'string' ? a : a.name || a.email)).filter(Boolean)
-    fill(metaline, statusBadge(m.status),
-      h('span', null, SOURCES[m.source] || m.source || ''),
-      h('span', null, fmtDate(m.started_at || m.created_at)),
-      dur ? h('span', null, dur) : null,
-      attendees.length ? h('span', null, `${attendees.length} attendee${attendees.length > 1 ? 's' : ''}: ${attendees.slice(0, 4).join(', ')}${attendees.length > 4 ? '…' : ''}`) : null)
-    paintTools()
-    paintBanner()
-
-    tr.setSeekEnabled(m.status !== 'live' && m.status !== 'scheduled' && tracks.size > 0)
-    tr.el.setAttribute('aria-live', m.status === 'live' ? 'polite' : 'off')
-    tr.el.setAttribute('role', m.status === 'live' ? 'log' : 'group')
-    tr.setEmptyText(m.status === 'live' ? 'Waiting for speech…' : m.status === 'processing' ? 'Transcribing…' : m.status === 'scheduled' ? 'The meeting has not started yet.' : 'No transcript yet.')
-    tr.setAll(segs)
-    count.textContent = segs.length ? `${segs.length} segments` : ''
-
-    if (!keepNotes && (document.activeElement !== notesArea || !notesDirty)) notesArea.value = m.user_notes_md || ''
-    paintAi()
-
-    if (firstLoad) {
-      firstLoad = false
-      selectPane(m.ai_notes_md ? 'ai' : 'mine')
-      if (flashSeq !== null && !Number.isNaN(flashSeq)) {
-        if (!wide.matches) selectPane('transcript')
-        requestAnimationFrame(() => tr.flash(flashSeq))
-      }
-    }
-    syncEvents()
-    syncBot()
-  }
-
-  function paintTools() {
-    clear(tools)
+    fill(metaline, statusBadge(m.status), h('span', null, SOURCES[m.source] || m.source || ''), h('span', null, fmtDate(m.started_at || m.created_at)),
+      m.status !== 'live' && m.duration_ms ? h('span', null, fmtDuration(m.duration_ms)) : null,
+      attendees.length ? h('span', { class: 'trunc' }, `${attendees.slice(0, 3).join(', ')}${attendees.length > 3 ? ` +${attendees.length - 3}` : ''}`) : null)
+    const live = m.status === 'live'
     const exportItems = Object.entries(FORMATS).map(([ext, label]) => ({ label: `Transcript, ${label} (.${ext})`, onclick: () => exportTranscript(ext) }))
-    exportItems.push('-',
-      { label: 'Copy transcript', onclick: async () => copyText(await fetchTranscript('txt'), 'Transcript copied') },
-      { label: 'Copy my notes', onclick: () => copyText(notesArea.value, 'Notes copied') },
+    exportItems.push({ label: 'Notes (Markdown)', onclick: () => saveBlob(new Blob([m.ai_notes_md || ''], { type: 'text/markdown' }), `${slug(m.title)}-notes.md`) }, '-',
+      { label: 'Copy transcript', onclick: async () => copyText(await api.get(`/meetings/${enc}/transcript`, { query: { format: 'txt' }, as: 'text' }), 'Transcript copied') },
+      { label: 'Copy my notes', onclick: () => copyText(notesBox.area.value, 'Notes copied') },
       { label: 'Copy AI notes', onclick: () => copyText(m.ai_notes_md || '', 'AI notes copied') })
-    const more = [
-      { label: 'Re-transcribe audio', onclick: retranscribe }, '-',
-      { label: 'Delete meeting', danger: true, onclick: del },
-    ]
-    tools.append(
-      h('button', { class: 'btn', type: 'button', onclick: renameSpeakers, disabled: !segs.length }, 'Speakers'),
-      menu('Export', exportItems),
-      menu('More', more))
-  }
-
-  function paintBanner() {
+    fill(tools,
+      live ? h('button', { class: 'btn', type: 'button', onclick: mark }, icon('flag'), h('span', { class: 'lbl' }, 'Mark moment')) : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => openShare(m) }, icon('share'), h('span', { class: 'lbl' }, 'Share')),
+      h('button', { class: 'btn', type: 'button', disabled: m.status !== 'ready', onclick: () => openFollowUp(m) }, icon('mail'), h('span', { class: 'lbl' }, 'Follow-up')),
+      h('button', { class: 'btn', type: 'button', disabled: !m.has_ai_notes && !m.ai_notes_md, onclick: () => openSend(m) }, icon('send'), h('span', { class: 'lbl' }, 'Send')),
+      menu([icon('download'), h('span', { class: 'lbl' }, 'Export')], exportItems),
+      menu(icon('more'), [{ label: 'Re-transcribe audio', onclick: retranscribe }, '-', { label: 'Delete meeting', danger: true, onclick: del }], { cls: 'btn icon-btn' }))
     clear(banner)
-    if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing the recording. This page updates by itself when it is done.'))
+    if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing. This page updates by itself when it is done.'))
     else if (m.status === 'failed') banner.append(notice('error', h('strong', null, 'Processing failed. '), m.error || 'Unknown error.', ' ', h('button', { class: 'btn sm', type: 'button', onclick: retranscribe }, 'Try again')))
-    else if (m.status === 'live') {
-      banner.append(notice('info', h('span', { class: 'dot pulse', style: 'color:var(--danger)' }), ' This meeting is live. The transcript grows as people speak.', ' ',
-        m.source === 'bot'
-          ? h('button', { class: 'btn sm', type: 'button', onclick: () => endLive(`/bot/${enc}/leave`, 'The bot will leave the meeting.') }, 'Make bot leave')
-          : h('button', { class: 'btn sm', type: 'button', onclick: () => endLive(`/meetings/${enc}/stop`, 'The meeting will end and be transcribed.') }, 'Stop meeting')))
+    else if (live) {
+      const room = getPref(`room.${id}`, '')
+      banner.append(notice('info', h('span', { class: 'dot pulse', style: 'color:var(--live)' }), ' Live. The transcript grows as people speak.', ' ',
+        room ? h('a', { class: 'btn sm', href: room }, 'Open room') : null, ' ',
+        h('button', { class: 'btn sm', type: 'button', onclick: () => endLive(m.source === 'bot' ? `/bot/${enc}/leave` : `/meetings/${enc}/stop`) }, m.source === 'bot' ? 'Make bot leave' : 'Stop meeting')))
     }
-    if (m.source === 'bot' && (m.status === 'scheduled' || m.status === 'live')) banner.append(botBox)
+    if (m.source === 'bot' && ['scheduled', 'live'].includes(m.status)) banner.append(botBox)
   }
-  const botBox = h('div', { class: 'card', style: 'margin-bottom:12px', 'aria-live': 'polite' })
+  const botBox = h('div', { class: 'card', 'aria-live': 'polite' })
 
-  async function endLive(path, msg) {
-    if (!await confirmDialog({ title: 'End this meeting?', body: msg, confirm: 'End meeting', danger: true })) return
-    try { await api.post(path); toast('Done', 'ok', 1800); load({ keepNotes: true }) } catch (e) { toast(e.message, 'error') }
+  async function endLive(path) {
+    if (!await confirmDialog({ title: 'End this meeting?', body: 'The meeting ends and the transcript is finalised.', confirm: 'End meeting', danger: true })) return
+    try { await api.post(path); load({ keepNotes: true }) } catch (e) { toast(e.message, 'error') }
   }
 
-  // ---------- bot state ----------
   async function pollBot() {
     try {
-      const res = await api.get('/bot')
-      const bots = listOf(res, 'bots')
-      const b = bots.find((x) => (x.meeting_id || x.id) === id)
-      clear(botBox)
-      if (!b) { botBox.append(h('span', { class: 'muted' }, 'Waiting for the bot to start…')); return }
-      const state = b.state || b.status || 'starting'
-      botBox.append(h('div', { class: 'row' }, h('strong', null, 'Notetaker bot'), h('span', { class: `badge ${state}` }, state),
-        b.error ? h('span', { class: 'muted' }, b.error) : null,
-        state === 'lobby' ? h('span', { class: 'muted' }, 'Waiting to be admitted from the lobby.') : null))
+      const b = listOf(await api.get('/bot'), 'bots').find((x) => (x.meeting_id || x.id) === id)
+      const state = b ? (b.state || b.status || 'starting') : null
+      fill(botBox, h('div', { class: 'row' }, h('strong', null, 'Notetaker bot'), state ? h('span', { class: `badge ${state}` }, state) : h('span', { class: 'muted' }, 'waiting to start'),
+        b && b.paused ? h('span', { class: 'chip warn' }, 'paused') : null, b && b.error ? h('span', { class: 'muted' }, b.error) : null,
+        state === 'lobby' ? h('span', { class: 'muted' }, 'Admit the notetaker from the Jitsi lobby.') : null))
     } catch { /* keep the last state */ }
   }
   function syncBot() {
     clearInterval(botTimer)
     botTimer = null
-    if (m && m.source === 'bot' && (m.status === 'scheduled' || m.status === 'live')) {
-      pollBot()
-      botTimer = setInterval(pollBot, 3000)
-    }
+    if (m && m.source === 'bot' && ['scheduled', 'live'].includes(m.status)) { pollBot(); botTimer = setInterval(pollBot, 3000) }
   }
 
-  // ---------- live events ----------
-  let pollTimer = null
+  // ---------- live events
   function syncEvents() {
     clearInterval(pollTimer)
-    // Fallback in case an SSE status event is missed (proxy buffering, reconnect gap).
-    if (m && (m.status === 'processing' || m.status === 'scheduled')) pollTimer = setInterval(() => load({ keepNotes: true }), 5000)
+    if (m && ['processing', 'scheduled'].includes(m.status)) pollTimer = setInterval(() => load({ keepNotes: true }), 5000)
     const needs = m && ['live', 'processing', 'scheduled'].includes(m.status)
     if (needs && !es) openEvents()
     else if (!needs && es) closeEvents()
   }
   function openEvents() {
-    es = new EventSource(eventsUrl(id), { withCredentials: true })
-    const handle = (type, raw) => {
-      let d = null
-      try { d = JSON.parse(raw) } catch { return }
-      type = type === 'message' ? d.type || type : type
-      if (type === 'segment') onSegment(d.segment || d)
-      else if (type === 'status') {
-        const st = d.status || (d.meeting && d.meeting.status)
-        if (st && m && st !== m.status) load({ keepNotes: true })
-      } else if (type === 'notes') load({ keepNotes: true })
-    }
-    for (const t of ['segment', 'status', 'notes', 'message']) es.addEventListener(t, (e) => handle(t, e.data))
-    es.onerror = () => {
-      // EventSource retries by itself; reload once so a 401 or a finished meeting is noticed.
-      clearTimeout(esRetry)
-      esRetry = setTimeout(() => { if (alive) load({ keepNotes: true }) }, 3000)
-    }
+    const last = Math.max(0, ...tp.list.items.map((s) => s.seq))
+    es = new EventSource(eventsUrl(id, tp.list.items.length ? last : undefined), { withCredentials: true })
+    const on = (name, fn) => es.addEventListener(name, (e) => { let d; try { d = JSON.parse(e.data) } catch { return } fn(d) })
+    on('segment', (d) => { const s = normalizeSegment(d.segment || d); tp.list.upsert(s); tp.setNames(namesOf()); tp.paintCount(); paintSpeakers() })
+    on('partial', (d) => tp.list.setPartial(d.track_id, d))
+    on('highlight', (d) => { if (d.highlight && !highlights.some((x) => x.id === d.highlight.id)) { highlights.push(d.highlight); paintMoments() } })
+    on('status', (d) => { const st = d.status || (d.meeting && d.meeting.status); if (st && m && st !== m.status) load({ keepNotes: true }) })
+    on('notes', () => { load({ keepNotes: true }); loadActions() })
+    es.onerror = () => { clearTimeout(esRetry); esRetry = setTimeout(() => { if (alive) load({ keepNotes: true }) }, 3000) }
   }
   function closeEvents() { if (es) es.close(); es = null; clearTimeout(esRetry) }
 
-  function onSegment(s) {
-    if (!s || s.text === undefined) return
-    const near = window.innerHeight + window.scrollY >= document.body.scrollHeight - 140
-    const i = segs.findIndex((x) => x.seq !== undefined && x.seq === s.seq)
-    if (i >= 0) segs[i] = s; else segs.push(s)
-    tr.add(s)
-    count.textContent = `${segs.length} segments`
-    if (near && wide.matches) window.scrollTo({ top: document.body.scrollHeight })
+  // ---------- audio
+  function paintPlayer() {
+    if (m.status !== 'ready' && player) { player.destroy(); player = null; tp.list.setSeekEnabled(false) }
+    const canPlay = m.status === 'ready' && tracks.size > 0
+    playerSlot.hidden = !canPlay
+    if (!canPlay || player) return
+    const lastEnd = Math.max(0, ...tp.list.items.map((s) => s.end_ms))
+    player = createPlayer({ meetingId: id, tracks: [...tracks.values()], durationMs: Math.max(m.duration_ms || 0, lastEnd), onTime: (ms) => {
+      const s = tp.list.segmentAt(ms)
+      tp.list.setActive(s ? s.seq : -1, follow)
+    } })
+    fill(playerSlot, player.el, h('label', { class: 'switch follow' }, h('input', { type: 'checkbox', checked: follow, onchange: (e) => { follow = e.target.checked } }), h('span', { class: 'small' }, 'Follow')))
+    playerSlot.hidden = false
+    tp.list.setSeekEnabled(true)
   }
 
-  // ---------- audio ----------
-  function seek(seg) {
-    const trackId = seg.track_id ?? (tracks.size ? [...tracks.keys()][0] : null)
-    if (trackId === null || trackId === undefined) return
-    const t = tracks.get(trackId)
-    const at = Math.max(0, (seg.start_ms - ((t && t.started_offset_ms) || 0)) / 1000)
-    player.hidden = false
-    playerLabel.textContent = t ? (t.label || t.speaker || trackId) : trackId
-    const go = () => { audio.currentTime = at; audio.play().catch(() => {}) }
-    if (curTrack !== trackId) {
-      curTrack = trackId
-      trackSegs = segs.filter((x) => x.track_id === trackId)
-      audio.src = audioUrl(id, trackId)
-      audio.addEventListener('loadedmetadata', go, { once: true })
-      audio.load()
-    } else go()
+  function seekTo(ms, { play = true } = {}) {
+    if (sel.b !== 'transcript' || (!wide.matches && sel.n !== 'transcript')) select('transcript')
+    tp.list.scrollToMs(ms)
+    if (player) player.seek(ms, play)
   }
-  audio.addEventListener('error', () => {
-    if (!audio.src) return
-    toast('The audio for this track is not available (it may have been removed by the retention setting).', 'error')
-    curTrack = null
-  })
-  audio.addEventListener('timeupdate', () => {
-    const t = tracks.get(curTrack)
-    const ms = audio.currentTime * 1000 + ((t && t.started_offset_ms) || 0)
-    const cur = trackSegs.find((s) => ms >= s.start_ms && ms < s.end_ms)
-    tr.setActive(cur ? cur.seq : -1, true)
-  })
 
-  // ---------- AI notes ----------
+  // ---------- notes
   function paintAi() {
     const ready = m.status === 'ready'
     const hasNotes = !!(m.ai_notes_md && m.ai_notes_md.trim())
-    const sel = h('select', { class: 'select', 'aria-label': 'Notes template' }, templates.map((t) => h('option', { value: t.id }, t.name)))
-    const btn = h('button', { class: 'btn primary', type: 'button', disabled: !ready || !templates.length || !segs.length, onclick: () => generate(sel, btn) }, hasNotes ? 'Regenerate' : 'Generate notes')
-    fill(aiHead, h('h2', null, 'AI notes'),
-      m.ai_notes_source ? h('span', { class: 'badge' }, `by ${m.ai_notes_source}`) : null,
-      h('span', { class: 'grow' }), templates.length ? sel : null, btn,
-      hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy AI notes', 'aria-label': 'Copy AI notes', onclick: () => copyText(m.ai_notes_md, 'AI notes copied') }, icon('copy')) : null)
-    clear(aiBody)
-    if (hasNotes) aiBody.append(mdElement(m.ai_notes_md))
-    else aiBody.append(h('p', { class: 'muted' }, ready
-      ? 'No AI notes yet. Pick a template and generate them with the server\'s LLM, or ask your agent to write them through MCP.'
-      : 'AI notes can be generated once the transcript is ready.'))
+    const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' }, templates.map((t) => h('option', { value: t.id }, t.name)))
+    const btn = h('button', { class: `btn ${hasNotes ? '' : 'primary'}`, type: 'button', disabled: !ready || !templates.length || !tp.list.items.length, onclick: () => generate(sel2, btn) }, icon('sparkle'), hasNotes ? 'Regenerate' : 'Generate notes')
+    fill(aiHead, h('h2', null, 'Notes'), m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null, h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
+      hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
+    fill(aiBody, notesGenError || '')
+    if (hasNotes) aiBody.append(mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
+    else if (!notesGenError) aiBody.append(empty(ready ? 'No notes yet' : 'Notes come after the transcript', ready ? 'Pick a template and generate notes, or let your agent write them over MCP with save_notes.' : 'Once the transcript is ready you can generate notes here.'))
   }
 
-  async function generate(sel, btn) {
+  async function generate(sel2, btn) {
     busy(btn, true, 'Generating')
+    notesGenError = null
     try {
-      await api.post(`/meetings/${enc}/notes/generate`, { template_id: sel.value || undefined })
+      await api.post(`/meetings/${enc}/notes/generate`, { template_id: sel2.value || undefined })
       toast('Notes generated', 'ok', 2200)
       await load({ keepNotes: true })
-      selectPane('ai')
+      loadActions()
+      select('notes')
     } catch (e) {
-      busy(btn, false)
-      if (e.status === 409) {
-        aiBody.prepend(notice('warn', h('strong', null, 'No LLM is configured on this server. '),
-          'Ask your agent to write the notes through MCP (it can call ', h('code', null, 'save_notes'), '), or set up a notes LLM in StartOS. ',
-          h('a', { href: '#/settings/agents' }, 'Connect an agent')))
-      } else toast(e.message, 'error')
+      notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
+      paintAi()
     }
   }
 
-  // ---------- actions ----------
-  async function fetchTranscript(fmt) {
-    return api.get(`/meetings/${enc}/transcript`, { query: { format: fmt }, as: 'text' })
-  }
-  async function exportTranscript(ext) {
+  // ---------- actions and moments
+  async function loadActions() {
     try {
-      const blob = await api.get(`/meetings/${enc}/transcript`, { query: { format: ext }, as: 'blob' })
-      saveBlob(blob, `${slug(m.title)}.${ext}`)
-    } catch (e) { toast(e.message, 'error') }
+      const res = await api.get('/actions', { query: { meeting_id: id, limit: 100 } })
+      if (!alive) return
+      const items = listOf(res, 'actions')
+      stripA.setCount('actions', items.filter((i) => !i.done).length); stripN.setCount('actions', items.filter((i) => !i.done).length)
+      fill(actionsBox, 
+        addActionForm({ meetingId: id, onAdded: loadActions }),
+        items.length ? actionList(items, { showMeeting: false, myName: getPref('me', 'Me'), onChange: () => { const open = items.filter((i) => !i.done).length; stripA.setCount('actions', open); stripN.setCount('actions', open) }, onRemove: loadActions })
+          : empty('No action items', 'Items from the notes appear here. You can add your own above.'))
+    } catch (e) { fill(actionsBox, isMissing(e) ? notAvailable('Action items') : explainError(e, { retry: loadActions })) }
+  }
+
+  async function loadHighlights() {
+    try { highlights = listOf(await api.get(`/meetings/${enc}/highlights`), 'highlights'); paintMoments() } catch { highlights = [] }
+  }
+  function paintMoments() {
+    tp.list.setHighlights(highlights)
+    if (!highlights.length) { clear(momentsBox); return }
+    fill(momentsBox, h('details', { class: 'moments-box', open: highlights.length < 4 }, h('summary', null, icon('flag'), ` ${highlights.length} marked moment${highlights.length > 1 ? 's' : ''}`),
+      h('ul', null, highlights.map((x) => h('li', null,
+        h('button', { class: 'cite', type: 'button', onclick: () => seekTo(x.at_ms) }, fmtClock(x.at_ms)), h('span', { class: 'grow' }, x.text || 'Marked moment'),
+        h('button', { class: 'btn ghost icon-btn sm', type: 'button', 'aria-label': `Remove moment at ${fmtClock(x.at_ms)}`, onclick: async () => {
+          try { await api.del(`/meetings/${enc}/highlights/${encodeURIComponent(x.id)}`); highlights = highlights.filter((y) => y.id !== x.id); paintMoments() } catch (e) { toast(e.message, 'error') }
+        } }, icon('x')))))))
+  }
+  async function mark() {
+    try { const hl = await api.post(`/meetings/${enc}/highlights`, {}); if (!highlights.some((x) => x.id === hl.id)) highlights.push(hl); paintMoments(); toast('Moment marked', 'ok', 1500) } catch (e) { toast(isMissing(e) ? 'Marked moments are not available on this server yet.' : e.message, 'error') }
+  }
+
+  // ---------- speakers
+  function paintSpeakers() {
+    const items = tp.list.items
+    const rows = new Map()
+    const stats = Array.isArray(m.speaker_stats) ? m.speaker_stats : null
+    if (stats) for (const st of stats) rows.set(st.speaker, { raw: st.speaker, name: nameOf({ speaker: st.speaker }), talk_ms: st.talk_ms || 0, segments: st.segments || 0, voice_id: st.voice_id })
+    else for (const s of items) { const r = rows.get(s.speaker) || { raw: s.speaker, name: nameOf(s), talk_ms: 0, segments: 0, voice_id: null }; r.talk_ms += s.end_ms - s.start_ms; r.segments += 1; rows.set(s.speaker, r) }
+    speakers.paint([...rows.values()].sort((a, b) => b.talk_ms - a.talk_ms), { live: m.status === 'live' })
+    stripB.setCount('speakers', rows.size); stripN.setCount('speakers', rows.size)
+  }
+
+  // ---------- actions
+  async function exportTranscript(ext) {
+    try { saveBlob(await api.get(`/meetings/${enc}/transcript`, { query: { format: ext }, as: 'blob' }), `${slug(m.title)}.${ext}`) } catch (e) { toast(e.message, 'error') }
   }
   async function retranscribe() {
     if (!await confirmDialog({ title: 'Re-transcribe this meeting?', body: 'The stored audio is transcribed again and the current transcript is replaced.', confirm: 'Re-transcribe' })) return
@@ -336,32 +329,13 @@ export function render(root, route, app) {
   }
   async function del() {
     if (!await confirmDialog({ title: 'Delete this meeting?', body: 'The transcript, notes and audio are removed from the server. This cannot be undone.', confirm: 'Delete', danger: true })) return
-    try { await api.del(`/meetings/${enc}`); toast('Meeting deleted', 'ok'); location.hash = '#/' } catch (e) { toast(e.message, 'error') }
+    try { await api.del(`/meetings/${enc}`); toast('Meeting deleted', 'ok'); location.hash = '#/meetings' } catch (e) { toast(e.message, 'error') }
   }
 
-  function renameSpeakers() {
-    const names = new Map()
-    for (const s of segs) if (!names.has(s.speaker)) names.set(s.speaker, nameOf(s))
-    const inputs = [...names].map(([raw, shown], i) => [raw, shown, h('input', { class: 'input', id: `spk${i}`, value: shown, maxlength: 80 })])
-    const dlg = h('dialog', { 'aria-labelledby': 'spk-title' },
-      h('form', { method: 'dialog' },
-        h('h2', { id: 'spk-title' }, 'Rename speakers'),
-        h('p', { class: 'muted' }, 'Changes apply to the whole transcript and to exports.'),
-        h('div', { class: 'stack' }, inputs.map(([raw, shown, input], i) => h('div', { class: 'field', style: 'margin:0' }, h('label', { for: `spk${i}` }, `Speaker "${raw}"`), input))),
-        h('div', { class: 'dlg-actions' },
-          h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Cancel'),
-          h('button', { class: 'btn primary', value: 'ok', type: 'submit' }, 'Save'))))
-    dlg.addEventListener('close', async () => {
-      const ok = dlg.returnValue === 'ok'
-      const map = {}
-      if (ok) for (const [raw, shown, input] of inputs) { const v = input.value.trim(); if (v && v !== shown) map[raw] = v }
-      dlg.remove()
-      if (!Object.keys(map).length) return
-      try { await api.patch(`/meetings/${enc}`, { speakers: map }); toast('Speakers renamed', 'ok', 2000); load({ keepNotes: true }) } catch (e) { toast(e.message, 'error') }
-    })
-    document.body.append(dlg)
-    dlg.showModal()
-  }
+  app.setKeys({
+    k: () => player && player.toggle(), j: () => player && player.skip(-10), l: () => player && player.skip(10),
+    f: () => { select('transcript'); tp.search.focus() }, a: () => { select('ask'); chat.focus() },
+  })
 
   load()
   api.get('/templates').then((r) => { templates = listOf(r, 'templates'); if (m) paintAi() }).catch(() => {})
@@ -369,10 +343,10 @@ export function render(root, route, app) {
   return () => {
     alive = false
     closeEvents()
-    clearInterval(botTimer)
-    clearInterval(pollTimer)
-    saveNotes.flush()
-    audio.pause()
-    wide.removeEventListener('change', syncTabs)
+    clearInterval(botTimer); clearInterval(pollTimer)
+    notesBox.flush()
+    tp.destroy(); chat.destroy()
+    if (player) player.destroy()
+    wide.removeEventListener('change', layout)
   }
 }

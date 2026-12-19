@@ -111,6 +111,10 @@ export default {
     106: 'Servicio Ollama en este servidor (experimental)',
     107: 'Un modelo con entrada de audio descargado en el servicio Ollama, por ejemplo gemma4:e2b o gemma4:e4b. Ollama devuelve texto sin tiempos por palabra, y un modelo de lenguaje puede reformular o inventar lo dicho: revisa las transcripciones importantes.',
     108: 'No se pudo instalar el modelo de voz: ${error}',
+    109: 'Configurar el correo',
+    110: 'Elige el servidor de correo que Quill usa para enviar notas de reuniones y seguimientos por correo: el SMTP del sistema de StartOS, un servidor personalizado o ninguno. Quill solo envía correo a las direcciones que definas en la aplicación web.',
+    111: 'Permitir que los participantes controlen el bot desde el chat',
+    112: 'Cualquier persona de la reunión puede escribir /quill stop, pause, resume o mark en el chat. Desactívalo si los demás participantes no deben poder detener la grabación.',
   },
   de_DE: {
     0: 'Erlaubte Jitsi-Server',
@@ -222,6 +226,10 @@ export default {
     106: 'Ollama-Dienst auf diesem Server (experimentell)',
     107: 'Ein audiofähiges Modell, das im Ollama-Dienst geladen ist, zum Beispiel gemma4:e2b oder gemma4:e4b. Ollama liefert Text ohne Zeitstempel pro Wort, und ein Sprachmodell kann Gesagtes umformulieren oder erfinden: Prüfen Sie wichtige Transkripte.',
     108: 'Das Sprachmodell konnte nicht installiert werden: ${error}',
+    109: 'E-Mail konfigurieren',
+    110: 'Wähle den Mailserver, über den Quill Besprechungsnotizen und Nachfass-E-Mails versendet: das System-SMTP von StartOS, einen eigenen Server oder keinen. Quill sendet E-Mails nur an die Adressen, die du in der Web-App festlegst.',
+    111: 'Teilnehmer dürfen den Bot über den Chat steuern',
+    112: 'Jede Person in der Besprechung kann /quill stop, pause, resume oder mark in den Chat schreiben. Schalte dies aus, wenn andere Teilnehmer die Aufnahme nicht stoppen dürfen.',
   },
   pl_PL: {
     0: 'Dozwolone serwery Jitsi',
@@ -333,6 +341,10 @@ export default {
     106: 'Usługa Ollama na tym serwerze (eksperymentalnie)',
     107: 'Model obsługujący dźwięk pobrany w usłudze Ollama, na przykład gemma4:e2b lub gemma4:e4b. Ollama zwraca tekst bez znaczników czasu dla słów, a model językowy może przeformułować lub zmyślić wypowiedź: sprawdzaj ważne transkrypcje.',
     108: 'Nie udało się zainstalować modelu mowy: ${error}',
+    109: 'Skonfiguruj pocztę',
+    110: 'Wybierz serwer pocztowy, którego Quill używa do wysyłania notatek ze spotkań i wiadomości uzupełniających: systemowy SMTP StartOS, własny serwer albo żaden. Quill wysyła pocztę tylko na adresy ustawione w aplikacji internetowej.',
+    111: 'Pozwól uczestnikom sterować botem z czatu',
+    112: 'Każda osoba na spotkaniu może wpisać na czacie /quill stop, pause, resume lub mark. Wyłącz tę opcję, jeśli inni uczestnicy nie mogą mieć możliwości zatrzymania nagrywania.',
   },
   fr_FR: {
     0: 'Serveurs Jitsi autorisés',
@@ -444,5 +456,9 @@ export default {
     106: 'Service Ollama sur ce serveur (expérimental)',
     107: 'Un modèle capable de traiter l’audio, téléchargé dans le service Ollama, par exemple gemma4:e2b ou gemma4:e4b. Ollama renvoie du texte sans horodatage par mot, et un modèle de langage peut reformuler ou inventer des propos : vérifiez les transcriptions importantes.',
     108: 'Le modèle vocal n’a pas pu être installé : ${error}',
+    109: 'Configurer l’e-mail',
+    110: 'Choisissez le serveur de messagerie que Quill utilise pour envoyer les notes de réunion et les suivis par e-mail : le SMTP système de StartOS, un serveur personnalisé ou aucun. Quill n’envoie des e-mails qu’aux adresses que vous définissez dans l’application web.',
+    111: 'Autoriser les participants à contrôler le bot depuis le chat',
+    112: 'Toute personne dans la réunion peut saisir /quill stop, pause, resume ou mark dans le chat. Désactivez cette option si les autres participants ne doivent pas pouvoir arrêter l’enregistrement.',
   },
 } satisfies Record<string, LangDict>

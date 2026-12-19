@@ -50,26 +50,47 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QUILL_MODELS_DIR }}
-          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-testwav
+          key: quill-models-parakeet-v3-a2bc5086-silero-9e2449e1-titanet-ad4a1802-seg-24615ee8-testwav
 
       - name: Download and verify the speech models
         if: steps.models.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mirror=https://github.com/${{ github.repository }}/releases/download/models-1
+          mirror=https://github.com/${{ github.repository }}/releases/download/models-2
           upstream=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+          speakers=https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models
           model=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
           work=$(mktemp -d)
           mkdir -p "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8"
 
           # The mirror first, as the server does; the digests are in server/models.sha256.
+          # models-1 holds the same two files, and covers the time before models-2 is published.
+          previous=https://github.com/${{ github.repository }}/releases/download/models-1
           for name in silero_vad.onnx "$model.tar.bz2"; do
             curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
+              || curl -fsSL --retry 3 -o "$work/$name" "$previous/$name" \
               || curl -fsSL --retry 3 -o "$work/$name" "$upstream/$name"
             grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
           done
 
+          # The speaker model (voice identification tests), from the same two kinds of source.
+          name=nemo_en_titanet_small.onnx
+          curl -fsSL --retry 3 -o "$work/$name" "$mirror/$name" \
+            || curl -fsSL --retry 3 -o "$work/$name" "$speakers/$name"
+          grep -F "  $name" server/models.sha256 | (cd "$work" && sha256sum -c -)
+
+          # The segmentation model (splits mixed tracks by speaker), an archive holding model.onnx.
+          seg=sherpa-onnx-pyannote-segmentation-3-0
+          curl -fsSL --retry 3 -o "$work/$seg.tar.bz2" "$mirror/$seg.tar.bz2" \
+            || curl -fsSL --retry 3 -o "$work/$seg.tar.bz2" \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/$seg.tar.bz2"
+          grep -F "  $seg.tar.bz2" server/models.sha256 | (cd "$work" && sha256sum -c -)
+          mkdir -p "$QUILL_MODELS_DIR/pyannote-segmentation-3-0"
+          tar -xjf "$work/$seg.tar.bz2" -C "$QUILL_MODELS_DIR/pyannote-segmentation-3-0" \
+            --strip-components=1 "$seg/model.onnx"
+
           mv "$work/silero_vad.onnx" "$QUILL_MODELS_DIR/silero_vad.onnx"
+          mv "$work/$name" "$QUILL_MODELS_DIR/$name"
           tar -xjf "$work/$model.tar.bz2" -C "$QUILL_MODELS_DIR/parakeet-tdt-0.6b-v3-int8" \
             --strip-components=1 --wildcards \
             '*/encoder.int8.onnx' '*/decoder.int8.onnx' '*/joiner.int8.onnx' '*/tokens.txt' \

@@ -68,7 +68,7 @@ def list_meetings(
         created_before=created_before, limit=limit, cursor=cursor,
     )  # fmt: skip
     return {
-        "meetings": [meeting_view(state, r) for r in rows],
+        "meetings": [meeting_view(state, r, stats=False) for r in rows],
         "has_more": next_cursor is not None,
         "cursor": next_cursor,
     }

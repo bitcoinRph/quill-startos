@@ -78,9 +78,11 @@ async def save_upload(upload: UploadFile, dest: Path, limit: int = MAX_UPLOAD_BY
     return size
 
 
-def meeting_view(state: AppState, row: dict[str, Any], include: list[str] | None = None) -> dict[str, Any]:
-    """Meeting JSON plus the bot's state and error for bot meetings."""
-    view = state.meetings.view(row, include or [])
+def meeting_view(
+    state: AppState, row: dict[str, Any], include: list[str] | None = None, *, stats: bool = True
+) -> dict[str, Any]:
+    """Meeting JSON plus the bot's state and error for bot meetings. Lists pass ``stats=False``."""
+    view = state.meetings.view(row, include or [], stats=stats)
     bot = state.bot_state(row["id"]) if row["source"] == "bot" else None
     if bot is not None:
         view["bot"] = bot

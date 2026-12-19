@@ -12,72 +12,12 @@ import time
 import numpy as np
 import pytest
 
-from botkit import TOKEN, chromium_path
-from fakejitsi import PASSWORD, start_fake_jitsi
+from botkit import TOKEN, chromium_path, joined, page_js, state, until
+from fakejitsi import PASSWORD
 from quill_server.bot.manager import BotManager
-from quill_server.bot.settings import BotSettings
-from quill_server.bot.urls import BotError, parse_allowlist
+from quill_server.bot.urls import BotError
 
 pytestmark = pytest.mark.browser
-
-
-@pytest.fixture
-async def fake(tmp_path):
-    jitsi, stop = await start_fake_jitsi(tmp_path)
-    try:
-        yield jitsi
-    finally:
-        await stop()
-
-
-@pytest.fixture
-async def make(quill_double, fake):
-    """Factory for managers wired to the double server and the fake Jitsi; all are shut down."""
-    created: list[BotManager] = []
-
-    def factory(**overrides) -> BotManager:
-        base = dict(
-            allowed_hosts=parse_allowlist(fake.host),
-            port=quill_double.port,
-            internal_token=TOKEN,
-            chromium_path=chromium_path(),
-            insecure_tls=True,
-            alone_minutes=0,  # off unless a test turns it on
-            max_minutes=0,
-            announce=True,
-        )
-        base.update(overrides.pop("settings", {}))
-        mgr = BotManager(settings=BotSettings(**base), **overrides)
-        created.append(mgr)
-        return mgr
-
-    yield factory
-    for mgr in created:
-        await mgr.shutdown()
-
-
-async def until(predicate, timeout: float = 20, what: str = "condition"):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = predicate()
-        if value:
-            return value
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"timed out waiting for {what}")
-
-
-def state(mgr, mid):
-    return (mgr.get(mid) or {}).get("state")
-
-
-async def page_js(mgr, mid, expr, arg=None):
-    return await mgr._sessions[mid]._page.evaluate(expr, arg)
-
-
-async def joined(mgr, fake, room="room1", **kw):
-    mid = await mgr.join(fake.url(room), **kw)
-    await until(lambda: state(mgr, mid) in {"joined", "failed", "lobby"}, 30, "bot to reach a stable state")
-    return mid
 
 
 def peak_hz(samples, skip_s=1.0):
@@ -121,7 +61,9 @@ async def test_join_stream_named_tracks_and_leave(make, fake, quill_double):
         if messages:
             break
         await asyncio.sleep(0.1)
-    assert messages == ["Notetaker is recording and transcribing this meeting."]
+    assert messages == [
+        "Notetaker is recording and transcribing this meeting. Commands: /quill help, stop, pause, resume, mark <text>, link."
+    ]
     assert mgr.get(mid)["participants"] == 2
 
     await asyncio.sleep(4)

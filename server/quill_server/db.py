@@ -160,6 +160,26 @@ class Database:
             for version, script in enumerate(MIGRATIONS[current:], start=current + 1):
                 self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version={version};\nCOMMIT;")
 
+    def apply(self, name: str, script: str) -> bool:
+        """Run a named migration once. Features own their tables through this.
+
+        ``name`` is permanent: use ``<feature>_<nnn>`` and never reuse or edit
+        an applied script; add ``<feature>_<nnn+1>`` to change a table.
+        Returns True when the script ran now.
+        """
+        with self._lock:
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_features (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            if self._conn.execute("SELECT 1 FROM schema_features WHERE name=?", (name,)).fetchone():
+                return False
+            escaped = name.replace("'", "''")
+            self._conn.executescript(
+                f"BEGIN;\n{script}\n"
+                f"INSERT INTO schema_features(name, applied_at) VALUES ('{escaped}', datetime('now'));\nCOMMIT;"
+            )
+            return True
+
     def close(self) -> None:
         """Fold the WAL into quill.db first: backups copy the data directory."""
         with self._lock:

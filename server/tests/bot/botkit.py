@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 SERVER_ROOT = Path(__file__).resolve().parents[2]
 if str(SERVER_ROOT) not in sys.path:
@@ -50,6 +51,11 @@ class Recorder:
     sockets_open: int = 0
     closed: dict[str, asyncio.Event] = field(default_factory=dict)
     ws: dict[str, WebSocket] = field(default_factory=dict)  # live sockets, so tests can close them
+    # Everything on the live socket in arrival order: ("track", id), ("track_end", id), ("stop", None),
+    # ("frame", id), each with the arrival time (time.monotonic()).
+    wire: dict[str, list[tuple[str, str | None, float]]] = field(default_factory=dict)
+    highlights: list[dict] = field(default_factory=list)  # POSTs to /meetings/{id}/highlights
+    highlight_status: int = 201  # what that route answers; 404 = the feature is missing
 
     def decoded(self, meeting: str) -> dict[str, list[int]]:
         """track_id -> concatenated PCM samples, from the binary frames."""
@@ -62,6 +68,9 @@ class Recorder:
             body = f[1 + n :]
             out.setdefault(tid, []).extend(struct.unpack(f"<{len(body) // 2}h", body))
         return out
+
+    def frame_count(self, meeting: str, track: str | None = None) -> int:
+        return sum(1 for kind, tid, _ in self.wire.get(meeting, []) if kind == "frame" and track in (None, tid))
 
     def types(self, meeting: str) -> list[str]:
         return [t.get("type") for t in self.texts.get(meeting, [])]
@@ -94,6 +103,14 @@ def build_double_app(rec: Recorder, token: str) -> FastAPI:
         rec.closed[mid] = asyncio.Event()
         return {"id": mid, "status": "scheduled"}
 
+    @app.post("/api/v1/meetings/{mid}/highlights")
+    async def highlight(mid: str, request: Request):
+        body = await request.json()
+        rec.highlights.append({"meeting": mid, "authorization": request.headers.get("authorization"), "body": body})
+        if rec.highlight_status != 201:
+            return JSONResponse({"error": {"code": "not_found", "message": "no such route"}}, status_code=rec.highlight_status)
+        return JSONResponse({"id": f"hlt_{len(rec.highlights)}", "meeting_id": mid, **body}, status_code=201)
+
     @app.get("/test/blank")
     async def blank():
         return HTMLResponse("<!doctype html><title>blank</title>")
@@ -119,11 +136,16 @@ def build_double_app(rec: Recorder, token: str) -> FastAPI:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     break
+                now = time.monotonic()
                 if msg.get("bytes") is not None:
                     rec.frames[mid].append(msg["bytes"])
+                    n = msg["bytes"][0]
+                    rec.wire.setdefault(mid, []).append(("frame", msg["bytes"][1 : 1 + n].decode(), now))
                 elif msg.get("text") is not None:
                     data = json.loads(msg["text"])
                     rec.texts[mid].append(data)
+                    if data.get("type") in {"track", "track_end", "stop"}:
+                        rec.wire.setdefault(mid, []).append((data["type"], data.get("track_id"), now))
                     if data.get("type") == "ping":
                         await ws.send_text(json.dumps({"type": "pong"}))
         except WebSocketDisconnect:
@@ -135,3 +157,30 @@ def build_double_app(rec: Recorder, token: str) -> FastAPI:
     return app
 
 
+
+
+# ---- helpers shared by the browser tests -------------------------------------
+
+
+async def until(predicate, timeout: float = 20, what: str = "condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def state(mgr, mid):
+    return (mgr.get(mid) or {}).get("state")
+
+
+async def page_js(mgr, mid, expr, arg=None):
+    return await mgr._sessions[mid]._page.evaluate(expr, arg)
+
+
+async def joined(mgr, fake, room="room1", **kw):
+    mid = await mgr.join(fake.url(room), **kw)
+    await until(lambda: state(mgr, mid) in {"joined", "failed", "lobby"}, 30, "bot to reach a stable state")
+    return mid

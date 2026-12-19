@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from .api import admin, bot, granola, imports, live, meetings, openai_compat, system
+from .api import admin, bot, granola, imports, live, meetings, openai_compat, settings, system
 from .config import Config
 from .errors import ApiError
 from .mcp_server import McpGate, build_mcp, mcp_http_app
@@ -22,7 +22,7 @@ from .state import AppState
 
 log = logging.getLogger("quill.app")
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 # Request paths that belong to the API; they must 404 as JSON, never fall back to the UI shell.
 API_PREFIXES = ("api", "v1", "mcp", "bot", "health", "openapi.json", "docs", "redoc")
 GRANOLA_PREFIXES = ("/v1/notes", "/v1/folders", "/v1/spaces", "/v1/webhook-endpoints")
@@ -36,10 +36,44 @@ def error_response(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
 
 
+def web_security_headers(jitsi_domains: tuple[str, ...]) -> dict[str, str]:
+    """Headers for the web UI. Scripts and frames load from this server and the allowed Jitsi servers only."""
+    jitsi = "".join(f" https://{d}" for d in jitsi_domains)
+    csp = "; ".join((
+        "default-src 'self'",
+        f"script-src 'self'{jitsi}",
+        f"frame-src 'self'{jitsi}",
+        "style-src 'self' 'unsafe-inline'",  # the UI sets a few sizes with style attributes
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "connect-src 'self' ws: wss:",  # older browsers do not match 'self' for WebSocket
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ))  # fmt: skip
+    return {
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+    }
+
+
 class SpaFiles(StaticFiles):
     """Static files with ``index.html`` for unknown UI routes (client-side routing)."""
 
+    def __init__(self, *args, headers: dict[str, str] | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._headers = headers or {}
+
     async def get_response(self, path: str, scope: Scope):
+        response = await self._file_response(path, scope)
+        response.headers.update(self._headers)
+        return response
+
+    async def _file_response(self, path: str, scope: Scope):
         if path.split("/", 1)[0] == "dev":  # web/dev holds developer tooling, never user-facing
             raise StarletteHTTPException(404)
         try:
@@ -91,8 +125,12 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
         status = 400 if request.url.path.startswith(GRANOLA_PREFIXES) else 422
         return error_response(status, "bad_request" if status == 400 else "validation_error", message)
 
-    for module in (system, meetings, live, admin, imports, bot, openai_compat, granola):
+    for module in (system, meetings, live, admin, imports, bot, openai_compat, granola, settings):
         app.include_router(module.router)
+    for feature in state.feature_modules:
+        router = getattr(feature, "router", None)
+        if router is not None:
+            app.include_router(router)
     app.add_route("/mcp", McpGate(mcp_http_app(mcp), state))
 
     try:
@@ -104,5 +142,5 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
 
     web = _web_dir(state.config)
     if web is not None:
-        app.mount("/", SpaFiles(directory=web, html=True), name="web")
+        app.mount("/", SpaFiles(directory=web, html=True, headers=web_security_headers(state.config.jitsi_domains)), name="web")
     return app

@@ -114,7 +114,7 @@ def _ingest_transcript(
     except (KeyError, TypeError, ValueError) as exc:
         state.meetings.delete(meeting_id)
         raise bad_request(f"bad segment in transcript.json: {exc}", "invalid_transcript") from exc
-    state.meetings.replace_segments(meeting_id, items)
+    state.meetings.replace_segments(meeting_id, items, filter_text=False)
     state.meetings.complete(
         meeting_id, engine=str(doc.get("engine") or "imported"), model=str(doc.get("model") or "unknown"),
         duration_ms=max(meta_duration_ms, max((i["end_ms"] for i in items), default=0)),

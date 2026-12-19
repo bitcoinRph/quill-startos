@@ -50,6 +50,33 @@ async def leave(meeting_id: str, state: AppState = Depends(get_state)) -> dict[s
     return meeting_view(state, state.meetings.require(row["id"]))
 
 
+def _bot_call_error(exc: Exception) -> ApiError:
+    """`not_active` is the caller asking for something the bot cannot do now: 409, not a server fault."""
+    if getattr(exc, "code", None) == "not_active":
+        return ApiError(409, "not_active", getattr(exc, "message", None) or str(exc))
+    return bot_error(exc)
+
+
+@router.post("/{meeting_id}/pause")
+async def pause(meeting_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    bot = _bot(state)
+    row = state.meetings.require(meeting_id)
+    try:
+        return await bot.pause(row["id"])
+    except Exception as exc:
+        raise _bot_call_error(exc) from exc
+
+
+@router.post("/{meeting_id}/resume")
+async def resume(meeting_id: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    bot = _bot(state)
+    row = state.meetings.require(meeting_id)
+    try:
+        return await bot.resume(row["id"])
+    except Exception as exc:
+        raise _bot_call_error(exc) from exc
+
+
 @router.get("")
 def list_bots(state: AppState = Depends(get_state)) -> dict[str, Any]:
     bot = state.get_bot()

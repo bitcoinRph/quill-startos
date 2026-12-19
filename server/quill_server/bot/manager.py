@@ -12,6 +12,8 @@ Public contract (the server core imports this)::
     async join(url: str, title: str | None = None, display_name: str | None = None,
                password: str | None = None) -> str          # meeting_id
     async leave(meeting_id: str) -> dict                    # final state dict
+    async pause(meeting_id: str) -> dict                    # stop sending audio; state dict
+    async resume(meeting_id: str) -> dict                   # send audio again; state dict
     list() -> list[dict]                                    # active first, then recent finished
     get(meeting_id: str) -> dict | None
     async shutdown() -> None                                # leave every bot, close Chromium
@@ -27,13 +29,17 @@ the conference is joined leaves its meeting in ``scheduled``: the core decides
 whether to delete or mark it.
 
 State dict keys: ``meeting_id, state, error, reason, host, room, title,
-display_name, participants, created_at, joined_at, ended_at``. ``state`` is one
+display_name, participants, paused, reconnecting, created_at, joined_at,
+ended_at``. ``paused`` is true while no audio is sent (chat ``/quill pause`` or
+``pause()``); ``reconnecting`` is true while the bot rejoins after a dropped
+connection (``state`` stays ``joined``). ``state`` is one
 of ``starting, lobby, joined, leaving, ended, failed``. The password and the
 JWT are never in it.
 
 Errors are ``BotError`` (``.code``, ``.message``). Codes: ``bot_disabled``,
 ``invalid_url``, ``host_not_allowed``, ``already_joined``, ``limit_reached``,
-``misconfigured``, ``launch_failed``, ``meeting_create_failed``, ``not_found``.
+``misconfigured``, ``launch_failed``, ``meeting_create_failed``, ``not_found``, ``not_active``
+(pause or resume while the bot is not in the room), ``pause_failed``.
 """
 
 from __future__ import annotations
@@ -144,6 +150,21 @@ class BotManager:
             raise BotError("not_found", f"no bot for meeting {meeting_id}")
         session.request_leave("leave")
         await session.wait_done(60)
+        return session.as_dict()
+
+    async def pause(self, meeting_id: str) -> dict[str, Any]:
+        """Stop sending audio; the meeting stays live. Safe to repeat."""
+        return await self._set_paused(meeting_id, True)
+
+    async def resume(self, meeting_id: str) -> dict[str, Any]:
+        """Send audio again. Safe to repeat."""
+        return await self._set_paused(meeting_id, False)
+
+    async def _set_paused(self, meeting_id: str, paused: bool) -> dict[str, Any]:
+        session = self._sessions.get(meeting_id)
+        if session is None:
+            raise BotError("not_found", f"no bot for meeting {meeting_id}")
+        await session.set_paused(paused)
         return session.as_dict()
 
     def list(self) -> list[dict[str, Any]]:

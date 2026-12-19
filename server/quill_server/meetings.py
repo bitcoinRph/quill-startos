@@ -20,6 +20,7 @@ from .db import Database, fts_query
 from .errors import bad_request, not_found
 from .events import EventBus
 from .folders import Folders
+from .hooks import Hooks
 from .storage import create_session_dir, remove_session_dir, write_meta
 from .util import atomic_write, atomic_write_json, iso, new_id, normalize_id, normalize_iso, utcnow
 from .webhooks import Webhooks
@@ -77,6 +78,8 @@ class MeetingService:
         self.bus = bus
         self.webhooks = webhooks
         self.folders = folders
+        # Set by the app. Features react to events and filter text through it.
+        self.hooks: Hooks | None = None
         # Set by the app: runs after a transcript becomes ready (auto notes).
         self.after_ready: Callable[[str], Awaitable[None]] | None = None
         self._background: set[asyncio.Task] = set()
@@ -160,6 +163,8 @@ class MeetingService:
         row = self.require(meeting_id)
         self.db.execute("DELETE FROM meetings WHERE id=?", (row["id"],))
         remove_session_dir(self.session_path(row), self.config.sessions_dir)
+        if self.hooks is not None:
+            self.hooks.emit("meeting.deleted", row["id"])
 
     def rename_speakers(self, meeting_id: str, mapping: dict[str, str]) -> Row:
         row = self.require(meeting_id)
@@ -249,7 +254,20 @@ class MeetingService:
         )
         return [r["speaker"] for r in rows]
 
-    def view(self, row: Row, include: Sequence[str] = ()) -> Row:
+    def speaker_stats(self, meeting_id: str) -> list[Row]:
+        """Per speaker: talk time, segment count and (filled in by the speakers feature) the stored voice."""
+        rows = self.db.query(
+            "SELECT speaker, SUM(end_ms - start_ms) AS talk_ms, COUNT(*) AS segments FROM segments "
+            "WHERE meeting_id=? GROUP BY speaker ORDER BY MIN(start_ms)",
+            (meeting_id,),
+        )
+        stats = [
+            {"speaker": r["speaker"], "talk_ms": r["talk_ms"], "segments": r["segments"], "voice_id": None} for r in rows
+        ]
+        return self.hooks.filter("speaker_stats", stats, meeting_id) if self.hooks is not None else stats
+
+    def view(self, row: Row, include: Sequence[str] = (), *, stats: bool = False) -> Row:
+        """``stats`` adds ``speaker_stats``: two more queries, so lists leave it out."""
         out: Row = {
             "id": row["id"],
             "title": row["title"],
@@ -272,6 +290,8 @@ class MeetingService:
             "capture_status": row["capture_status"],
             "error": row["error"],
         }
+        if stats:
+            out["speaker_stats"] = self.speaker_stats(row["id"])
         if "notes" in include:
             out["user_notes_md"] = row["user_notes_md"]
             out["ai_notes_md"] = row["ai_notes_md"]
@@ -416,6 +436,8 @@ class MeetingService:
         text: str,
         words: list[dict[str, Any]] | None,
     ) -> Row:
+        if self.hooks is not None:
+            text = self.hooks.filter("segment.text", text, meeting_id)
         with self.db.transaction():
             seq = self.db.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM segments WHERE meeting_id=?", (meeting_id,))
             self.db.execute(
@@ -423,14 +445,23 @@ class MeetingService:
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (meeting_id, track_id, seq, speaker, start_ms, end_ms, text, json.dumps(words) if words else None),
             )
-        return {
+        segment = {
             "seq": seq, "track_id": track_id, "speaker": speaker,
             "start_ms": start_ms, "end_ms": end_ms, "text": text, "words": words,
         }  # fmt: skip
+        if self.hooks is not None:
+            self.hooks.emit("segment.added", meeting_id, segment)
+        return segment
 
-    def replace_segments(self, meeting_id: str, items: Sequence[Row]) -> None:
-        """Replace the transcript, numbering ``seq`` in time order."""
+    def replace_segments(self, meeting_id: str, items: Sequence[Row], *, filter_text: bool = True) -> None:
+        """Replace the transcript, numbering ``seq`` in time order.
+
+        ``filter_text=False`` stores the text as given (an imported transcript
+        that another Quill already finished).
+        """
         ordered = sorted(items, key=lambda s: (s["start_ms"], s["end_ms"]))
+        if self.hooks is not None and filter_text:
+            ordered = [{**s, "text": self.hooks.filter("segment.text", s["text"], meeting_id)} for s in ordered]
         with self.db.transaction():
             self.db.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
             for seq, s in enumerate(ordered, start=1):
@@ -461,6 +492,11 @@ class MeetingService:
     def emit(self, event: str, meeting_id: str, *, first_notes: bool = False, **extra: Any) -> None:
         row = self.require(meeting_id)
         self.webhooks.emit(event, row["id"], self.event_data(row, **extra), first_notes=first_notes)
+        if self.hooks is not None:
+            if event == "notes.ready":
+                self.hooks.emit(event, row["id"], first_notes=first_notes, **extra)
+            else:
+                self.hooks.emit(event, row["id"])
 
     def complete(
         self,

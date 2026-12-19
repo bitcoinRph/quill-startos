@@ -3,7 +3,9 @@
 const assert = require('assert');
 const path = require('path');
 const page = path.resolve(__dirname, '../../quill_server/bot/page');
-const { encodeFrame, decodeFrame, trackMessage } = require(path.join(page, 'protocol.js'));
+const {
+  encodeFrame, decodeFrame, trackMessage, parseCommand, joinNotice, makeLimiter, isReplayed, HELP_TEXT, MAX_MARK_CHARS,
+} = require(path.join(page, 'protocol.js'));
 const { Resampler, toInt16 } = require(path.join(page, 'pcm-worklet.js'));
 
 const results = [];
@@ -145,6 +147,110 @@ test('silence in, silence out; memory stays bounded over a long stream', () => {
   // No drift: the shortfall is the fixed look-ahead, not something that grows with time.
   assert.ok(total <= 16000 * 60 && 16000 * 60 - total <= 24, `total ${total}`);
   assert.ok(r.buf.length <= 8192, `buffer grew to ${r.buf.length}`);
+});
+
+
+// ---- chat commands ------------------------------------------------------------
+
+test('every command parses with either prefix', () => {
+  for (const prefix of ['/quill', '!quill']) {
+    for (const cmd of ['help', 'stop', 'pause', 'resume', 'link']) {
+      assert.deepStrictEqual(parseCommand(`${prefix} ${cmd}`), { cmd, arg: '' }, `${prefix} ${cmd}`);
+    }
+    assert.deepStrictEqual(parseCommand(`${prefix} mark the budget decision`), { cmd: 'mark', arg: 'the budget decision' });
+  }
+});
+
+test('prefix and command word are case-insensitive, the mark text keeps its case', () => {
+  assert.deepStrictEqual(parseCommand('/QUILL Stop'), { cmd: 'stop', arg: '' });
+  assert.deepStrictEqual(parseCommand('!Quill PAUSE'), { cmd: 'pause', arg: '' });
+  assert.deepStrictEqual(parseCommand('/quill MARK Ship It On Friday'), { cmd: 'mark', arg: 'Ship It On Friday' });
+});
+
+test('a bare prefix is a request for help', () => {
+  assert.deepStrictEqual(parseCommand('/quill'), { cmd: 'help', arg: '' });
+  assert.deepStrictEqual(parseCommand('  !quill   '), { cmd: 'help', arg: '' });
+  assert.deepStrictEqual(parseCommand('/quill help me please'), { cmd: 'help', arg: '' });
+});
+
+test('surrounding and inner whitespace is tidied, including line breaks', () => {
+  assert.deepStrictEqual(parseCommand('\n  /quill   stop  \n'), { cmd: 'stop', arg: '' });
+  assert.deepStrictEqual(parseCommand('/quill mark   two   words\nand a line'), { cmd: 'mark', arg: 'two words and a line' });
+});
+
+test('mark without text parses with an empty argument; long text is capped', () => {
+  assert.deepStrictEqual(parseCommand('/quill mark'), { cmd: 'mark', arg: '' });
+  assert.deepStrictEqual(parseCommand('/quill mark   '), { cmd: 'mark', arg: '' });
+  const out = parseCommand('/quill mark ' + 'x'.repeat(MAX_MARK_CHARS + 200));
+  assert.strictEqual(out.arg.length, MAX_MARK_CHARS);
+});
+
+test('an unknown subcommand is reported as unknown, never run', () => {
+  assert.strictEqual(parseCommand('/quill dance').cmd, 'unknown');
+  assert.strictEqual(parseCommand('!quill   ').cmd, 'help');
+  assert.strictEqual(parseCommand('/quill stopp').cmd, 'unknown');
+});
+
+test('commands that act refuse extra words, so a sentence cannot end the meeting', () => {
+  for (const text of ['/quill stop talking', '/quill pause the video', '/quill resume now', '/quill link please']) {
+    assert.strictEqual(parseCommand(text).cmd, 'unknown', text);
+  }
+});
+
+test('only a message that starts with the prefix is a command', () => {
+  for (const text of ['hello /quill stop', 'quill stop', '/quillstop', '/quillfoo', '!quillpause', 'please !quill pause',
+    '/ quill stop', '', '   ', '/quil stop', '//quill stop', '\\quill stop']) {
+    assert.strictEqual(parseCommand(text), null, JSON.stringify(text));
+  }
+  for (const bad of [undefined, null, 5, {}, ['/quill stop']]) assert.strictEqual(parseCommand(bad), null);
+});
+
+test('nothing the bot says parses as a command, so two bots cannot answer each other', () => {
+  const lines = [HELP_TEXT, joinNotice('Quill Notetaker', true), joinNotice('Quill Notetaker', false),
+    'Stopping now. The notes will be ready shortly.', 'Paused. Nothing is recorded until someone sends /quill resume.',
+    'Resumed. Recording again.', 'Marked: "x"', 'Usage: /quill mark <text>', 'Quill has left. Notes will be at https://q.example/#/meeting/m1'];
+  for (const line of lines) assert.strictEqual(parseCommand(line), null, line);
+});
+
+test('the join notice names the commands only when they are on', () => {
+  const on = joinNotice('Quill Notetaker', true);
+  assert.ok(on.startsWith('Quill Notetaker is recording and transcribing this meeting.'));
+  for (const word of ['/quill help', 'stop', 'pause', 'resume', 'mark', 'link']) assert.ok(on.includes(word), word);
+  assert.ok(!on.includes('\n') && on.length < 160, `one short line: ${on.length}`);
+  const off = joinNotice('Quill Notetaker', false);
+  assert.strictEqual(off, 'Quill Notetaker is recording and transcribing this meeting.');
+  assert.ok(!/quill (help|stop|pause)|!quill|\/quill/i.test(off));
+});
+
+test('the reply limiter lets one through per gap and drops the rest', () => {
+  let t = 1000;
+  const lim = makeLimiter(2000, () => t);
+  assert.strictEqual(lim.allow(), true);
+  for (const dt of [0, 10, 500, 1000, 1989]) { t = 1000 + dt; assert.strictEqual(lim.allow(), false, `at +${dt}`); }
+  t = 3000; assert.strictEqual(lim.allow(), true);
+  t = 3001; assert.strictEqual(lim.allow(), false);
+  t = 5000; assert.strictEqual(lim.allow(), true);
+});
+
+test('a flood of 100 messages in one second yields one reply', () => {
+  let t = 0;
+  const lim = makeLimiter(2000, () => t);
+  let sent = 0;
+  for (let i = 0; i < 100; i++) { t = i * 10; if (lim.allow()) sent++; }
+  assert.strictEqual(sent, 1);
+});
+
+test('replayed chat is recognised by its send time or by arriving right after the join', () => {
+  const joined = 1_700_000_000_000;
+  const armed = joined + 2000;
+  const minuteAgo = new Date(joined - 60000).toISOString();
+  assert.strictEqual(isReplayed(minuteAgo, armed + 5000, joined, armed), true, 'ISO stamp before the join');
+  assert.strictEqual(isReplayed(joined - 5, armed + 5000, joined, armed), true, 'numeric stamp before the join');
+  assert.strictEqual(isReplayed('not a date', armed + 5000, joined, armed), true, 'unreadable stamp');
+  assert.strictEqual(isReplayed(undefined, joined + 100, joined, armed), true, 'no stamp, inside the replay window');
+  assert.strictEqual(isReplayed(undefined, armed + 1, joined, armed), false, 'live message');
+  assert.strictEqual(isReplayed(new Date(armed + 3000).toISOString(), armed + 3000, joined, armed), false, 'live message stamped by the server');
+  assert.strictEqual(isReplayed(undefined, armed + 1, joined, Infinity), true, 'not joined yet');
 });
 
 console.log(JSON.stringify(results));
