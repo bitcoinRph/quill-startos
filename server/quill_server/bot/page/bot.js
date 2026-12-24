@@ -38,6 +38,7 @@
       .filter((v) => v.trim() !== '')
       .map(Number)
       .filter((n) => Number.isFinite(n) && n >= 0),
+    hostRetryMs: Number(query.get('host_retry_ms')) || 10000,
     rejoinMs: Number(query.get('rejoin_ms')) || 60000, // one rejoin try may take this long
   };
   // Secrets are injected by Python as an init script so they never sit in a URL.
@@ -481,11 +482,18 @@ const earlyTracks = new Set(); // tracks seen before the ingest socket was open
         return fail(secrets.password ? 'the room password was rejected' : 'the room needs a password');
       case E.AUTHENTICATION_REQUIRED:
       case E.NOT_ALLOWED_ERROR:
-        return fail(
-          secrets.jwt
-            ? 'the Jitsi server rejected the token'
-            : 'the room is not open to guests (secure domain: a moderator must start it, or pass ?jwt=)',
-        );
+        if (secrets.jwt) return fail('the Jitsi server rejected the token');
+        if (state.value !== 'starting' || state.joined) return fail('the room is not open to guests');
+        if (finishing) return;
+        report({ type: 'waiting_for_host' });
+        // Keep the page and meeting. Python owns the deadline across all attempts.
+        return scheduleConnection(params.hostRetryMs, () => {
+          try {
+            connect();
+          } catch (e) {
+            fail('guest join failed: ' + e.message);
+          }
+        });
       case E.CONFERENCE_DESTROYED:
         return finish('ended', 'conference_ended');
       case E.CONFERENCE_MAX_USERS:
@@ -582,11 +590,15 @@ const earlyTracks = new Set(); // tracks seen before the ingest socket was open
     state.recovering = true;
     log('connection lost (' + cause + '); rejoin ' + state.attempt + ' of ' + params.reconnect.length + ' in ' + delay + ' ms');
     report({ type: 'reconnect', active: true, attempt: state.attempt, of: params.reconnect.length, cause });
+    scheduleConnection(delay, rejoin);
+  }
+
+  function scheduleConnection(delay, next) {
     dropping = dropConnection()
       .catch((e) => log('teardown before rejoin: ' + e))
       .then(() => {
         dropping = null;
-        if (!finishing) reconnectTimer = setTimeout(rejoin, delay);
+        if (!finishing) reconnectTimer = setTimeout(next, delay);
       });
   }
 
@@ -679,6 +691,7 @@ const earlyTracks = new Set(); // tracks seen before the ingest socket was open
     if (!params.internal || !params.meeting || !params.room) throw new Error('missing page parameters');
     if (!/^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:\d{1,5})?$/i.test(params.host)) throw new Error('bad host parameter');
     const base = 'https://' + params.host;
+    if (window.QuillIceMap) window.QuillIceMap.install(secrets.iceAddressMap || {});
     // Same-version rule: the library and config come from the user's own server.
     await loadScript(base + '/config.js');
     await loadScript(base + '/libs/lib-jitsi-meet.min.js');

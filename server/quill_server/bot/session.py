@@ -83,6 +83,7 @@ class BotSession:
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._host_since: float | None = None
         self._lobby_since: float | None = None
         self._alone_since: float | None = None
         self._ingest_open = False
@@ -108,6 +109,7 @@ class BotSession:
         return {
             "meeting_id": self.meeting_id,
             "state": self.state,
+            "waiting_for_host": self._host_since is not None,
             "error": self.error,
             "reason": self.reason,
             "host": self.target.netloc,
@@ -126,6 +128,7 @@ class BotSession:
         if self.state in FINAL_STATES or (state == self.state and error is None):
             return
         self.state = state
+        self._host_since = None
         if error is not None:
             self.error = error
         if reason is not None:
@@ -140,6 +143,9 @@ class BotSession:
             self.ended_at = now
             self.reconnecting = False
         log.info("bot %s -> %s%s", self.meeting_id, state, f" ({error})" if error else "")
+        self._notify_change()
+
+    def _notify_change(self) -> None:
         if self._on_change is not None:
             try:
                 self._on_change(self)
@@ -165,7 +171,11 @@ class BotSession:
             self._page.on("console", lambda m: self.console.append(m.text))
             self._page.on("pageerror", lambda e: self.console.append(f"pageerror: {e}"))
             await self._context.expose_function("quillBotEvent", self._on_page_event)
-            secrets = {"password": self._password, "jwt": self.target.jwt}
+            secrets = {
+                "password": self._password,
+                "jwt": self.target.jwt,
+                "iceAddressMap": dict(self.settings.ice_address_map),
+            }
             await self._page.add_init_script(f"window.__quillSecrets = {json.dumps(secrets)};")
         except BaseException:
             await self.close_browser()
@@ -183,6 +193,7 @@ class BotSession:
             "announce": "1" if announce else "0",
             "commands": "1" if self.settings.participant_commands else "0",
             "reconnect": ",".join(str(int(d * 1000)) for d in self.settings.reconnect_delays),
+            "host_retry_ms": str(int(self.settings.host_retry_s * 1000)),
             "rejoin_ms": str(int(self.settings.rejoin_timeout_s * 1000)),
         }
         link = self.meeting_link
@@ -254,7 +265,11 @@ class BotSession:
 
     def _on_page_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
-        if kind == "state":
+        if kind == "waiting_for_host" and self.state == STARTING and self._host_since is None:
+            self._host_since = time.monotonic()
+            self._notify_change()
+            self._wake.set()
+        elif kind == "state":
             state = event.get("state")
             if state in {LOBBY, JOINED, LEAVING}:
                 self._set_state(state, reason=event.get("reason"))
@@ -328,7 +343,11 @@ class BotSession:
                 if max_s > 0 and now - started >= max_s:
                     await self._finalize(ENDED, "max_duration")
                     return
-                if self.state == STARTING and now - started >= START_TIMEOUT_S:
+                if self._host_since is not None:
+                    if now - self._host_since >= self.settings.host_wait_minutes * 60:
+                        await self._finalize(FAILED, "error", "timed out waiting for the host: room not open to guests")
+                        return
+                elif self.state == STARTING and now - started >= START_TIMEOUT_S:
                     await self._finalize(FAILED, "error", "timed out joining the Jitsi conference")
                     return
                 if self.state == LOBBY and self._lobby_since and wall - self._lobby_since >= LOBBY_TIMEOUT_S:

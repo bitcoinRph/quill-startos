@@ -115,6 +115,11 @@ const dict = {
   'Let participants control the bot from the chat': 111,
   'Anyone in the meeting can type /quill stop, pause, resume or mark in the chat. Turn this off if other participants must not be able to stop the recording.': 112,
   'Parakeet 110M (English, low memory)': 113,
+  'Local Jitsi media address mappings': 114,
+  'Optional exact mappings from a Jitsi bridge address advertised to browsers to the address reachable from Quill. Example: 203.0.113.10=10.0.3.1. Leave empty unless Quill and Jitsi share a server whose public address does not support NAT loopback.': 115,
+  'Enter two IPv4 addresses separated by =.': 116,
+  'Wait for the host': 117,
+  'Map each source IPv4 address only once and use a different target address.': 118,
 } as const
 
 /**

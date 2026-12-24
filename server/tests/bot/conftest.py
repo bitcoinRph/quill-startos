@@ -103,7 +103,7 @@ async def make(quill_double, fake):
     created: list[BotManager] = []
 
     def factory(**overrides) -> BotManager:
-        base = dict(
+        base: dict[str, Any] = dict(
             allowed_hosts=parse_allowlist(fake.host),
             port=quill_double.port,
             internal_token=TOKEN,
@@ -112,6 +112,8 @@ async def make(quill_double, fake):
             alone_minutes=0,  # off unless a test turns it on
             max_minutes=0,
             announce=True,
+            host_wait_minutes=0.1,  # six seconds for a permanently closed room
+            host_retry_s=0.4,
             reconnect_delays=(0.3, 0.3, 0.3),  # the real default is 5, 15 and 45 seconds
         )
         base.update(overrides.pop("settings", {}))

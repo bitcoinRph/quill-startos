@@ -76,6 +76,8 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_BOT_PARTICIPANT_COMMANDS` | `true` | people in the meeting can type `/quill stop`, `pause`, `resume`, `mark`, `link`, `help` in the chat |
 | `QUILL_LIVE_PARTIALS` | `true` | show the words of an utterance while it is still being spoken (built-in engines only) |
 | `QUILL_SMTP_HOST`, `QUILL_SMTP_PORT`, `QUILL_SMTP_USER`, `QUILL_SMTP_PASSWORD`, `QUILL_SMTP_FROM`, `QUILL_SMTP_TLS` | empty | mail server for email destinations; `QUILL_SMTP_TLS` is `starttls` (default), `tls` or `none`. Email is off without a host and a sender address |
+| `QUILL_BOT_HOST_WAIT_MINUTES` | `30` | guest wait for the host, 1–1440 minutes; `starting` with `waiting_for_host: true` on the same meeting, including calendar joins. A rejected JWT fails at once. |
+| `QUILL_BOT_ICE_ADDRESS_MAP` | empty | comma-separated `advertised=reachable` IPv4 pairs for remote ICE candidates only |
 | `QUILL_BOT_MAX_MINUTES` | `240` | hard stop |
 | `QUILL_BOT_ALONE_MINUTES` | `3` | leave when no other participant for this long |
 | `QUILL_AUDIO_RETENTION_DAYS` | `0` | delete audio (keep transcripts) after N days; 0 = keep |

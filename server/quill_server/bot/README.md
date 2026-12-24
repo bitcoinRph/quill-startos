@@ -85,6 +85,8 @@ attribute is missing, from the environment variable of spec section 2. Extras:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `QUILL_BOT_HOST_WAIT_MINUTES` | `30` | Whole minutes to wait for a host, from 1 to 1440. Invalid values use 30. |
+| `QUILL_BOT_ICE_ADDRESS_MAP` | empty | Comma-separated IPv4 pairs, e.g. `203.0.113.10=10.0.3.1`. Only exact remote ICE candidate addresses change. Leave empty for normal routing. |
 | `QUILL_BOT_MAX_CONCURRENT` | `3` | Chromium instances at once (about 300 to 500 MB each). |
 | `QUILL_BOT_PARTICIPANT_COMMANDS` | `true` | `false` turns chat commands off; the join notice then does not mention them. Read with `config.extra("BOT_PARTICIPANT_COMMANDS")`. |
 | `QUILL_PUBLIC_URL` | unset | With it, `/quill link` and the line the bot posts when it leaves carry `<url>/#/meeting/<id>`. |
@@ -92,8 +94,8 @@ attribute is missing, from the environment variable of spec section 2. Extras:
 | `QUILL_BOT_TEST_INSECURE_TLS` | `false` | **Tests only.** Accept a self-signed Jitsi certificate. |
 
 `QUILL_BOT_MAX_MINUTES=0` and `QUILL_BOT_ALONE_MINUTES=0` switch that limit off.
-Fractions work (`0.5`). Fixed timeouts: 90 s to get into the conference, 10 min
-waiting in a lobby.
+Fractions work (`0.5`). The first join has 90 seconds to respond. Waiting for a host
+or for lobby admission (10 minutes) has its own timer.
 
 ## Chat commands, pause and reconnect
 
@@ -205,11 +207,12 @@ audible.
 
 ## Limitations
 
-* **Secure domains** (Jitsi with `ENABLE_AUTH`, guests not allowed): the room is
-  closed to guests until a moderator logs in, and the bot fails with "not open
-  to guests". If the Jitsi server accepts tokens, put `?jwt=...` in the meeting
-  URL; the bot passes it to `JitsiConnection`. Username/password login is not
-  implemented, and the bot does not wait for the host to open the room.
+* **Secure domains**: if guests need a host to open the room, the bot retries
+  about every 10 seconds for up to 30 minutes by default. It keeps the same
+  meeting, even for calendar joins. Its state stays `starting` with
+  `waiting_for_host: true`. You can stop it at any time. The meeting time
+  limit still applies. If the room stays closed, the bot fails. It cannot
+  sign in with a username and password. A rejected `?jwt=...` fails at once.
 * **JWT** is passed through as given. The bot cannot refresh an expiring token.
 * **Lobby**: the bot enters the lobby with its display name and waits up to 10
   minutes for a moderator. A denial fails the bot. A lobby "shared password" is

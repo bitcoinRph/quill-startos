@@ -4,6 +4,7 @@ import {
   defaultBotAloneMinutes,
   defaultBotMaxMinutes,
   defaultBotName,
+  defaultHostWaitMinutes,
   defaultOllamaAsrModel,
   defaultRemoteAsrModel,
   defaultSpeakerName,
@@ -63,6 +64,8 @@ const jitsiShape = z.object({
   maxMinutes: z.number().int().catch(defaultBotMaxMinutes),
   aloneMinutes: z.number().int().catch(defaultBotAloneMinutes),
   participantCommands: z.boolean().catch(true),
+  hostWaitMinutes: z.number().int().min(1).max(1440).catch(defaultHostWaitMinutes),
+  iceAddressMap: z.array(z.string()).catch([]),
 })
 
 const retentionShape = z.object({
