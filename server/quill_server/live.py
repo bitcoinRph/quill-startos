@@ -163,6 +163,10 @@ class LiveMeeting:
     def register_track(self, msg: dict[str, Any], owner: "LiveConnection | None") -> None:
         """Register (or re-describe) a track; raises :class:`LiveError` on bad input."""
         hub = self.hub
+        if self.stopping:
+            # The meeting was stopped while this client's socket stayed open. A track opened now would
+            # set the finished meeting back to `live`, and nothing is left that would end it.
+            raise LiveError("meeting_closed", "the meeting has been stopped and no longer accepts audio")
         track_id = str(msg.get("track_id") or "").strip()
         if not track_id or len(track_id) > 64:
             raise LiveError("bad_track", "track_id is required (max 64 characters)")
