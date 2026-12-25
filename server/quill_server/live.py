@@ -179,6 +179,9 @@ class LiveMeeting:
         existing = self.active.get(track_id)
         if existing is not None:
             existing.speaker, existing.label = shown, label
+            # A client that reconnected feeds the track from its new socket: the old socket, which the
+            # server may still hold for a while, must not end the track when it finally closes.
+            existing.owner = owner
             hub.meetings.update_track_identity(self.id, track_id, shown, label)
             return
         if not hub.models.vad_ready:
