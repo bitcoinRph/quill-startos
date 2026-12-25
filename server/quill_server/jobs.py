@@ -173,6 +173,9 @@ class JobRunner:
                 self.queue_transcription(meeting["id"])
             else:
                 self.meetings.fail(meeting["id"], "interrupted by a restart before any audio was saved")
+        # A bot that was still waiting (for the host, in the lobby) went down with the old process.
+        for row in self.db.query("SELECT id FROM meetings WHERE status='scheduled' AND source='bot'"):
+            self.meetings.fail(row["id"], "interrupted by a restart before the notetaker had joined the call")
         queued = {r["meeting_id"] for r in self.db.query("SELECT meeting_id FROM jobs WHERE status='queued'")}
         for row in self.db.query("SELECT id FROM meetings WHERE status='processing'"):
             if row["id"] not in queued:
