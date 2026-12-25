@@ -19,6 +19,10 @@ The bot joins a meeting on your own Jitsi server as a participant and transcribe
 2. In the web app choose **New meeting**, paste the meeting link and send the bot. Agents can do the same with the `join_meeting` MCP tool.
 3. The bot posts a recording notice in the meeting chat. Keep this on: recording people without telling them is unlawful in many places. It leaves after the meeting ends, after nobody else has been there for the configured time, or at the maximum length.
 
+**Waiting for a host.** If a host must open the room, Quill tries again for up to 30 minutes. This includes calendar meetings. Change **Wait for the host** in **Configure Jitsi Bot** (1 to 1440 minutes). The meeting time limit still applies. You can stop the bot while it waits. If Jitsi rejects a token, Quill stops right away.
+
+**Local audio.** Leave **Local Jitsi media address mappings** empty unless Quill cannot reach the public address of a Jitsi bridge on the same server. Enter one pair per line, such as `203.0.113.10=10.0.3.1`. Put the IPv4 address Jitsi gives browsers first and the address Quill can reach second. Each first address must be unique. Quill keeps saved pairs when you update.
+
 **Start a room from Quill.** The **New meeting room** button creates a room with a random name on your Jitsi server, opens it inside Quill and sends the bot to it. The live transcript and your notes sit beside the call. Set the default server under **Settings > General** when you have more than one.
 
 **Chat commands.** Anyone in the meeting can type these in the Jitsi chat:
@@ -137,6 +141,6 @@ Backups include the `main` volume: the database, every meeting's audio, transcri
 - **Notes fail with a 409 error.** No notes LLM is set. Run **Configure Notes LLM**, or let an agent write the notes.
 - **Ask Quill says that no LLM is set.** Same cause. Search, transcripts and action items that you add by hand work without an LLM.
 - **Speakers are not separated or not named.** Open **Settings > Voices**. The page shows whether the voice models are ready and why the last match was not complete. Tracks longer than 60 minutes are separated by utterance only, which is less exact.
-- **A calendar event is not joined.** The event needs a link to a host from **Configure Jitsi Bot**, and auto-join must be on for the calendar or the event. Quill joins up to 10 minutes after the start time.
+- **A calendar event is not joined.** The event needs a link to a host from **Configure Jitsi Bot**, and auto-join must be on for the calendar or the event. Quill can start a join up to 10 minutes after the event starts. Once it starts, the host wait applies.
 - **Email fails with "no SMTP".** Run **Configure Email**.
 - **The room does not open inside Quill.** The Jitsi server must allow embedding. Use **Open the room in a new tab**. The bot still records the meeting.

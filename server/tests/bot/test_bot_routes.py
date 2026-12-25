@@ -109,3 +109,13 @@ def test_every_page_script_exists_and_the_html_loads_them():
     for name in ("protocol.js", "pipeline.js", "bot.js"):
         assert name in html and (PAGE_DIR / name).is_file()
     assert (PAGE_DIR / "pcm-worklet.js").is_file()
+
+
+def test_each_script_in_the_page_loader_is_served():
+    import re
+
+    names = re.findall(r"['\"]([a-z0-9-]+\.js)['\"]", (PAGE_DIR / "bot.html").read_text())
+    assert "ice-map.js" in names
+    for name in names:
+        assert name in ASSETS and (PAGE_DIR / name).is_file()
+        assert client().get(f"/bot/page/{name}?internal={TOKEN}").status_code == 200

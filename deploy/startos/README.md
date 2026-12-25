@@ -65,7 +65,7 @@ One daemon, `ui`, runs the image's own entrypoint (`sdk.useEntrypoint()`, `pytho
 | Public address (first public HTTPS address, else first non-local HTTPS, else first address of the `ui` interface; its origin) | `QUILL_PUBLIC_URL` |
 | Configure Transcription | `QUILL_ASR_ENGINE`, `QUILL_ASR_MODEL`, `QUILL_ASR_THREADS`, `QUILL_REMOTE_ASR_URL`, `QUILL_REMOTE_ASR_KEY`, `QUILL_REMOTE_ASR_MODEL` |
 | Configure Notes LLM | `QUILL_LLM_BASE_URL`, `QUILL_LLM_API_KEY`, `QUILL_LLM_MODEL`, `QUILL_AUTO_NOTES` |
-| Configure Jitsi Bot | `QUILL_JITSI_DOMAINS`, `QUILL_BOT_NAME`, `QUILL_BOT_ANNOUNCE`, `QUILL_BOT_MAX_MINUTES`, `QUILL_BOT_ALONE_MINUTES`, `QUILL_BOT_PARTICIPANT_COMMANDS` |
+| Configure Jitsi Bot | `QUILL_JITSI_DOMAINS`, `QUILL_BOT_NAME`, `QUILL_BOT_ANNOUNCE`, `QUILL_BOT_HOST_WAIT_MINUTES`, `QUILL_BOT_ICE_ADDRESS_MAP`, `QUILL_BOT_MAX_MINUTES`, `QUILL_BOT_ALONE_MINUTES`, `QUILL_BOT_PARTICIPANT_COMMANDS` |
 | Configure Email | `QUILL_SMTP_HOST`, `QUILL_SMTP_PORT`, `QUILL_SMTP_USER`, `QUILL_SMTP_PASSWORD`, `QUILL_SMTP_FROM`, `QUILL_SMTP_TLS` (unset when email is disabled) |
 | Configure Retention | `QUILL_AUDIO_RETENTION_DAYS`, `QUILL_COMPRESS_AUDIO` |
 | Configure Profile | `QUILL_SPEAKER_NAME`, `QUILL_OWNER_EMAIL` |
@@ -97,7 +97,7 @@ Reachability (LAN, domain, Tor) is the user's choice on the Interfaces tab. The 
 | Rotate API Key (`rotate-api-key`) | Replace the service API key | Any status | none | New key, masked |
 | Configure Transcription (`configure-transcription`) | Engine: Parakeet v3, Parakeet v2, Parakeet 110M (English, low memory), OpenWhispr (token, model), Ollama (model id, experimental), custom OpenAI-compatible (URL, key, model); CPU threads | Any status | Union form | none |
 | Configure Notes LLM (`configure-notes-llm`) | None, Ollama (model id) or custom (base URL, key, model); automatic notes | Any status | Union form, toggle | none |
-| Configure Jitsi Bot (`configure-jitsi`) | Allowed hosts (empty disables the bot), bot name, announce toggle, chat-command toggle, maximum minutes, alone minutes | Any status | List, text, toggles, numbers | none |
+| Configure Jitsi Bot (`configure-jitsi`) | Allowed hosts (empty disables the bot), bot name, announce toggle, chat-command toggle, maximum minutes, alone minutes, host wait, local media addresses | Any status | List, text, toggles, numbers | none |
 | Configure Email (`configure-email`) | SMTP for notes and follow-ups by email: disabled, the StartOS system account, or a custom server | Any status | SDK SMTP form | none |
 | Configure Retention (`configure-retention`) | Audio retention days (0 keeps), compress audio | Any status | Number, toggle | none |
 | Configure Profile (`configure-profile`) | Your name (`QUILL_SPEAKER_NAME`) and email (`QUILL_OWNER_EMAIL`) | Any status | Two text fields | none |
@@ -131,7 +131,7 @@ Quill cannot read another package's store, so the OpenWhispr token is pasted by 
 ## Limitations and Differences
 
 1. The service has no sign-in until an admin password is set, and cannot start without one.
-2. The Jitsi bot is off until **Configure Jitsi Bot** lists at least one host.
+2. The Jitsi bot is off until **Configure Jitsi Bot** lists at least one host. Guest joins, including calendar joins, wait up to `jitsi.hostWaitMinutes` (default 30) for a host to open the room. `waiting_for_host` is true while the bot is `starting` and waiting. A rejected JWT fails at once. The optional `jitsi.iceAddressMap` list keeps saved `advertised=reachable` IPv4 pairs. Quill joins them with commas and replaces exact remote ICE candidate addresses only. An empty list leaves WebRTC unchanged.
 3. `QUILL_PUBLIC_URL` follows the service's addresses and has no override.
 4. The model download needs outbound access to GitHub on first start and after a restore.
 5. A remote engine or LLM that is not on this server receives audio or transcripts.
@@ -154,7 +154,7 @@ See [UPDATING.md](UPDATING.md) for version rules and `AGENTS.md` for repository 
 
 ```yaml
 package_id: quill
-upstream_version: server version in server/pyproject.toml (package 0.2.0:0)
+upstream_version: server version in server/pyproject.toml (package 0.2.1:0)
 image: quill (built from ../../server)
 architectures: [x86_64, aarch64]
 volumes:
@@ -189,6 +189,8 @@ startos_managed_env_vars:
   - QUILL_JITSI_DOMAINS
   - QUILL_BOT_NAME
   - QUILL_BOT_ANNOUNCE
+  - QUILL_BOT_HOST_WAIT_MINUTES
+  - QUILL_BOT_ICE_ADDRESS_MAP
   - QUILL_BOT_MAX_MINUTES
   - QUILL_BOT_ALONE_MINUTES
   - QUILL_BOT_PARTICIPANT_COMMANDS

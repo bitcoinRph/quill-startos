@@ -115,6 +115,9 @@ FAKE_LIB = r"""
       if (room.startsWith('lobby')) return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.MEMBERS_ONLY_ERROR));
       if (room.startsWith('pw') && password !== '__PASSWORD__') return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.PASSWORD_REQUIRED));
       if (room.startsWith('stuck')) return; // never answers
+      if (room.startsWith('secure') && !fake.hostPresent) {
+        return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.AUTHENTICATION_REQUIRED));
+      }
       if (room.startsWith('closed')) return later(() => this.emit(E.conference.CONFERENCE_FAILED, ERR.conference.NOT_ALLOWED_ERROR));
       later(() => {
         this.joined = true;

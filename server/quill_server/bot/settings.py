@@ -7,6 +7,7 @@ looked up as an attribute first and as `QUILL_*` second.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 from dataclasses import dataclass
@@ -38,6 +39,29 @@ def _number(value: Any, default: float) -> float:
         return default
 
 
+def _address_map(value: Any) -> tuple[tuple[str, str], ...]:
+    """Parse exact IPv4 rewrites: ``advertised=reachable`` pairs separated by commas."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ()
+    entries = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    result: dict[str, str] = {}
+    for entry in entries:
+        left, sep, right = str(entry).strip().partition("=")
+        if not sep:
+            raise ValueError(f"invalid ICE address mapping {entry!r}; expected advertised=reachable")
+        try:
+            source = str(ipaddress.IPv4Address(left.strip()))
+            target = str(ipaddress.IPv4Address(right.strip()))
+        except ipaddress.AddressValueError as exc:
+            raise ValueError(f"invalid IPv4 address in ICE mapping {entry!r}") from exc
+        if source == target:
+            raise ValueError(f"ICE address mapping must change the address: {entry!r}")
+        if source in result:
+            raise ValueError(f"duplicate ICE source address: {source}")
+        result[source] = target
+    return tuple(result.items())
+
+
 @dataclass(frozen=True)
 class BotSettings:
     allowed_hosts: tuple[AllowedHost, ...] = ()
@@ -59,6 +83,9 @@ class BotSettings:
     reconnect_delays: tuple[float, ...] = DEFAULT_RECONNECT_DELAYS
     # How long one rejoin try may take before it counts as failed.
     rejoin_timeout_s: float = 60.0
+    host_wait_minutes: float = 30
+    host_retry_s: float = 10
+    ice_address_map: tuple[tuple[str, str], ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -80,6 +107,7 @@ class BotSettings:
         commands = extra("BOT_PARTICIPANT_COMMANDS", "") if callable(extra) else None
         if commands is None or not str(commands).strip():
             commands = e.get("QUILL_BOT_PARTICIPANT_COMMANDS")
+        wait = _number(pick("bot_host_wait_minutes", "QUILL_BOT_HOST_WAIT_MINUTES"), 30)
         domains = pick("jitsi_domains", "QUILL_JITSI_DOMAINS")
         token = pick("internal_token", "QUILL_INTERNAL_TOKEN") or ""
         return cls(
@@ -95,6 +123,8 @@ class BotSettings:
             insecure_tls=_flag(pick("bot_insecure_tls", "QUILL_BOT_TEST_INSECURE_TLS"), False),
             participant_commands=_flag(commands, True),
             public_url=str(pick("public_url", "QUILL_PUBLIC_URL") or "").strip().rstrip("/"),
+            host_wait_minutes=wait if 1 <= wait <= 1440 and float(wait).is_integer() else 30,
+            ice_address_map=_address_map(pick("bot_ice_address_map", "QUILL_BOT_ICE_ADDRESS_MAP")),
         )
 
 

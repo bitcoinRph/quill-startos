@@ -22,7 +22,7 @@ from .state import AppState
 
 log = logging.getLogger("quill.app")
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 # Request paths that belong to the API; they must 404 as JSON, never fall back to the UI shell.
 API_PREFIXES = ("api", "v1", "mcp", "bot", "health", "openapi.json", "docs", "redoc")
 GRANOLA_PREFIXES = ("/v1/notes", "/v1/folders", "/v1/spaces", "/v1/webhook-endpoints")

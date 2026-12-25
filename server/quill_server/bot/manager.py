@@ -29,7 +29,7 @@ the conference is joined leaves its meeting in ``scheduled``: the core decides
 whether to delete or mark it.
 
 State dict keys: ``meeting_id, state, error, reason, host, room, title,
-display_name, participants, paused, reconnecting, created_at, joined_at,
+display_name, participants, paused, reconnecting, waiting_for_host, created_at, joined_at,
 ended_at``. ``paused`` is true while no audio is sent (chat ``/quill pause`` or
 ``pause()``); ``reconnecting`` is true while the bot rejoins after a dropped
 connection (``state`` stays ``joined``). ``state`` is one
