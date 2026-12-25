@@ -60,7 +60,7 @@ One daemon, `ui`, runs the image's own entrypoint (`sdk.useEntrypoint()`, `pytho
 | StartOS-managed (actions and store) | Env var |
 | --- | --- |
 | Always set | `QUILL_DATA_DIR=/data`, `QUILL_MODELS_DIR=/models`, `QUILL_PORT=8080` |
-| Secrets, generated on install | `QUILL_API_KEY`, `QUILL_SESSION_SECRET`, `QUILL_INTERNAL_TOKEN` |
+| Secrets, generated on install | `QUILL_API_KEY`, `QUILL_SESSION_SECRET` (`QUILL_INTERNAL_TOKEN` is left unset: the server makes a new one at every start; the `internalToken` in `store.json` is no longer used) |
 | Set Admin Password | `QUILL_ADMIN_PASSWORD` |
 | Public address (first public HTTPS address, else first non-local HTTPS, else first address of the `ui` interface; its origin) | `QUILL_PUBLIC_URL` |
 | Configure Transcription | `QUILL_ASR_ENGINE`, `QUILL_ASR_MODEL`, `QUILL_ASR_THREADS`, `QUILL_REMOTE_ASR_URL`, `QUILL_REMOTE_ASR_KEY`, `QUILL_REMOTE_ASR_MODEL` |
@@ -154,7 +154,7 @@ See [UPDATING.md](UPDATING.md) for version rules and `AGENTS.md` for repository 
 
 ```yaml
 package_id: quill
-upstream_version: server version in server/pyproject.toml (package 0.2.1:0)
+upstream_version: server version in server/pyproject.toml (package 0.2.2:0)
 image: quill (built from ../../server)
 architectures: [x86_64, aarch64]
 volumes:
@@ -174,7 +174,6 @@ startos_managed_env_vars:
   - QUILL_ADMIN_PASSWORD
   - QUILL_API_KEY
   - QUILL_SESSION_SECRET
-  - QUILL_INTERNAL_TOKEN
   - QUILL_PUBLIC_URL
   - QUILL_ASR_ENGINE
   - QUILL_ASR_MODEL

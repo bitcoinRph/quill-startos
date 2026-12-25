@@ -61,6 +61,15 @@ def utterance_samples(cut: Cut, utt: Utterance) -> np.ndarray | None:
     return cut.samples[utt.start_ms * SAMPLE_RATE // 1000 : utt.end_ms * SAMPLE_RATE // 1000]
 
 
+def one_line_name(value: Any) -> str:
+    """A speaker name as sent by a client (for the bot: a guest's Jitsi display name), on one line.
+
+    The name is printed in front of everything the track says, so a line break in it would let
+    its owner write whole transcript lines, under any name.
+    """
+    return " ".join(str(value or "").split())[:200]
+
+
 def display_speaker(config: Config, kind: str, speaker: str, label: str | None) -> str:
     """The name that appears in the transcript for a track."""
     if label:
@@ -150,6 +159,7 @@ class LiveMeeting:
         self.idle = asyncio.Event()
         self.idle.set()
         self.stopping = False
+        self.dropped = 0  # cuts whose decoding failed: missing from the live transcript, their audio is saved
         self.finalized = asyncio.Event()
         self._maintenance: asyncio.Task | None = None
         self._grace: asyncio.TimerHandle | None = None
@@ -163,6 +173,10 @@ class LiveMeeting:
     def register_track(self, msg: dict[str, Any], owner: "LiveConnection | None") -> None:
         """Register (or re-describe) a track; raises :class:`LiveError` on bad input."""
         hub = self.hub
+        if self.stopping:
+            # The meeting was stopped while this client's socket stayed open. A track opened now would
+            # set the finished meeting back to `live`, and nothing is left that would end it.
+            raise LiveError("meeting_closed", "the meeting has been stopped and no longer accepts audio")
         track_id = str(msg.get("track_id") or "").strip()
         if not track_id or len(track_id) > 64:
             raise LiveError("bad_track", "track_id is required (max 64 characters)")
@@ -171,14 +185,17 @@ class LiveMeeting:
             raise LiveError("bad_track", f"kind must be one of {', '.join(KINDS)}")
         if int(msg.get("sample_rate") or SAMPLE_RATE) != SAMPLE_RATE:
             raise LiveError("bad_sample_rate", f"sample_rate must be {SAMPLE_RATE}")
-        speaker = str(msg.get("speaker") or "")
-        label = str(msg["label"]).strip() if msg.get("label") else None
+        speaker = one_line_name(msg.get("speaker"))
+        label = one_line_name(msg.get("label")) or None
         participant_id = str(msg["participant_id"]) if msg.get("participant_id") else None
         shown = display_speaker(hub.config, kind, speaker, label)
 
         existing = self.active.get(track_id)
         if existing is not None:
             existing.speaker, existing.label = shown, label
+            # A client that reconnected feeds the track from its new socket: the old socket, which the
+            # server may still hold for a while, must not end the track when it finally closes.
+            existing.owner = owner
             hub.meetings.update_track_identity(self.id, track_id, shown, label)
             return
         if not hub.models.vad_ready:
@@ -273,6 +290,7 @@ class LiveMeeting:
     def _on_result(self, entry: Entry, fut: "Future[list[Utterance]]") -> None:
         if fut.cancelled() or fut.exception() is not None:
             log.warning("live chunk dropped: %s", fut.exception())
+            self.dropped += 1
         else:
             entry.utts = fut.result()
         voices = self.hub.voices
@@ -308,6 +326,9 @@ class LiveMeeting:
                 self._finish(entry)
             except ApiError:  # meeting deleted while a chunk was in flight
                 pass
+            except Exception:  # not stored (a full disk): its audio is saved, and stopping must not wait for it
+                log.exception("live chunk not stored")
+                self.dropped += 1
         self._check_idle()
         self.publish_status()
 
@@ -476,8 +497,13 @@ class LiveMeeting:
 
     def detach(self, conn: "LiveConnection") -> None:
         self.connections.discard(conn)
-        for track in [t for t in self.active.values() if t.owner is conn]:
-            self.end_track(track.id)
+        try:
+            for track in [t for t in self.active.values() if t.owner is conn]:
+                self.end_track(track.id)
+        finally:  # a track that cannot be closed (a full disk) must not cost the meeting its timer
+            self._arm_grace()
+
+    def _arm_grace(self) -> None:
         if not self.connections and not self.stopping and self._grace is None:
             self._grace = asyncio.get_running_loop().call_later(
                 DISCONNECT_GRACE_S, lambda: asyncio.ensure_future(self.stop())
@@ -491,10 +517,18 @@ class LiveMeeting:
         self.stopping = True
         if self._grace is not None:
             self._grace.cancel()
+            self._grace = None
         meetings = self.hub.meetings
-        if meetings.require(self.id)["status"] == "live":
-            meetings.emit("meeting.ended", self.id)
-        meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+        try:
+            if meetings.require(self.id)["status"] == "live":
+                meetings.emit("meeting.ended", self.id)
+            meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+        except Exception:
+            # The status could not be written (a full disk). Stay stoppable, and try again later:
+            # otherwise every later stop returns at once and the meeting is live until a restart.
+            self.stopping = False
+            self._arm_grace()
+            raise
         self._finalizer = asyncio.get_running_loop().create_task(self._finalize())
 
     async def _finalize(self) -> None:
@@ -508,6 +542,12 @@ class LiveMeeting:
             tracks = meetings.tracks(self.id)
             if not tracks:
                 meetings.fail(self.id, "no audio received")
+                return
+            if self.dropped and self.hub.retranscribe is not None:
+                # Speech is missing from the live transcript, but its audio is saved: read the files
+                # again (as after a crash) instead of calling a transcript with holes ready.
+                log.warning("%s: %d live chunk(s) dropped, transcribing the saved audio again", self.id, self.dropped)
+                self.hub.retranscribe(self.id)
                 return
             end = max((t["ended_offset_ms"] or 0 for t in tracks), default=0)
             engine = self.hub.worker.engine
@@ -620,6 +660,8 @@ class LiveHub:
         self.sessions: dict[str, LiveMeeting] = {}
         # The speakers feature sets this (it is a plugin: core never imports it).
         self.voices: VoiceTagger | None = None
+        # Queues a pass over a meeting's saved audio (the job runner's; set by AppState).
+        self.retranscribe: Callable[[str], None] | None = None
         self._partials_flag = config.extra("LIVE_PARTIALS", "true").strip().lower() not in {"0", "false", "no", "off"}
 
     @property

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quill-server"
-version = "0.2.1"
+version = "0.2.2"
 description = "Quill server: self-hosted meeting recorder, transcriber and MCP endpoint"
 requires-python = ">=3.12"
 license = { text = "MIT" }

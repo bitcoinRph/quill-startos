@@ -219,10 +219,18 @@ class Recorder extends EventTarget {
     this.reconnectTimer = setTimeout(() => this.connect(), delay)
   }
 
-  // While paused no audio is sent; the tracks stay registered so recording resumes on the same clock.
+  // While paused no audio is sent. The server places a track's audio by counting its samples, so a
+  // track left open would put everything said after the pause earlier by the length of the pause.
+  // Close the tracks, and open them again on resume: the server then places them by the meeting clock.
   setPaused(on) {
-    if (this.phase !== 'recording') return
+    if (this.phase !== 'recording' || this.paused === !!on) return
     this.paused = !!on
+    for (const t of this.tracks) {
+      if (!t.active) continue
+      this.sendJSON(on
+        ? { type: 'track_end', track_id: t.track_id }
+        : { type: 'track', track_id: t.track_id, kind: t.kind, speaker: t.speaker, label: t.label, sample_rate: 16000 })
+    }
     this.change()
   }
 

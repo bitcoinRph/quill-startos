@@ -167,7 +167,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
     QUILL_ADMIN_PASSWORD: store.adminPassword,
     QUILL_API_KEY: store.apiKey,
     QUILL_SESSION_SECRET: store.sessionSecret,
-    QUILL_INTERNAL_TOKEN: store.internalToken,
+    // The bot's internal token is deliberately not set: the server then makes a new one at every
+    // start (docs/server-spec.md section 2), so a token that leaked, for example in a copied log
+    // line, stops working at the next restart. Only the server and its own bot ever use it.
     QUILL_PUBLIC_URL: publicUrl,
     QUILL_ASR_THREADS: String(transcription.threads),
     ...asr,

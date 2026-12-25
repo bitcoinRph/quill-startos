@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -22,7 +23,7 @@ from .state import AppState
 
 log = logging.getLogger("quill.app")
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 # Request paths that belong to the API; they must 404 as JSON, never fall back to the UI shell.
 API_PREFIXES = ("api", "v1", "mcp", "bot", "health", "openapi.json", "docs", "redoc")
 GRANOLA_PREFIXES = ("/v1/notes", "/v1/folders", "/v1/spaces", "/v1/webhook-endpoints")
@@ -30,6 +31,29 @@ _STATUS_CODES = {
     400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
     405: "method_not_allowed", 409: "conflict", 413: "payload_too_large", 422: "validation_error",
 }  # fmt: skip
+
+
+# uvicorn logs every request line with its query string. The bot page and the live socket carry
+# ?internal=<token>, API clients may pass ?token=<key>, and a share link's token is in its path.
+_URL_SECRET = re.compile(
+    r'(?<=[?&]internal=)[^&\s"]+|(?<=[?&]token=)[^&\s"]+|(?<=/api/v1/public/shares/)[^/?\s"]+'
+)
+
+
+class RedactUrlSecrets(logging.Filter):
+    """Replace tokens in logged request addresses, so a copied log line is not a credential."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_URL_SECRET.sub("***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+def redact_request_logs() -> None:
+    for name in ("uvicorn.access", "uvicorn.error"):  # HTTP request lines; WebSocket handshakes
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, RedactUrlSecrets) for f in logger.filters):
+            logger.addFilter(RedactUrlSecrets())
 
 
 def error_response(status: int, code: str, message: str) -> JSONResponse:
@@ -93,6 +117,7 @@ def _web_dir(config: Config) -> Path | None:
 
 def create_app(config: Config | None = None, state: AppState | None = None) -> FastAPI:
     state = state or AppState.create(config or Config.from_env())
+    redact_request_logs()
     mcp, _ = build_mcp(state)
 
     @asynccontextmanager

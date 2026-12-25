@@ -117,6 +117,7 @@ class JobRunner:
 
         for track in tracks:
             files = []
+            read: list[tuple[int, int]] = []  # the stretches of the meeting whose audio was read again
             for seg in track["segments"]:
                 path = directory / seg["file"]
                 if not path.is_file():
@@ -136,7 +137,16 @@ class JobRunner:
                     )  # fmt: skip
                 end = offset + result.duration_ms
                 duration = max(duration, end)
+                read.append((offset, end))
                 files.append({**seg, "end_offset_ms": end, "frames_written": result.duration_ms * SAMPLE_RATE // 1000})
+            if len(read) < len(files):
+                # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
+                # kept: the replacement of the transcript below would otherwise delete them.
+                for s in meetings.segments(row["id"]):
+                    middle = (s["start_ms"] + s["end_ms"]) // 2
+                    if s["track_id"] == track["id"] and not any(a <= middle < b for a, b in read):
+                        items.append(s)
+                        duration = max(duration, s["end_ms"])
             meetings.save_track_segments(
                 row["id"], track["id"], files, "complete", max((f["end_offset_ms"] for f in files), default=0)
             )
@@ -173,6 +183,9 @@ class JobRunner:
                 self.queue_transcription(meeting["id"])
             else:
                 self.meetings.fail(meeting["id"], "interrupted by a restart before any audio was saved")
+        # A bot that was still waiting (for the host, in the lobby) went down with the old process.
+        for row in self.db.query("SELECT id FROM meetings WHERE status='scheduled' AND source='bot'"):
+            self.meetings.fail(row["id"], "interrupted by a restart before the notetaker had joined the call")
         queued = {r["meeting_id"] for r in self.db.query("SELECT meeting_id FROM jobs WHERE status='queued'")}
         for row in self.db.query("SELECT id FROM meetings WHERE status='processing'"):
             if row["id"] not in queued:

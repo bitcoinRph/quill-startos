@@ -137,6 +137,15 @@ class MetaError(Exception):
     pass
 
 
+def _session_file(name: Any) -> str:
+    """A file name from meta.json. It is later joined to the session folder to serve, transcribe,
+    compress and delete audio, so it must name a file of that folder itself."""
+    name = str(name)
+    if safe_child(Path(), name).name != name:
+        raise MetaError(f"meta.json names a file outside the session: {name!r}")
+    return name
+
+
 def read_inputs(session_dir: Path) -> tuple[list[TrackInput], str | None]:
     """Parse a Quill ``meta.json`` (v1 or v2) into ordered transcription inputs.
 
@@ -161,7 +170,7 @@ def read_inputs(session_dir: Path) -> tuple[list[TrackInput], str | None]:
             for seg in track.get("segments") or []:
                 inputs.append(
                     TrackInput(
-                        file=str(seg["file"]),
+                        file=_session_file(seg["file"]),
                         speaker=str(track.get("label") or track.get("speaker") or "them"),
                         offset_ms=int(seg.get("start_offset_ms") or 0),
                         track_id=tid,
@@ -176,7 +185,7 @@ def read_inputs(session_dir: Path) -> tuple[list[TrackInput], str | None]:
     offsets = doc.get("start_offset_ms") if isinstance(doc.get("start_offset_ms"), dict) else {}
     speakers = {"mic": "me", "system": "them"}
     inputs = [
-        TrackInput(str(files[kind]), speakers[kind], int(offsets.get(kind) or 0), kind, kind)
+        TrackInput(_session_file(files[kind]), speakers[kind], int(offsets.get(kind) or 0), kind, kind)
         for kind in ("mic", "system")
         if kind in files
     ]
