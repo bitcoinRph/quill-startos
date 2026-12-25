@@ -389,6 +389,11 @@ class BotSession:
         if self._finalizing:
             return
         self._finalizing = True
+        if error:
+            # Playwright quotes the page address, which carries the internal token; the error is stored
+            # on the meeting, logged, and shown by the API and MCP.
+            for secret in {self.settings.internal_token, quote(self.settings.internal_token, safe="")} - {""}:
+                error = error.replace(secret, "***")
         try:
             if not page_done:
                 if final != FAILED:
