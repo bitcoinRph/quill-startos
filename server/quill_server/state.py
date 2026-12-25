@@ -108,6 +108,7 @@ class AppState:
             )
 
         meetings.after_ready = after_ready
+        state.hub.retranscribe = state.jobs.queue_transcription
         state.feature_modules = feature_plugins.load(state)
         return state
 

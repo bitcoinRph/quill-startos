@@ -150,6 +150,7 @@ class LiveMeeting:
         self.idle = asyncio.Event()
         self.idle.set()
         self.stopping = False
+        self.dropped = 0  # cuts whose decoding failed: missing from the live transcript, their audio is saved
         self.finalized = asyncio.Event()
         self._maintenance: asyncio.Task | None = None
         self._grace: asyncio.TimerHandle | None = None
@@ -280,6 +281,7 @@ class LiveMeeting:
     def _on_result(self, entry: Entry, fut: "Future[list[Utterance]]") -> None:
         if fut.cancelled() or fut.exception() is not None:
             log.warning("live chunk dropped: %s", fut.exception())
+            self.dropped += 1
         else:
             entry.utts = fut.result()
         voices = self.hub.voices
@@ -516,6 +518,12 @@ class LiveMeeting:
             if not tracks:
                 meetings.fail(self.id, "no audio received")
                 return
+            if self.dropped and self.hub.retranscribe is not None:
+                # Speech is missing from the live transcript, but its audio is saved: read the files
+                # again (as after a crash) instead of calling a transcript with holes ready.
+                log.warning("%s: %d live chunk(s) dropped, transcribing the saved audio again", self.id, self.dropped)
+                self.hub.retranscribe(self.id)
+                return
             end = max((t["ended_offset_ms"] or 0 for t in tracks), default=0)
             engine = self.hub.worker.engine
             meetings.complete(self.id, engine=engine.name, model=engine.model, duration_ms=end)
@@ -627,6 +635,8 @@ class LiveHub:
         self.sessions: dict[str, LiveMeeting] = {}
         # The speakers feature sets this (it is a plugin: core never imports it).
         self.voices: VoiceTagger | None = None
+        # Queues a pass over a meeting's saved audio (the job runner's; set by AppState).
+        self.retranscribe: Callable[[str], None] | None = None
         self._partials_flag = config.extra("LIVE_PARTIALS", "true").strip().lower() not in {"0", "false", "no", "off"}
 
     @property
