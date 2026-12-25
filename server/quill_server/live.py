@@ -317,6 +317,9 @@ class LiveMeeting:
                 self._finish(entry)
             except ApiError:  # meeting deleted while a chunk was in flight
                 pass
+            except Exception:  # not stored (a full disk): its audio is saved, and stopping must not wait for it
+                log.exception("live chunk not stored")
+                self.dropped += 1
         self._check_idle()
         self.publish_status()
 
@@ -485,8 +488,13 @@ class LiveMeeting:
 
     def detach(self, conn: "LiveConnection") -> None:
         self.connections.discard(conn)
-        for track in [t for t in self.active.values() if t.owner is conn]:
-            self.end_track(track.id)
+        try:
+            for track in [t for t in self.active.values() if t.owner is conn]:
+                self.end_track(track.id)
+        finally:  # a track that cannot be closed (a full disk) must not cost the meeting its timer
+            self._arm_grace()
+
+    def _arm_grace(self) -> None:
         if not self.connections and not self.stopping and self._grace is None:
             self._grace = asyncio.get_running_loop().call_later(
                 DISCONNECT_GRACE_S, lambda: asyncio.ensure_future(self.stop())
@@ -500,10 +508,18 @@ class LiveMeeting:
         self.stopping = True
         if self._grace is not None:
             self._grace.cancel()
+            self._grace = None
         meetings = self.hub.meetings
-        if meetings.require(self.id)["status"] == "live":
-            meetings.emit("meeting.ended", self.id)
-        meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+        try:
+            if meetings.require(self.id)["status"] == "live":
+                meetings.emit("meeting.ended", self.id)
+            meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+        except Exception:
+            # The status could not be written (a full disk). Stay stoppable, and try again later:
+            # otherwise every later stop returns at once and the meeting is live until a restart.
+            self.stopping = False
+            self._arm_grace()
+            raise
         self._finalizer = asyncio.get_running_loop().create_task(self._finalize())
 
     async def _finalize(self) -> None:
