@@ -1,18 +1,18 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.2.1:0',
+  version: '0.2.2:0',
   releaseNotes: {
     en_US:
-      'The Jitsi bot now waits up to 30 minutes by default for the host to open the room. This also works for calendar meetings. In Configure Jitsi Bot, you can change the wait or set a local address for the media bridge.',
+      'Fixes for lost words and wrong status: a recording goes on after a short network drop, a stopped meeting stays stopped, a full disk no longer leaves a meeting stuck, and old words are kept when their audio is gone. Security: secret tokens no longer appear in the log, and an imported session can no longer reach files outside its own folder. If you ever passed an API key in an address (?token=), create a new key.',
     es_ES:
-      'El bot de Jitsi espera por defecto hasta 30 minutos a que el anfitrión abra la sala. También funciona para reuniones del calendario. En los ajustes del bot puede cambiar la espera o indicar una dirección local para el puente multimedia.',
+      'Corrige palabras perdidas y estados erróneos: la grabación continúa tras un corte breve de red, una reunión detenida sigue detenida, un disco lleno ya no deja una reunión bloqueada y se conservan las palabras cuyo audio ya no existe. Seguridad: los tokens secretos ya no aparecen en el registro y una sesión importada ya no puede acceder a archivos fuera de su carpeta. Si alguna vez incluyó una clave de API en una dirección (?token=), cree una nueva.',
     de_DE:
-      'Der Jitsi-Bot wartet jetzt bis zu 30 Minuten, bis der Gastgeber den Raum öffnet. Das gilt auch für Kalendertermine. In den Bot-Einstellungen können Sie die Wartezeit ändern oder eine lokale Adresse für die Medienbrücke angeben.',
+      'Behebt verlorene Wörter und falsche Statusanzeigen: Die Aufnahme läuft nach einer kurzen Netzunterbrechung weiter, ein beendetes Meeting bleibt beendet, eine volle Festplatte lässt kein Meeting mehr hängen, und Wörter bleiben erhalten, wenn ihre Tonaufnahme fehlt. Sicherheit: Geheime Tokens stehen nicht mehr im Protokoll, und eine importierte Sitzung erreicht keine Dateien außerhalb ihres Ordners mehr. Falls Sie je einen API-Schlüssel in einer Adresse (?token=) verwendet haben, erstellen Sie einen neuen.',
     pl_PL:
-      'Bot Jitsi domyślnie czeka do 30 minut, aż gospodarz otworzy pokój. Dotyczy to też spotkań z kalendarza. W ustawieniach bota można zmienić czas oczekiwania lub podać lokalny adres mostka multimediów.',
+      'Poprawki utraconych słów i błędnych stanów: nagrywanie trwa po krótkiej przerwie w sieci, zatrzymane spotkanie pozostaje zatrzymane, pełny dysk nie blokuje już spotkania, a słowa zostają, gdy ich nagranie zniknęło. Bezpieczeństwo: tajne tokeny nie trafiają już do dziennika, a zaimportowana sesja nie sięga do plików poza swoim folderem. Jeśli klucz API był kiedykolwiek podany w adresie (?token=), utwórz nowy.',
     fr_FR:
-      'Le bot Jitsi attend par défaut jusqu’à 30 minutes que l’hôte ouvre la salle. Cela vaut aussi pour les réunions du calendrier. Dans les réglages du bot, vous pouvez changer ce délai ou indiquer une adresse locale pour le pont multimédia.',
+      'Corrige des mots perdus et des états erronés : l’enregistrement continue après une brève coupure réseau, une réunion arrêtée le reste, un disque plein ne bloque plus une réunion et les mots sont conservés quand leur audio a disparu. Sécurité : les jetons secrets n’apparaissent plus dans le journal et une session importée ne peut plus atteindre de fichiers hors de son dossier. Si vous avez déjà mis une clé API dans une adresse (?token=), créez-en une nouvelle.',
   },
   migrations: {
     up: async ({ effects }) => {},
