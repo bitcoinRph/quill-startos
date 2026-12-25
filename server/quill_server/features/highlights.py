@@ -73,8 +73,20 @@ class Highlights:
         items = self.for_meeting(meeting_id)
         if not items:
             return ""
-        lines = [f"- [{clock(h['at_ms'])}] {h['text'] or '(marked, no text)'}" for h in items]
-        return "## Moments the user marked\n" + "\n".join(lines)
+        return "## Moments the user marked\n" + "\n".join(self._prompt_line(h) for h in items)
+
+    @staticmethod
+    def _prompt_line(h: dict[str, Any]) -> str:
+        """One mark as one prompt line.
+
+        A mark typed in the call chat (`/quill mark`) carries a guest's own text and display name:
+        with its line breaks it could write other sections of the prompt, and without its author it
+        reads as the user's.
+        """
+        text = " ".join(h["text"].split()) or "(marked, no text)"
+        who = " ".join(h["author"].split())
+        by = "" if who in ("", "user", "agent") else f" (typed in the call chat by {who})"
+        return f"- [{clock(h['at_ms'])}] {text}{by}"
 
 
 def svc(state: AppState) -> Highlights:
