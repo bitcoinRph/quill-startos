@@ -31,6 +31,7 @@ export function render(root, route, app) {
   let es = null
   let botTimer = null
   let paused = false
+  let rejoining = false
   let ended = false
   const inviteUrl = `https://${domain}/${encodeURIComponent(room)}`
   app.setTitle(`Room ${room}`)
@@ -122,8 +123,10 @@ export function render(root, route, app) {
         h('button', { class: 'btn sm primary', type: 'button', onclick: (e) => { busy(e.currentTarget, true, 'Sending'); sendBot() } }, 'Send the notetaker')))
       return
     }
-    const label = ended ? 'Meeting ended' : paused ? 'Paused' : state === 'lobby' ? 'Waiting in the lobby: admit the notetaker' : state === 'joined' ? 'Notetaker is listening' : state ? `Notetaker: ${state}` : 'Notetaker is starting'
-    fill(statusLine, h('span', { class: `dot${state === 'joined' && !paused && !ended ? ' pulse' : ''}`, style: `color:var(${ended ? '--faint' : paused ? '--warn' : state === 'joined' ? '--live' : '--warn'})` }), ` ${label}`)
+    // While the bot rejoins after losing the call its state is still `joined`, but nothing is recorded.
+    const listening = state === 'joined' && !rejoining
+    const label = ended ? 'Meeting ended' : paused ? 'Paused' : state === 'lobby' ? 'Waiting in the lobby: admit the notetaker' : listening ? 'Notetaker is listening' : state === 'joined' ? 'Notetaker lost the call and is rejoining: this part is not recorded' : state ? `Notetaker: ${state}` : 'Notetaker is starting'
+    fill(statusLine, h('span', { class: `dot${listening && !paused && !ended ? ' pulse' : ''}`, style: `color:var(${ended ? '--faint' : paused ? '--warn' : listening ? '--live' : '--warn'})` }), ` ${label}`)
     fill(botBar, ended ? h('div', { class: 'notice ok' }, icon('info'), h('div', { class: 'grow' }, 'The meeting ended. Notes are on the way.'), h('a', { class: 'btn sm primary', href: `#/meeting/${encodeURIComponent(meetingId)}` }, 'Open meeting')) : '')
   }
 
@@ -133,6 +136,7 @@ export function render(root, route, app) {
       const b = listOf(await api.get('/bot'), 'bots').find((x) => (x.meeting_id || x.id) === meetingId)
       if (!alive) return
       paused = !!(b && b.paused)
+      rejoining = !!(b && b.reconnecting)
       fill(pauseBtn, icon(paused ? 'play' : 'pause'), h('span', { class: 'lbl' }, paused ? 'Resume' : 'Pause'))
       const state = b ? (b.state || b.status) : null
       if (!b && !ended) { /* the bot is gone: the meeting status event reports why */ }
