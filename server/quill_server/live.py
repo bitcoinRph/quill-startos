@@ -61,6 +61,15 @@ def utterance_samples(cut: Cut, utt: Utterance) -> np.ndarray | None:
     return cut.samples[utt.start_ms * SAMPLE_RATE // 1000 : utt.end_ms * SAMPLE_RATE // 1000]
 
 
+def one_line_name(value: Any) -> str:
+    """A speaker name as sent by a client (for the bot: a guest's Jitsi display name), on one line.
+
+    The name is printed in front of everything the track says, so a line break in it would let
+    its owner write whole transcript lines, under any name.
+    """
+    return " ".join(str(value or "").split())[:200]
+
+
 def display_speaker(config: Config, kind: str, speaker: str, label: str | None) -> str:
     """The name that appears in the transcript for a track."""
     if label:
@@ -176,8 +185,8 @@ class LiveMeeting:
             raise LiveError("bad_track", f"kind must be one of {', '.join(KINDS)}")
         if int(msg.get("sample_rate") or SAMPLE_RATE) != SAMPLE_RATE:
             raise LiveError("bad_sample_rate", f"sample_rate must be {SAMPLE_RATE}")
-        speaker = str(msg.get("speaker") or "")
-        label = str(msg["label"]).strip() if msg.get("label") else None
+        speaker = one_line_name(msg.get("speaker"))
+        label = one_line_name(msg.get("label")) or None
         participant_id = str(msg["participant_id"]) if msg.get("participant_id") else None
         shown = display_speaker(hub.config, kind, speaker, label)
 
