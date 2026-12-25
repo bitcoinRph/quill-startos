@@ -116,18 +116,14 @@ class JobRunner:
             raise RuntimeError("voice-activity model is not installed yet")
 
         for track in tracks:
-            gone = [seg["file"] for seg in track["segments"] if not (directory / seg["file"]).is_file()]
-            if gone:
-                # Audio that is gone (retention) cannot be read again: the track keeps the words it has,
-                # which the replacement of the transcript below would otherwise delete.
-                log.warning("missing audio %s for %s", ", ".join(gone), row["id"])
-                kept = [s for s in meetings.segments(row["id"]) if s["track_id"] == track["id"]]
-                items.extend(kept)
-                duration = max([duration, *(s["end_ms"] for s in kept)])
-                continue
             files = []
+            read: list[tuple[int, int]] = []  # the stretches of the meeting whose audio was read again
             for seg in track["segments"]:
                 path = directory / seg["file"]
+                if not path.is_file():
+                    log.warning("missing audio %s for %s", seg["file"], row["id"])
+                    files.append(seg)
+                    continue
                 result = await asyncio.to_thread(transcribe_file, path, self.worker, cutter)
                 transcribed += 1
                 offset = seg["start_offset_ms"]
@@ -141,7 +137,16 @@ class JobRunner:
                     )  # fmt: skip
                 end = offset + result.duration_ms
                 duration = max(duration, end)
+                read.append((offset, end))
                 files.append({**seg, "end_offset_ms": end, "frames_written": result.duration_ms * SAMPLE_RATE // 1000})
+            if len(read) < len(files):
+                # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
+                # kept: the replacement of the transcript below would otherwise delete them.
+                for s in meetings.segments(row["id"]):
+                    middle = (s["start_ms"] + s["end_ms"]) // 2
+                    if s["track_id"] == track["id"] and not any(a <= middle < b for a, b in read):
+                        items.append(s)
+                        duration = max(duration, s["end_ms"])
             meetings.save_track_segments(
                 row["id"], track["id"], files, "complete", max((f["end_offset_ms"] for f in files), default=0)
             )
