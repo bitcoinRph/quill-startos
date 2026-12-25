@@ -116,13 +116,18 @@ class JobRunner:
             raise RuntimeError("voice-activity model is not installed yet")
 
         for track in tracks:
+            gone = [seg["file"] for seg in track["segments"] if not (directory / seg["file"]).is_file()]
+            if gone:
+                # Audio that is gone (retention) cannot be read again: the track keeps the words it has,
+                # which the replacement of the transcript below would otherwise delete.
+                log.warning("missing audio %s for %s", ", ".join(gone), row["id"])
+                kept = [s for s in meetings.segments(row["id"]) if s["track_id"] == track["id"]]
+                items.extend(kept)
+                duration = max([duration, *(s["end_ms"] for s in kept)])
+                continue
             files = []
             for seg in track["segments"]:
                 path = directory / seg["file"]
-                if not path.is_file():
-                    log.warning("missing audio %s for %s", seg["file"], row["id"])
-                    files.append(seg)
-                    continue
                 result = await asyncio.to_thread(transcribe_file, path, self.worker, cutter)
                 transcribed += 1
                 offset = seg["start_offset_ms"]
