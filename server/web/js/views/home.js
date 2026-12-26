@@ -5,7 +5,7 @@ import { newMeetingRoom, joinWithBot } from '../flows.js'
 import { recorder } from '../recorder.js'
 import { listSkeleton, empty, skeleton } from '../components/states.js'
 import { actionList } from '../components/actionItems.js'
-import { statusBadge } from './meetings.js'
+import { statusBadge, captureWarning } from './meetings.js'
 
 export function render(root, route, app) {
   app.setTitle('Home')
@@ -105,6 +105,7 @@ export function render(root, route, app) {
       fill(recent, items.length
         ? h('ul', { class: 'list' }, items.map((m) => h('li', { class: 'link' }, h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
           h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
+          captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
           h('span', { class: 'mmeta small muted' }, fmtDate(m.started_at || m.created_at), m.duration_ms ? ` · ${fmtDuration(m.duration_ms)}` : '')))))
         : empty('No meetings yet', 'Start a meeting room, record in person or upload audio.', { onclick: newMeetingRoom, label: 'New meeting room', icon: 'video' }))
     } catch (e) { fill(recent, empty('Could not load meetings', e.message, { onclick: loadRecent, label: 'Try again' })) }

@@ -12,7 +12,7 @@ import { createSpeakersPanel } from '../components/speakersPanel.js'
 import { openShare, openFollowUp, openSend } from '../components/meetingDialogs.js'
 import { actionList, addActionForm } from '../components/actionItems.js'
 import { explainError, noLlm, empty, notAvailable } from '../components/states.js'
-import { statusBadge, SOURCES } from './meetings.js'
+import { statusBadge, SOURCES, captureWarning } from './meetings.js'
 
 const FORMATS = { md: 'Markdown', txt: 'Plain text', srt: 'SRT subtitles', vtt: 'WebVTT' }
 const PANELS = [
@@ -174,6 +174,7 @@ export function render(root, route, app) {
       menu([icon('download'), h('span', { class: 'lbl' }, 'Export')], exportItems),
       menu(icon('more'), [{ label: 'Re-transcribe audio', onclick: retranscribe }, '-', { label: 'Delete meeting', danger: true, onclick: del }], { cls: 'btn icon-btn' }))
     clear(banner)
+    if (captureWarning(m)) banner.append(notice('warn', captureWarning(m)))
     if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing. This page updates by itself when it is done.'))
     else if (m.status === 'failed') banner.append(notice('error', h('strong', null, 'Processing failed. '), m.error || 'Unknown error.', ' ', h('button', { class: 'btn sm', type: 'button', onclick: retranscribe }, 'Try again')))
     else if (live) {
