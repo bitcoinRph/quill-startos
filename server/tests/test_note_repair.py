@@ -27,7 +27,8 @@ def test_no_guess_between_speakers_or_marks(times, marks):
 def test_placeholders_move_without_rephrasing_and_never_parse_as_people(name):
     for prefix in [f"**{name}**:", f"**{name}:**", f"{name}:"]:
         body = f"{prefix} Ask about access [0:01:00]"
-        assert parse_item(body, False)["owner"] is None
+        item = parse_item(body, False)
+        assert item and item["owner"] is None
         for existing in ["", "\n## Open questions\n- What else?"]:
             text, warnings = repair(f"## Action items\n- [ ] {body}" + existing, [60], [])
             assert text.count("## Open questions") == 1 and "[ ]" not in text and name not in text
@@ -37,7 +38,8 @@ def test_placeholders_move_without_rephrasing_and_never_parse_as_people(name):
 
 def test_reopen_checked_tasks_and_remove_only_unsupported_dates():
     body = "**Team Lead Ana**: Send the quote (due 2027-01-02) [0:03:22]"
-    assert parse_item(body, False)["owner"] == "Team Lead Ana"
+    item = parse_item(body, False)
+    assert item and item["owner"] == "Team Lead Ana"
     assert repair("- [ ] " + body, [202], [], years={"2027"}) == ("- [ ] " + body, [])
     text, warnings = repair("- [x] " + body, [202], [])
     assert text == "- [ ] **Team Lead Ana**: Send the quote [0:03:22]"

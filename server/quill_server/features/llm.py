@@ -49,8 +49,12 @@ def check_usage(usage: Any, estimate: int, context: int) -> None:
     # count cache hits separately. Use the larger plausible count for the
     # lower bound, but never count the same tokens twice at the upper bound.
     details = usage.get("prompt_tokens_details") or {}
-    cached = details.get("cached_tokens") or usage.get("cached_tokens") or usage.get("cache_read_input_tokens") or 0
+    cached = (details.get("cached_tokens") or usage.get("cached_tokens") or usage.get("cache_read_input_tokens")
+              or usage.get("prompt_cache_hit_tokens") or 0)
     total = max(usage.get("total_tokens") or 0, prompt + reply)
+    # A cache larger than the reported input cannot be a subset of it.
+    if cached > prompt:
+        total = max(total, prompt + cached + reply)
     # The fixture measured ~3.3 bytes/token. Allow twice our estimate's
     # compression (6 ASCII or 4 other bytes/token) before diagnosing a cut.
     # At the exact context boundary even a 'stop' can hide lost input.
@@ -147,6 +151,8 @@ class LlmService:
             async with self._client_factory() as client:
                 resp = await client.post(url, headers=headers, json=body)
             if resp.status_code >= 400:
+                if max_tokens is not None and resp.status_code in (408, 504):
+                    raise RetryReply("The model timed out. Try again when it is less busy.")
                 if max_tokens is not None and resp.status_code == 400 and re.search(
                     r"context[_ ]length[_ ]exceeded|maximum context length|(?:prompt|input|context).{0,80}"
                     r"(?:too (?:long|large)|exceeds?|greater than|limit exceeded)|too many (?:input )?tokens",
@@ -154,11 +160,15 @@ class LlmService:
                 ):
                     raise PromptTooLong()
                 raise self._http_error(resp.status_code, resp.content if max_tokens is None else b"")
+            if max_tokens is not None and not resp.content.strip():
+                raise RetryReply("The model returned no answer.")
             data = resp.json()
             if max_tokens is not None and not data.get("choices"):
                 raise RetryReply("The model returned no answer.")
             choice = data["choices"][0]
-            content = (choice.get("message") or {}).get("content")
+            if max_tokens is not None and not choice.get("message"):
+                raise RetryReply("The model returned no text.")
+            content = choice["message"].get("content")
             if max_tokens is not None:
                 check_usage(data.get("usage"), prompt_estimate, context)
                 # Some compatible servers omit finish_reason on a successful non-streamed reply.

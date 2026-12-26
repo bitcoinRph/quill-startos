@@ -138,7 +138,8 @@ def transport(make_client, handler, **settings):
                        extras=settings, **LLM)
 
 
-@pytest.mark.parametrize("fault", ["empty", "timeout", "length", "low", "full", "400", "401", "403"])
+@pytest.mark.parametrize("fault", ["empty", "no body", "gateway timeout", "timeout", "length", "low", "full",
+                                    "cached full", "400", "401", "403"])
 def test_bad_replies_never_become_drafts(make_client, fault):
     calls = []
 
@@ -150,6 +151,12 @@ def test_bad_replies_never_become_drafts(make_client, fault):
             raise httpx.ReadTimeout("private")
         if fault == "empty":
             return response("  ")
+        if fault == "no body":
+            return httpx.Response(200)
+        if fault == "gateway timeout":
+            return httpx.Response(504)
+        if fault == "cached full":
+            return response("private", usage={"prompt_tokens": 10, "cached_tokens": 3700, "completion_tokens": 386})
         if fault == "length":
             return response("private", finish="length")
         return response("private", usage={"prompt_tokens": 3 if fault == "low" else 3500, "completion_tokens": 596})
@@ -213,3 +220,28 @@ def test_specific_context_error_splits_once(make_client):
     assert res.status_code == 502 and "too long" in res.text and len(sent) == 2
     assert len(sent[1].content) < len(sent[0].content)
     assert state_of(c).meetings.note_draft(mid) is None
+
+
+def test_sentence_breaks_keep_the_time_and_all_multilingual_text(make_client):
+    fake = FakeLlm("Summary")
+    c = make_client(notes_client=fake.client(), **LLM)
+    sentences = [f"Número {i}: el equipo revisará los costes mañana por la tarde." for i in range(300)]
+    mid = seed_meeting(c, [("Ana", 5000, 605000, " ".join(sentences))])
+    assert request(c, mid).is_success
+    source = [line for b in fake.requests for line in fake.user_of(b).splitlines() if line.startswith("[")]
+    assert len(source) > 1 and all(s.startswith("[0:00:05] Ana: Número ") and s.endswith(".") for s in source)
+    assert " ".join(s.removeprefix("[0:00:05] Ana: ") for s in source) == " ".join(sentences)
+
+
+def test_mcp_generation_returns_only_the_repaired_text(make_client):
+    from quill_server.mcp_server import QuillTools
+
+    fake = FakeLlm(lambda b: "Send quote [9:50:00]" if DIGEST_HEADER in FakeLlm.user_of(b) else "privatedigest")
+    c = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(c, call(30))
+    s = state_of(c)
+    result = c.portal.call(QuillTools(s).generate_notes, mid)
+    assert "Send quote" in result and "9:50:00" not in result and "privatedigest" not in result
+    draft = s.meetings.note_draft(mid)
+    assert draft and draft["warnings"][0]["detail"] == "9:50:00"
+    assert "privatedigest" in s.db.scalar("SELECT digest_md FROM note_drafts WHERE meeting_id=?", (mid,))
