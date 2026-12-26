@@ -103,6 +103,45 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 - **`.caf` import**: decoded by ffmpeg's CAF demuxer. Tests cover PCM and ALAC CAF; AAC-in-CAF (what macOS
   writes) could not be generated here because ffmpeg cannot mux it, so that path is untested.
 
+## Server-written notes
+
+Manual notes and `QUILL_AUTO_NOTES` (off by default) use the same limits. Use a model with
+at least **4,096 tokens** of context. Each request allows:
+
+- **2,816 bytes** of UTF-8 text across both messages. Quill budgets one token per byte, not one
+  per character or word. This is a conservative bound for byte-based tokenizers, not an exact count.
+- **256 tokens** for chat framing, including the server's role markers.
+- **1,024 tokens** for the reply (`max_tokens`), including any reasoning. For `gemma4:e4b` at
+  `http://ollama.startos:11434/v1` only, notes set `reasoning_effort` to `none` so the model can
+  use the reply for text. Quill does not set the server's context size.
+
+The model must honor the limit. Check the tokenizer and chat template if your server expands text,
+adds a long prompt or uses a smaller context. Quill cannot detect all silent cuts by a server.
+
+Quill counts the rules, background and full vocabulary. It also counts the title, attendees, template,
+your notes and marked moments in the final request. If the transcript fits, Quill sends it once.
+Otherwise it sends whole lines in order, then packs the resulting facts in order. If needed it asks
+the model to shorten those facts again, without dropping a block to make room. Each round must shrink
+the text. Quill stops after at most ten such rounds. Long calls can take many requests.
+
+- **413:** A line won't fit or the extra material leaves too little room (at least 256 bytes for
+  digests). Split a long line at the source, use a shorter template or cut back the background.
+- **502:** The model timed out, returned no usable text, reported a cut reply, gave a time outside
+  the transcript, added an unsupported year to an ISO date or could not shrink the facts. Try again
+  or write the notes yourself. Quill saves only the final result. Failed attempts leave prior notes
+  alone. Auto notes log failures without the prompt or the model's reply.
+
+Review the result. The model can still miss a fact, link to the wrong line or guess a date.
+Check prices, limits, exclusions, owners and deadlines against the recording. Quill asks for exact
+`[h:mm:ss]` links for spoken facts and none for facts only in your notes. It asks the model to keep
+dates like “Wednesday” as spoken. Only a full date belongs in `(due YYYY-MM-DD)`.
+
+For a manual check from `server/`, run `python -u -m tests.check_grounded_notes LOCAL_V1_URL MODEL`.
+This sends a fictional branch review to that model. It prints times, token usage when available,
+digests and notes. It checks line order and reads the saved notes back from a temporary session.
+Read the output: look for the Elm lease decision at the start, each branch's own figures and the
+Cedar invite and weekend exclusion at the end. Use `--sample FILE` only with fictional data.
+
 ## `/health`
 
 ```json

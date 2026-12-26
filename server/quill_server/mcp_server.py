@@ -202,7 +202,7 @@ class QuillTools:
 
     @tool_errors
     def save_notes(self, meeting_id: str, markdown: str, title: str | None = None) -> str:
-        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items as `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]` (owner, due and time optional), Open questions. Cite transcript times as [m:ss]. `title` renames the meeting."""
+        """Save notes as `agent`, replacing earlier AI notes. Use markdown: Summary, Key points and decisions, Action items, Open questions. Write actions as `- [ ] **Owner**: task (due YYYY-MM-DD) [h:mm:ss]`. Include only stated owners and dates. Copy exact transcript times; omit times for user notes alone. `title` renames the meeting."""
         new_title = title.strip()[:200] if title else ""
         if title is not None and not new_title:
             raise bad_request("title cannot be empty")

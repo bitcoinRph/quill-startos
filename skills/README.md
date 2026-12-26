@@ -10,7 +10,7 @@ Contract: [`docs/server-spec.md`](../docs/server-spec.md), sections 7 (MCP tools
 |---|---|
 | [`quill-setup`](quill-setup/SKILL.md) | Connect your agent to Quill's MCP endpoint and test it. |
 | [`quill-meeting-copilot`](quill-meeting-copilot/SKILL.md) | Send the bot into a live Jitsi meeting, follow it, answer questions, track actions. |
-| [`quill-meeting-notes`](quill-meeting-notes/SKILL.md) | Write Granola-style notes after a meeting and save them (6 templates). |
+| [`quill-meeting-notes`](quill-meeting-notes/SKILL.md) | Write and save notes with links to the transcript (6 templates). |
 | [`quill-meeting-recall`](quill-meeting-recall/SKILL.md) | Answer questions across past meetings, with citations. |
 | [`quill-follow-up`](quill-follow-up/SKILL.md) | Turn notes into email drafts, task lists and CRM updates. Asks before sending. |
 | [`quill-meeting-prep`](quill-meeting-prep/SKILL.md) | Brief the user before a meeting from their own history: people, last decisions, open action items. |

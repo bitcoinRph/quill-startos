@@ -196,7 +196,7 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/transcript` | `format=json|md|txt|srt|vtt|compact`, `since_seq`, `start_ms`, `end_ms`, `speaker` |
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
-| POST | `/api/v1/meetings/{id}/notes/generate` | `template_id` -> server LLM notes (409 when no LLM) |
+| POST | `/api/v1/meetings/{id}/notes/generate` | `template_id` -> server LLM notes (409 when no LLM, 413 when input cannot fit, 502 when generation fails; see [notes limits](../server/README.md#server-written-notes)) |
 | PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source` (`agent`, `user`, `llm`) -> save AI notes |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
 | GET | `/api/v1/search` | `q`, `limit` -> hits `{meeting_id, title, seq, start_ms, speaker, snippet}` |
@@ -430,7 +430,7 @@ a full long transcript twice.
 
 - `quill-meeting-copilot`: join a Jitsi meeting, follow it live, answer
   questions, flag action items while it runs.
-- `quill-meeting-notes`: Granola-style notes after a meeting from the user
+- `quill-meeting-notes`: clear notes after a meeting from the user
   notes plus the transcript, with templates, saved back with `save_notes`.
 - `quill-meeting-recall`: answer questions across past meetings with search.
 - `quill-follow-up`: turn notes into follow-up emails, tasks and CRM updates.

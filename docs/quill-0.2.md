@@ -139,12 +139,12 @@ says: use only what the transcript and notes say; never invent facts.
 
 ### 4.2 Notes
 
-- **Citations.** Templates tell the model to end each bullet with the
-  transcript time it came from, as `[m:ss]` or `[h:mm:ss]`. The UI turns
-  these into links that seek the transcript and audio.
+- **Citations.** Copy the exact `[h:mm:ss]` from the transcript. Leave it out
+  for facts from user notes alone. The UI links times to the transcript and audio.
+  See [server-written notes](../server/README.md#server-written-notes) for limits.
 - **Action item format** (also for notes that agents save):
-  `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]`. `Owner`, the due date and
-  the time are optional.
+  `- [ ] **Owner**: task (due YYYY-MM-DD) [h:mm:ss]`. Use an owner or a full
+  date only when stated. Keep partial or relative dates in the task text.
 - **Auto title.** When a transcript becomes ready, the title is empty or the
   default, and an LLM is configured, the server sets a title of at most 8
   words. MCP `save_notes` gains an optional `title`.
