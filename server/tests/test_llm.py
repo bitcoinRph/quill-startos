@@ -160,7 +160,7 @@ def test_notes_prompts_carry_citation_and_action_item_rules(make_client):
     fake = FakeLlm("## Summary\nok")
     client = make_client(notes_client=fake.client(), **LLM)
     client.put("/api/v1/settings/ai.agent_brief", json={"value": "I am Dana from Acme."})
-    mid = seed_meeting(client, [("Ann", 0, 1000, "We ship Friday.")])
+    mid = seed_meeting(client, [("Ann", 0, 1000, "We ship Friday. " * 17)])
     client.post(f"/api/v1/meetings/{mid}/notes/generate", json={})
     system, user = FakeLlm.system_of(fake.requests[0]), FakeLlm.user_of(fake.requests[0])
     assert "[m:ss]" in system and "- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]" in system

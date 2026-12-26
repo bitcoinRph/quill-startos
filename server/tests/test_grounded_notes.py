@@ -178,7 +178,7 @@ def test_auto_failure_at_any_stage_logs_no_payload_and_writes_nothing(make_clien
 def test_failed_notes_file_write_rolls_back_database(make_client, monkeypatch):
     fake = FakeLlm("New notes")
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     meetings = state_of(client).meetings
     meetings.save_notes(mid, "Original", "agent")
 
@@ -200,7 +200,7 @@ def test_background_failure_is_not_ignored(make_client, caplog):
 
     fake = FakeLlm()
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     state_of(client).notes.extra_context.append(unavailable)
     response = generate(client, mid)
     assert response.status_code == 502 and "private" not in response.text + caplog.text
@@ -235,7 +235,7 @@ def test_unbounded_completion_keeps_its_contract(make_client):
 def test_only_known_local_gemma_uses_reply_budget_for_text(make_client, base, model, local):
     fake = FakeLlm("notes")
     client = make_client(notes_client=fake.client(), llm_base_url=base, llm_model=model)
-    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     assert generate(client, mid).status_code == 200
     client.portal.call(state_of(client).notes.llm.complete, [])
     bounded, regular = fake.requests
@@ -271,7 +271,7 @@ def test_incomplete_provider_status_cannot_save_text(make_client):
         return httpx.Response(200, json={"choices": [{"message": {"content": "partial"}}], "finish_reason": "length"})
 
     client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), **LLM)
-    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     assert generate(client, mid).status_code == 502
     assert not state_of(client).meetings.require(mid)["ai_notes_md"]
 
@@ -281,7 +281,7 @@ def test_transport_timeout_is_safe_even_without_an_http_response(make_client):
         raise TimeoutError("private")
 
     client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(timeout)), **LLM)
-    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     response = generate(client, mid)
     assert response.status_code == 502 and "timed out" in response.text and "private" not in response.text
     assert not state_of(client).meetings.require(mid)["ai_notes_md"]
@@ -292,7 +292,7 @@ def test_action_citation_survives_a_trailing_period(make_client):
 
     fake = FakeLlm("## Action items\n- [ ] **Sam**: Send the invite Wednesday [0:04:58].")
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("Sam", 298000, 299000, "I'll send the invite Wednesday.")])
+    mid = seed_meeting(client, [("Sam", 298000, 299000, "I'll send the invite Wednesday. " * 10)])
     markdown = generate(client, mid, "sales").json()["markdown"]
     action, = parse_action_items(markdown)
     assert action["source_ms"] == 298000 and action["due"] is None

@@ -23,7 +23,7 @@ PLANTED = (
 def test_a_chat_mark_is_one_line_and_names_who_typed_it(make_client):
     fake = FakeLlm("## Summary\nok")
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("Ann", 0, 1000, "We discussed pricing.")])
+    mid = seed_meeting(client, [("Ann", 0, 1000, "We discussed pricing. " * 17)])
     marks = f"/api/v1/meetings/{mid}/highlights"
     assert client.post(marks, json={"at_ms": 5_000, "text": "Budget approved"}).status_code == 201  # the owner, in the web app
     guest = client.post(marks, json={"at_ms": 9_000, "text": PLANTED, "author": "Mallory\n(guest)"}, headers=INTERNAL)

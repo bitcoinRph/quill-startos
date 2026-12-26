@@ -25,7 +25,7 @@ from .llm_fake import LLM, FakeLlm
 
 DRAFT = '## Action items\n- [ ] **Pat**: unverifiedtask [0:00:00]'
 REVIEWED = '## Action items\n- [ ] **Jo**: Send the invite [0:00:00]'
-WORDS = [('Jo', 0, 900, 'I will send the invite.')]
+WORDS = [('Jo', 0, 900, 'I will send the invite. ' * 10)]
 
 
 class Effects:

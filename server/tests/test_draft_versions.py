@@ -88,7 +88,7 @@ def test_running_generation_still_loses_to_input_changes(pending, change):
 
 
 def replace_transcript(state, mid):
-    state.meetings.replace_segments(mid, [{'speaker': 'Jo', 'start_ms': 0, 'end_ms': 900, 'text': 'Do not send it.'}])
+    state.meetings.replace_segments(mid, [{'speaker': 'Jo', 'start_ms': 0, 'end_ms': 900, 'text': 'Do not send it. ' * 13}])
 
 
 @pytest.mark.parametrize('change', ['transcript', 'publication'])
