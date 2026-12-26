@@ -51,6 +51,7 @@ def serve(directory, sock):
     })
     state = AppState.create(config, engine=GardenCall(),
                             notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
     async def label_speakers(mid):
         await asyncio.sleep(1.8)
 
@@ -62,7 +63,14 @@ def serve(directory, sock):
             for i in range(60 if title == 'Long meeting' else 1)])
         state.meetings._set(mid, {'status': 'ready'})
         if title in ('Garden supplies', 'Greenhouse plans'):
-            state.meetings.save_notes(mid, 'We discussed the harbor garden plan. [0:00]', 'agent')
+            status = 'incomplete' if title == 'Garden supplies' else 'recovered'
+            state.meetings._set(mid, {'capture_status': status})
+            state.meetings.replace_segments(mid, [
+                dict(track_id='', speaker='Jo', start_ms=0, end_ms=2500, text='Order twelve planters.'),
+                dict(track_id='', speaker='Kim', start_ms=3000, end_ms=6000, text='Maybe sixteen planters?'),
+                dict(track_id='', speaker='Jo', start_ms=7000, end_ms=9000, text='The bench costs $80.'),
+            ])
+            state.meetings.save_notes(mid, '## Garden\n- The bench costs $90. [0:07]', 'agent')
         elif title == 'Winter planting':
             state.db.execute("INSERT INTO note_jobs(meeting_id,state,since) VALUES (?,'writing',?)", (mid, iso()))
     server = uvicorn.Server(uvicorn.Config(create_app(state=state), log_level='warning'))
@@ -124,6 +132,11 @@ navigator.mediaDevices.getUserMedia = async () => {
 
 def shot(page, name):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    if page.viewport_size['width'] == 390 and page.locator('.mpage').count():
+        assert page.evaluate('''() => {
+          const rect = sel => document.querySelector(sel).getBoundingClientRect()
+          return rect('.mpage').bottom <= rect('.bottomnav').top
+        }''')
     if root := os.getenv('QUILL_WALK_SHOTS'):
         page.screenshot(path=Path(root) / f"{page.viewport_size['width']}-{name}.png", animations='disabled')
 
@@ -190,6 +203,22 @@ def test_record_to_review(process, width):
         drafts.first.click()
         page.locator('.draft-review').wait_for()
         assert page.get_by_label('Meeting title').input_value() == 'Greenhouse plans'
+        text('Recovered recording').first.wait_for()
+        shot(page, 'recovered')
+        text('Next to check', exact=True).click()
+        text('Check this line').wait_for()
+        shot(page, 'check')
+        page.locator('.review-missing').click()
+        cards = page.get_by_role('article')
+        pair = cards.filter(has_text='twelve').filter(has_text='sixteen')
+        assert pair.get_by_text('Add', exact=True).count() == 1
+        assert cards.filter(has_text='$80').get_by_text('Add', exact=True).count() == 1
+        assert cards.count() == 2
+        shot(page, 'alternatives')
+        page.evaluate("location.hash = '#/'")
+        drafts.last.click()
+        page.locator('.draft-review').get_by_text('Incomplete recording').first.wait_for()
+        shot(page, 'incomplete')
         check_retry_paths(page, process)
         check_capture(page)
         assert not errors

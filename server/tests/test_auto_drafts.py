@@ -14,6 +14,29 @@ def test_server_default_and_opt_out():
     assert not Config.from_env(dict(env, QUILL_AUTO_NOTES='off')).auto_notes
 
 
+def test_automatic_draft_never_overwrites_a_later_transcript_or_publication(make_client):
+    c = make_client(auto_notes=True, notes_client=FakeLlm('Garden plan [0:00]').client(), **LLM)
+    sign_in(c)
+    s = state_of(c)
+    assert s.db.scalar('PRAGMA user_version') == 3
+    for changed in ('transcript', 'publication'):
+        mid = seed_meeting(c, WORDS)
+        settle(c)
+        path = f'/api/v1/meetings/{mid}/notes/draft'
+        original = c.get(path).json()['draft']
+        if changed == 'transcript':
+            s.meetings.replace_segments(mid, [dict(speaker='Kim', start_ms=0, end_ms=900, text='Plans changed.')])
+        else:
+            s.db.execute("UPDATE meetings SET ai_notes_md='Revised', ai_notes_source='user' WHERE id=?", (mid,))
+        latest = c.get(path).json()['draft']
+        assert latest['stale'] and latest['version'] == original['version']
+        rejected = review_draft(c, mid, latest)
+        assert rejected.status_code == 409 and rejected.json()['error']['code'] == 'notes_conflict'
+        assert s.meetings.require(mid)['ai_notes_md'] == ('Revised' if changed == 'publication' else '')
+        assert c.get('/api/v1/actions').json()['actions'] == []
+        assert c.delete(path, params={'version': latest['version']}).status_code == 204
+
+
 def test_list_search_and_publication(make_client):
     fake = FakeLlm('Under 15 with privatemarker [0:00]')
     c = make_client(auto_notes=True, notes_client=fake.client(), **LLM)
