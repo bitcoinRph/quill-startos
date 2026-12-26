@@ -13,13 +13,14 @@ _TENS = dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split()
 _SCALE = {'hundred': 100, 'thousand': 1000, 'million': 1000000}
 _DIGITS = {k: str(v) for k, v in _SMALL.items() if v < 10} | {'oh': '0'}
 _SIMPLE = {'half': '0.5', 'dozen': '12', 'twice': '2', 'couple': '2', 'quarter': '0.25'}
-_START = _SMALL.keys() | _TENS.keys() | _SIMPLE.keys() | {'a', 'oh'}
+_START = _SMALL.keys() | _TENS.keys() | _SIMPLE.keys() | {'a', 'oh', 'noon', 'midnight'}
+_FRACTIONS = {'1/2': '0.5', '1/4': '0.25', '3/4': '0.75', '1/3': '1/3'}
 _CURRENCY = {name: symbol for symbol, names in (
     ('$', 'dollar dollars usd bucks buck'), ('€', 'euro euros eur'), ('£', 'pound pounds gbp')
 ) for name in names.split()}
 _MULT = {'k': 3, 'm': 6, 'million': 6, 'thousand': 3}
 _CODE = re.compile(r'\b(?:dial|call|phone|mobile|number|code|pin|extension|reach me|tel)\b', re.I)
-_MONEY = re.compile(r'[$£€]|\b(?:usd|dollars?|bucks?|price|costs?|rent|fee|budget|deposit|paid|pay|a month|per month)\b', re.I)
+_MONEY = re.compile(r'[$£€]|\b(?:usd|dollars?|bucks?|price|costs?|rent|fee|budget|deposit|paid|pay)\b', re.I)
 _QUANTITY = re.compile(r'\b(?:cents?|percent|each|per|hours?|days?|minutes?|weeks?|months?|years?|people|staff|'
                        r'calls?|copies|orders?|boxes|items?|units?|seats?|pallets?|square|dozen|deadline|by|due|within)\b|%', re.I)
 _TOKEN = re.compile(r'[aApP]\.[mM]\b\.?|\d{1,2}:[0-5]\d(?=\b|[aApP]\.?[mM]\b)|\d+(?:/\d+)+|\d+(?:\.\d+){2,}(?:,\d+)?|\d+\.\d{3},\d+|'
@@ -41,6 +42,11 @@ class Number(NamedTuple):
 
     def keys(self, *, source=False):
         # Unspecified units can match either side. Explicit units must agree.
+        if not self.currency:
+            if self.words.lower().endswith(('%', 'percent', 'per cent')):
+                yield '%' + self.key
+            elif self.key.startswith('0.'):
+                yield '%' + _scale(self.key, 2).rstrip('.')
         for key in self.readings:
             unit = self.currency
             if ':' in key:
@@ -68,7 +74,11 @@ def _pair(w, i):
 
 
 def _spoken(w, start):
-    if w[start] == 'a' and w[start + 1] in ('third', 'couple', 'quarter'):
+    if w[start] in ('one', 'a') and w[start + 1] in ('half', 'quarter'):
+        return _SIMPLE[w[start + 1]], start + 2
+    if w[start] in ('two', 'three') and w[start + 1] in ('quarters', 'fourths'):
+        return ('0.75' if w[start] == 'three' else '0.5'), start + 2
+    if w[start] == 'a' and w[start + 1] in ('third', 'couple'):
         return _SIMPLE.get(w[start + 1], '1/3'), start + 2
     if w[start] in _SIMPLE:
         return _SIMPLE[w[start]], start + 1
@@ -136,18 +146,35 @@ def _code(words, i, cue):
     return '', i
 
 
+def _clock(w, start):
+    special = {'noon': 'pm', 'midnight': 'am'}
+    if w[start] in special:
+        return '12:00', start + 1, special[w[start]]
+    i = start + (w[start:start + 2] == ['a', 'quarter'])
+    if w[i] in ('quarter', 'half'):
+        minute, j = (15 if w[i] == 'quarter' else 30), i + 1
+    elif re.fullmatch('[0-9]{1,2}', w[i]):
+        minute, j = int(w[i]), i + 1
+    else:
+        minute, j = _pair(w, i)
+    if not minute or minute >= 60:
+        return None
+    j += w[j] in ('minute', 'minutes')
+    if w[j] not in ('to', 'till', 'til', 'past', 'after'):
+        return None
+    token = w[j + 1]
+    hour = 12 if token in special else int(token) if re.fullmatch('[0-9]{1,2}', token) else _SMALL.get(token, 0)
+    if not 1 <= hour <= 12 or _QUANTITY.fullmatch(w[j + 2]) or w[j + 2] in _CURRENCY:
+        return None  # e.g. five to ten seats
+    period = special.get(token, '')
+    if w[j] in ('to', 'till', 'til'):
+        hour, minute = (hour - 1) or 12, 60 - minute
+        if period:
+            period = 'am' if period == 'pm' else 'pm'
+    return f'{hour}:{minute:02}', j + 2, period
+
+
 def _group(w, start):
-    if w[start:start + 2] == ['a', 'quarter'] and w[start + 2] in ('past', 'to', 'after', 'till'):
-        start += 1
-    raw = w[start]
-    if raw in ('half', 'quarter') and w[start + 1] in ('past', 'to', 'after', 'till'):
-        token = w[start + 2]
-        hour = int(token) if re.fullmatch('[0-9]{1,2}', token) else _SMALL.get(token, 0)
-        if 1 <= hour <= 12:
-            minute = 30 if raw == 'half' else 15
-            if w[start + 1] in ('to', 'till'):
-                hour, minute = (hour - 1) or 12, 60 - minute
-            return f'{hour}:{minute}', start + 3, ()
     n, i = _pair(w, start)
     if n and (w[i] in _TENS or _SMALL.get(w[i], 0) >= 10 or
               (w[i] in ('oh', 'zero') and w[i + 1] in _DIGITS)):
@@ -203,16 +230,20 @@ def numbers(text: str) -> list[Number]:
         cue = bool(_CODE.search(before))
         key, i = _code(words, i, cue) if cue or raw in _DIGITS or raw.isdigit() else ('', i)
         alternatives = ()
-        if not key:
+        period = ''
+        clock = None if key else _clock(words, i)
+        if clock:
+            key, i, period = clock
+        elif not key:
             if raw in _START:
                 key, i, alternatives = _group(words, i)
             else:
                 i += 1
                 if not raw.isascii() or raw.endswith(('st', 'nd', 'rd', 'th')):
                     continue
-                if raw.count('.') > 1 or '/' in raw and raw not in ('1/2', '1/3') or '.' in raw and ',' in raw.partition('.')[2]:
+                if raw.count('.') > 1 or '/' in raw and raw not in _FRACTIONS or '.' in raw and ',' in raw.partition('.')[2]:
                     continue
-                key = '0.5' if raw == '1/2' else raw.replace(',', '')
+                key = _FRACTIONS.get(raw, raw.replace(',', ''))
                 if '.' in key:
                     key = key.rstrip('0').rstrip('.')
                 elif ':' in key:
@@ -229,13 +260,12 @@ def numbers(text: str) -> list[Number]:
             currency = _CURRENCY.get(prefix, prefix)
             a = matches[start - 1].start()
         if words[i] in _MULT and key.replace('.', '').isdigit() and (
-                len(words[i]) > 1 or matches[i].start() == matches[i - 1].end()):
+                words[i] != 'm' or matches[i].start() == matches[i - 1].end()):
             if not currency and words[i] == 'k' and '.' in raw:
                 i += 1  # leave bare decimal k of unknown unit alone
                 continue
             key = _scale(key, _MULT[words[i]])
             i += 1
-        period = ''
         if words[i:i + 2] == ['in', 'the'] and words[i + 2] in ('morning', 'afternoon', 'evening'):
             period = 'am' if words[i + 2] == 'morning' else 'pm'
         elif words[i] in ('am', 'pm'):
@@ -250,7 +280,10 @@ def numbers(text: str) -> list[Number]:
             alternatives = ()
         unit_word = words[i]
         key, i, currency = _price(words, i, key, currency)
-        if words[i] in ('%', 'percent', 'dollars', 'usd'):
+        if words[i:i + 2] == ['per', 'cent']:
+            unit_word = 'percent'
+            i += 2
+        elif words[i] in ('%', 'percent', 'dollars', 'usd'):
             i += 1
         b = matches[i - 1].end()
         if b < len(text) and text[b].isalnum():
@@ -260,7 +293,8 @@ def numbers(text: str) -> list[Number]:
         direct = bool(currency)
         unit = _QUANTITY.fullmatch(unit_word)
         quantity = unit or (key != '1' and unit_word.endswith('s'))
-        money = direct or (not quantity and (_MONEY.search(context) or
+        monthly = words[i] in ('a', 'per') and words[i + 1] == 'month'
+        money = direct or (not quantity and (monthly or _MONEY.search(context) or
                            (words[i - 1] == 'hundred' and _MONEY.search(text[max(0, a - 65):a]))))
         display = ''
         whole, dot, cents = key.partition('.')
@@ -297,14 +331,15 @@ def ordinals(text):
 
 
 _DATE = re.compile(
-    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?P<rel>{"|".join(_REL)})|'
+    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?P<weeks>a|{"|".join(_SMALL)}|\d{{1,3}}) +weeks? +from +(?P<anchor>today|tomorrow|now)|'
+    rf'(?P<rel>{"|".join(_REL)})|'
     rf'in (?P<count>{"|".join(_SMALL)}|\d{{1,3}}) (?P<unit>weeks?|days?)|'
     r"(?P<eve>new year['’]?s eve)|(?P<end>end of (?:the |this )?month)|"
     rf'(?:(?P<mod>next|last|this) +)?(?P<weekday>{"|".join(_WEEK)})|'
     rf'(?:(?P<month>{_MONTH}) +(?:the +)?(?P<day>{_DAY})|(?P<ordinal>{_DAY}) +of +(?P<after>{_MONTH}))'
     rf'(?:,? +(?P<year>\d{{4}}|next year))?|(?P<bare>{_MONTH})|'
     rf'(?P<partial>(?:the |by |on ){_DAY}|\d{{1,2}}(?:st|nd|rd|th))(?! +of +(?:{_MONTH})))\b', re.I | re.ASCII)
-_DATE_CUES = _MONTHS.keys() | _WEEK.keys() | _REL.keys() | {'in', 'eve', 'month', 'the', 'on', 'by'}
+_DATE_CUES = _MONTHS.keys() | _WEEK.keys() | _REL.keys() | {'in', 'eve', 'month', 'the', 'on', 'by', 'from'}
 _DIGIT = re.compile('[0-9]')
 
 
@@ -318,6 +353,10 @@ class Day(NamedTuple):
 
 def _read_date(m, base):
     words = m[0]
+    if m['weeks']:
+        t = m['weeks'].lower()
+        weeks = int(t) if t.isdigit() else _SMALL.get(t, 1)
+        return Day(words, base + timedelta(weeks=weeks, days=int(m['anchor'].lower() == 'tomorrow')))
     if m['partial']:
         return Day(words, None, ordinal=next(iter(ordinals(words))))
     if m['eve']:

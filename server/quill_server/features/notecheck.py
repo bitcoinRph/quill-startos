@@ -22,6 +22,9 @@ _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)
                          r"was wrong|insists? on|^no[,.:]|now[,.:])", re.I)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
 _DEADLINE = re.compile(r'\b(?:by|due|until|deadline|tomorrow|tonight)\b', re.I)
+_LOWER_BOUND = re.compile(r"\b(?:(?<!day )after|(?:not|never|no|\w+n['’]t)\s+(?:before|until|(?:earlier|sooner)\s+than))\b", re.I)
+_TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
+_AGREED = re.compile(r'\b(?:it is|agreed|settled|final|confirmed|deal|go with)\b', re.I)
 _WORD = re.compile(r'\w+')
 _ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
 
@@ -156,6 +159,51 @@ def _evidence(segment):
     return dict(at_ms=segment['start_ms'], speaker=segment['speaker'], quote=segment['text'][:300])
 
 
+def _replacements(segments, facts):
+    """Pair a counteroffer with its source, not every number in the vicinity."""
+    retired, offers = set(), {}
+    for j, later in enumerate(facts):
+        if not j or not later.numbers:
+            continue
+        text = segments[j]['text']
+        correction = _CORRECTION.search(text) or _REVISION.search(text) or _AGREED.search(text)
+        uncertain = _TENTATIVE.search(text)
+        if not correction and not uncertain:
+            continue
+        for i in range(j - 1, max(-1, j - 4), -1):
+            old = facts[i]
+            if not old.numbers:
+                continue
+            if i in retired or len(old.numbers) != 1:
+                break
+            prior = old.numbers[0]
+            if not prior.display and i not in offers:
+                break
+            shared = (old.terms & later.terms) - {'the', 'and', 'for', 'will', 'have', 'that'}
+            if not shared and not ((correction or uncertain) and i == j - 1 or prior.key in later.values):
+                continue
+            fresh = [n for n in later.numbers if n.key != prior.key]
+            if len(fresh) != 1:
+                break
+            new = fresh[0]
+            if prior.currency and new.currency and prior.currency != new.currency:
+                break
+            # Don't retire an unrelated topic on the strength of a bare 'actually'.
+            confirmed = j + 1 < len(facts) and new.key in facts[j + 1].values and _AGREED.search(segments[j + 1]['text'])
+            if not (shared or confirmed or prior.key in later.values or not new.display or
+                    prior.currency and new.currency or _REVISION.search(text)):
+                break
+            retired.add(i)
+            if confirmed and len(facts[j + 1].numbers) == 1:
+                retired.add(j)
+                offers[j + 1] = (facts[j + 1].numbers[0], None, False)
+            else:
+                earlier = _evidence(segments[i]) if uncertain and not confirmed else None
+                offers[j] = (new, earlier, prior.key in later.values)
+            break
+    return retired, offers
+
+
 def _omissions(segments, facts, used, mentioned, terms, digest):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], []]
@@ -163,12 +211,14 @@ def _omissions(segments, facts, used, mentioned, terms, digest):
     covered = set()
     by_time = {}
 
-    def add(rank, key, segment, kind, detail, said=''):
+    retired, offers = _replacements(segments, facts)
+
+    def add(rank, key, segment, kind, detail, said='', **extra):
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
-                item = dict(kind=kind, detail=detail[:180], **_evidence(segment))
+                item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
                 if said and (said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
                 if said and said not in item['quote']:
@@ -176,8 +226,17 @@ def _omissions(segments, facts, used, mentioned, terms, digest):
                     item['quote'] = segment['text'][start:start + max(300, len(said) + 60)]
                 buckets[rank].append(item)
 
-    for segment, f in zip(segments, facts):
+    for i, (segment, f) in enumerate(zip(segments, facts)):
         stamp = segment['start_ms'] // 1000 * 1000
+        if i in retired or i in offers:
+            covered.add(stamp)  # no second Add via a commitment or a digest
+            if i not in retired:
+                n, earlier, mixed = offers[i]
+                present = not mentioned.isdisjoint(n.keys(source=True))
+                if not present or earlier:
+                    add(0, ('revision', i), segment, 'number', n.display or n.key, n.words,
+                        earlier=earlier, no_add=bool(present or mixed))
+            continue
         by_time[stamp] = segment
         text = segment['text']
         folded = text.casefold()
@@ -382,8 +441,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         if problem or len({d.words.lower() for d in exact_days if d.when}) > 1 and ' and ' in body.lower():
             warn('other_date_in_line', dates, segments[min(linked)], reason=problem or 'several')
         elif due and add_dates and not _DUE.search(body) and not repaired[line] - {'date_removed'}:
-            if any(re.search(r'\b(?:after|not before)\b', re.sub(r'\bday after tomorrow\b', '',
-                                                               segments[j]['text'], flags=re.I), re.I) for j in linked):
+            if _LOWER_BOUND.search(body) or any(_LOWER_BOUND.search(segments[j]['text']) for j in linked):
                 continue
             # An invitation's event date need not be the day to send it.
             if 'invite' in written.terms and not any(_DEADLINE.search(segments[j]['text']) for j in linked):
