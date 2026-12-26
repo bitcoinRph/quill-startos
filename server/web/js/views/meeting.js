@@ -257,6 +257,13 @@ export function render(root, route, app) {
   }
 
   // ---------- notes
+  function warnBeforeLosingEdits(event) {
+    if (!draft || editor.value === draft.markdown) return
+    event.preventDefault()
+    event.returnValue = true
+  }
+  window.addEventListener('beforeunload', warnBeforeLosingEdits)
+
   async function loadDraft() {
     if (draft || notesBusy || !alive) return
     const request = ++draftRequest
@@ -288,13 +295,15 @@ export function render(root, route, app) {
       hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
     fill(aiBody, notesGenError || '')
     if (draft) {
-      editor.readOnly = notesBusy
+      editor.readOnly = notesBusy || draft.stale
       const save = h('button', { class: 'btn primary', type: 'button', onclick: () => changeDraft('publish') }, 'Save reviewed notes')
-      editor.oninput = () => { save.disabled = notesBusy || !editor.value.trim() }
-      save.disabled = notesBusy || !editor.value.trim()
+      const updateSave = () => { save.disabled = notesBusy || draft.stale || !editor.value.trim() }
+      editor.oninput = updateSave
+      updateSave()
       aiBody.append(h('section', { class: 'stack draft-review' },
         h('h3', null, 'AI draft — check against the transcript'),
-        h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits stay here until you save.'), editor,
+        draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
+          : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits stay here until you save.'), editor,
         h('span', { class: 'small' }, 'Saving publishes these notes, updates Actions and sends them to active destinations. Existing share links will show them.'),
         h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
     }
@@ -328,10 +337,19 @@ export function render(root, route, app) {
         editor.value = ''
       }
     } catch (e) {
-      notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
+      if (draft && e.code === 'notes_conflict') {
+        if (action === 'publish') draft.stale = true
+        notesGenError = notice('error', 'Your edits are not saved. Copy them somewhere private before you reload. Then check the latest draft. ',
+          h('button', { class: 'btn sm', type: 'button', onclick: () => { editor.focus(); editor.select() } }, 'Select my edits'))
+      } else {
+        notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
+      }
     } finally {
       notesBusy = false
-      if (alive) paintAi()
+      if (alive) {
+        paintAi()
+        notesGenError?.scrollIntoView({ block: 'nearest' })
+      }
     }
   }
 
@@ -400,6 +418,7 @@ export function render(root, route, app) {
 
   return () => {
     alive = false
+    window.removeEventListener('beforeunload', warnBeforeLosingEdits)
     closeEvents()
     clearInterval(botTimer); clearInterval(pollTimer)
     clearTimeout(draftTimer)
