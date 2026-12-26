@@ -6,7 +6,6 @@ import asyncio
 import logging
 import re
 from typing import Any, Callable
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -20,7 +19,7 @@ from .features.llm import LlmService, PromptTooLong, RetryReply
 from .meetings import MeetingService
 from .note_parts import Budget, estimate_tokens, partition, preceding, quote, too_large
 from .transcripts import compact_line
-from .util import iso, new_id, parse_iso
+from .util import iso, new_id
 
 log = logging.getLogger("quill.notes")
 
@@ -168,14 +167,11 @@ class Notes:
         self.db = db
         self.meetings = meetings
         self.budget = Budget.read(config)
-        try:
-            self.zone = ZoneInfo(config.extra("TIMEZONE").strip() or "UTC")
-        except (ValueError, ZoneInfoNotFoundError):
-            raise ValueError("QUILL_TIMEZONE must be an IANA time zone, such as America/Chicago") from None
         # Owned here so the test transport (``notes_client``) serves every LLM feature; the llm feature exposes it.
         self.llm = LlmService(config, client_factory)
         # Features add sections to the notes prompt (e.g. highlights): each takes a meeting id and returns markdown or "".
         self.extra_context: list[Callable[[str], str]] = []
+        meetings.note_context = self.extra_sections
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
     # --- templates ---
@@ -250,7 +246,7 @@ class Notes:
         extra = "".join(f"{text}\n\n" for text in self.extra_sections(row["id"]))
         marks = [ms // 1000 for t in re.findall(rf"(?m)^- \[({CLOCK_PATTERN})\] ", extra)
                  if (ms := parse_clock(t)) is not None]
-        date = parse_iso(row["started_at"] or row["created_at"]).astimezone(self.zone)
+        date = self.meetings.meeting_day(row)
         return (
             f"Meeting: {row['title']}\nDate: {date:%A %Y-%m-%d}\nAttendees: {attendees}\n\nTemplate instructions:\n",
             f"\n\n## User's own notes (the skeleton)\n{user_notes}\n\n{extra}## Transcript\n",
@@ -380,6 +376,7 @@ class Notes:
         parts = await self._parts(facts, system, prefix, extract=False, shorter=shorter)
         output, warnings = [], []
         offset = 0
+        line_offset = 0
         for i, (group, reply) in enumerate(parts, 1):
             text, issues = repair(reply, times, marks, dates=dates, people=people)
             if len(parts) > 1:
@@ -387,6 +384,8 @@ class Notes:
                 text = f"# Part {i} ({_hour_minute(start)} to {_hour_minute(end)})\n\n{text}"
                 for issue in issues:
                     issue["part"] = i
+                    issue['line'] += line_offset + 2
+            line_offset += text.count('\n') + 2
             warnings.extend(issues)
             output.append(text)
             offset += len(group)

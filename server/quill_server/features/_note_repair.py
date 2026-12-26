@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -86,7 +86,7 @@ def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, dates: set
         indent = len(original) - len(original.lstrip())
         if moved_indent is not None:
             if not line.strip() or indent > moved_indent:
-                questions.append(line[moved_indent:])
+                questions.append((number, line[moved_indent:]))
                 continue
             moved_indent = None
         task = _CHECK.match(line)
@@ -98,19 +98,47 @@ def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, dates: set
                 line = f"{task[1]}[ ] **{owner}**: {words}"
             if not owner:
                 moved_indent = indent
-                questions.append("- " + words)
+                questions.append((number, "- " + words))
                 warn("no_owner", words)
                 continue
             if task[2] != " ":
                 warn("task_reopened", words)
                 line = re.sub(r"\[[xX]\]", "[ ]", line, count=1)
-        lines.append(line)
+        lines.append((number, line))
     if questions:
-        index = next((i for i, line in enumerate(lines) if line.strip().casefold() == "## open questions"), None)
+        index = next((i for i, (_, line) in enumerate(lines) if line.strip().casefold() == "## open questions"), None)
         if index is None:
-            if lines and lines[-1]:
-                lines.append("")
-            lines.extend(["## Open questions", *questions])
+            if lines and lines[-1][1]:
+                lines.append((0, ""))
+            lines.extend([(0, "## Open questions"), *questions])
         else:
             lines[index + 1:index + 1] = questions
-    return "\n".join(lines).strip(), warnings
+    text = "\n".join(line for _, line in lines)
+    leading = len(text) - len(text.lstrip())
+    offset = text.count('\n', 0, leading)
+    positions = {old: i - offset for i, (old, _) in enumerate(lines, 1)}
+    text = text.strip()
+    last = text.count('\n') + 1
+    for issue in warnings:
+        issue['line'] = max(1, min(last, positions[issue['line']]))
+    return text, warnings
+
+
+def remaining_repairs(previous: str, edited: str, warnings: list[dict]) -> list[dict]:
+    """Keep repair history on intact lines. Content warnings are always recomputed."""
+    old, new = previous.split('\n'), edited.split('\n')
+    positions = defaultdict(list)
+    for number, line in enumerate(new, 1):
+        positions[line].append(number)
+    kept = []
+    for issue in warnings:
+        if issue['kind'] not in {'time_moved', 'unknown_time', 'date_removed', 'task_reopened', 'no_owner'}:
+            continue
+        i = issue['line'] - 1
+        matches = positions.get(old[i], [])
+        if len(matches) == 1:
+            kept.append({**issue, 'line': matches[0]})
+        elif i < len(new) and (old[i] == new[i] or (issue['kind'] == 'unknown_time' and
+                              new[i].startswith(old[i]) and not _LINKS.search(new[i]))):
+            kept.append(issue)
+    return kept

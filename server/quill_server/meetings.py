@@ -12,18 +12,22 @@ import base64
 import json
 import logging
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import transcripts
 from .config import Config
 from .db import Database, fts_query
 from .errors import ApiError, bad_request, conflict, not_found
 from .events import EventBus
+from .features import notecheck
+from .features._note_repair import remaining_repairs
 from .folders import Folders
 from .hooks import Hooks
 from .storage import create_session_dir, remove_session_dir, write_meta
-from .util import atomic_write, atomic_write_json, iso, new_id, normalize_id, normalize_iso, utcnow
+from .util import atomic_write, atomic_write_json, iso, new_id, normalize_id, normalize_iso, parse_iso, utcnow
 from .webhooks import Webhooks
 
 log = logging.getLogger("quill.meetings")
@@ -80,6 +84,13 @@ class MeetingService:
         self.bus = bus
         self.webhooks = webhooks
         self.folders = folders
+        try:
+            self.zone = ZoneInfo(config.extra('TIMEZONE').strip() or 'UTC')
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError('QUILL_TIMEZONE must be an IANA time zone, such as America/Chicago') from None
+        self.note_context: Callable[[str], list[str]] = lambda mid: []
+        self._scan_key = None
+        self._scanned: dict[str, notecheck.Facts] = {}
         # Set by the app. Features react to events and filter text through it.
         self.hooks: Hooks | None = None
         # Set by the app: runs after a transcript becomes ready (auto notes).
@@ -173,6 +184,7 @@ class MeetingService:
             if protect_draft and self.has_draft(row['id']):
                 raise ApiError(401, 'session_required', REVIEW_NOTICE)
             self.db.execute("DELETE FROM meetings WHERE id=?", (row["id"],))
+            self._scanned.clear()
         remove_session_dir(self.session_path(row), self.config.sessions_dir)
         if self.hooks is not None:
             self.hooks.emit("meeting.deleted", row["id"])
@@ -619,10 +631,12 @@ class MeetingService:
 
     def note_draft(self, meeting_id: str) -> Row | None:
         row = self.require(meeting_id)
-        draft = self.db.one("SELECT markdown, version, stale, warnings_json, source, title FROM note_drafts WHERE meeting_id=?", (row['id'],))
+        draft = self.db.one("SELECT markdown, version, stale, warnings_json, omissions_json, source, title "
+                            "FROM note_drafts WHERE meeting_id=?", (row['id'],))
         if draft is None:
             return None
         draft["warnings"] = json.loads(draft.pop("warnings_json"))
+        draft.update(json.loads(draft.pop('omissions_json')))
         if draft['title']:
             draft['keep_title'] = not row['default_title']
         return {**draft, "stale": bool(draft["stale"]), "status": "draft"}
@@ -640,6 +654,28 @@ class MeetingService:
                 raise conflict("This draft is out of date. Replace or discard it.", "notes_conflict")
             return row
 
+    def meeting_day(self, row: Row) -> date:
+        return parse_iso(row['started_at'] or row['created_at']).astimezone(self.zone).date()
+
+    def _check_draft(self, row, markdown, repairs, digest, *, fresh):
+        mid = row['id']
+        segments = self.segments(mid, with_words=False)
+        day = self.meeting_day(row)
+        people = [a['name'] for a in json.loads(row['attendees_json'])]
+        own = '\n'.join([row['title'], row['user_notes_md'], *self.note_context(mid)])
+        # Only cache the last call's parsed speech, never results. Refresh the
+        # sources (including names, marks and notes) in the same transaction.
+        previous = self._scanned if self._scan_key == (mid, day) else {}
+        scanned = {}
+        for segment in segments:
+            text = segment['text']
+            if text not in scanned:
+                scanned[text] = previous.get(text) or notecheck.scan(text, day)
+        self._scanned, self._scan_key = scanned, (mid, day)
+        markdown, result = notecheck.review(markdown, segments, day, people, own, digest=digest,
+                                            repairs=repairs, add_dates=fresh, scanned=scanned)
+        return markdown, json.dumps(result.pop('warnings')), json.dumps(result)
+
     def store_draft(self, snapshot: Row, markdown: str, *, warnings: list[Row] | None = None, digest: str = "",
                     source: str = 'llm', title: str = '') -> Row:
         """Compare after model I/O. Never put draft text in the session directory or event bus."""
@@ -653,12 +689,14 @@ class MeetingService:
                 if any(current[key] != snapshot[key] for key in inputs):
                     raise conflict("Notes changed during generation. Reload and try again.", "notes_conflict")
                 version = new_id("drf")
+                markdown, issues, omitted = self._check_draft(current, markdown, warnings or [], digest, fresh=True)
                 self.db.execute(
-                    "INSERT INTO note_drafts(meeting_id, version, markdown, warnings_json, digest_md, source, title) "
-                    "VALUES (?,?,?,?,?,?,?) "
+                    "INSERT INTO note_drafts(meeting_id, version, markdown, warnings_json, omissions_json, digest_md, source, title) "
+                    "VALUES (?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(meeting_id) DO UPDATE SET version=excluded.version, markdown=excluded.markdown, stale=0, "
+                    "omissions_json=excluded.omissions_json, "
                     "warnings_json=excluded.warnings_json, digest_md=excluded.digest_md, source=excluded.source, title=excluded.title",
-                    (mid, version, markdown, json.dumps(warnings or []), digest, source, title.strip()[:200]),
+                    (mid, version, markdown, issues, omitted, digest, source, title.strip()[:200]),
                 )
                 self._review_changed(mid)
                 draft = self.note_draft(mid)
@@ -674,9 +712,15 @@ class MeetingService:
             raise bad_request("The draft cannot be empty.")
         try:
             with self.db.transaction():
-                mid = self.notes_snapshot(meeting_id, version, require_fresh=True)["id"]
-                self.db.execute("UPDATE note_drafts SET version=?, markdown=?, title=COALESCE(?,title) WHERE meeting_id=?",
-                                (new_id("drf"), markdown, title, mid))
+                row = self.notes_snapshot(meeting_id, version, require_fresh=True)
+                mid = row['id']
+                old = self.db.one('SELECT markdown, warnings_json, digest_md FROM note_drafts WHERE meeting_id=?', (mid,))
+                assert old is not None
+                repairs = remaining_repairs(old['markdown'], markdown, json.loads(old['warnings_json']))
+                _, issues, omitted = self._check_draft(row, markdown, repairs, old['digest_md'], fresh=False)
+                self.db.execute('UPDATE note_drafts SET version=?, markdown=?, title=COALESCE(?,title), '
+                                'warnings_json=?, omissions_json=? WHERE meeting_id=?',
+                                (new_id('drf'), markdown, title, issues, omitted, mid))
                 self._review_changed(mid)
                 draft = self.note_draft(mid)
                 assert draft is not None
@@ -688,6 +732,7 @@ class MeetingService:
         with self.db.transaction():
             row = self.notes_snapshot(meeting_id, version)
             self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
+            self._scanned.clear()
             self._review_changed(row["id"])
 
     def save_notes(self, meeting_id: str, markdown: str, source: str, *, title: str = "") -> Row | None:
@@ -722,6 +767,7 @@ class MeetingService:
                         self._set(row['id'], {'title': suggested, 'default_title': 0})
                         renamed = True
                     self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
+                    self._scanned.clear()
                 self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source})
                 self._review_changed(row['id'])
                 atomic_write(self.session_path(row) / "notes.md", markdown)

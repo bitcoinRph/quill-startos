@@ -21,10 +21,12 @@ _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
 _DEADLINE = re.compile(r'\b(?:by|due|until|deadline|tomorrow|tonight)\b', re.I)
 _WORD = re.compile(r'\w+')
+_ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
 
 
 def _links(line):
     times = []
+
     def collect(match):
         times.extend(parse_clock(t) for t in match[1].split(','))
         return ' '
@@ -61,6 +63,10 @@ def _deadline(days, base):
     for d in useful:
         if d.problem:
             return None, d.problem
+    if len(useful) > 1 and all(d.weekday is not None for d in useful):
+        # A repeated weekday can refer to different weeks or a recurring task.
+        if len({d.words.lower() for d in useful}) == 1:
+            return None, 'ambiguous'
     explicit = _dates(d for d in useful if d.weekday is None)
     weekdays = {d.weekday for d in useful if d.weekday is not None}
     if len(explicit) == 1 and weekdays:
@@ -72,6 +78,27 @@ def _deadline(days, base):
     else:
         when = useful[0].when
     return (None, 'past') if when < base else (when, '')
+
+
+def _owner_issue(owner, roster, initials, linked, segments, speech):
+    if not owner:
+        return True, None
+    name = _ROLE.sub('', owner.casefold())
+    if initials[name] > 1:
+        return True, None
+    source = segments[next(iter(linked))] if len(linked) == 1 else None
+    if source and _SELF.search(source['text']):
+        speaker = source['speaker'].casefold()
+        refusal = re.search(r"\bi (?:can['’]t|cannot)\b", source['text'], re.I)
+        is_speaker = name in (speaker, speaker.partition(' ')[0])
+        if is_speaker == bool(refusal):
+            return True, source
+    if name in roster or initials[name] == 1:
+        return False, None
+    # In a solo dictation one first-name label isn't a participant list.
+    if len(roster) == 1 and ' ' not in next(iter(roster)) and ' ' not in name and source and not _SELF.search(source['text']):
+        return False, None
+    return ' ' + ' '.join(_WORD.findall(name)) + ' ' not in speech, None
 
 
 def _missing_date(written, said, partial):
@@ -201,7 +228,9 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             for word in _terms(text[:revision.start()]):
                 revisions[word].append(i)
     initials = Counter(p.split()[0] for p in roster if p)
-    own = lookup(_links(own_text)[0])
+    speech = ' ' + ' '.join(' '.join(_WORD.findall(s['text'].casefold())) for s in segments) + ' '
+    personal, marks = _links(own_text)
+    own = lookup(personal)
     known_days = own.days + [day for f in facts for day in f.days]
     used, mentioned, terms = set(), set(), set()
     warnings = [dict(r) for r in repairs]
@@ -211,7 +240,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     lines = markdown.split('\n')
     for line, original in enumerate(lines, 1):
         raw = original.strip()
-        if not raw or raw.startswith('#'):
+        if not raw or (not email and raw.startswith('#')):
             continue
         body, times = _links(raw)
         task = _TASK.match(body)
@@ -233,23 +262,14 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             evidence = _evidence(source) if source else {}
             warnings.append(dict(kind=kind, line=line, detail=words[:200], times=times, **evidence, **extra))
 
-        if not email and not times and 'unknown_time' not in repaired[line]:
+        if not email and not linked and not set(times).intersection(marks) and 'unknown_time' not in repaired[line]:
             claim = body.lstrip('-*+ ').strip()
             if (task or written.values or len(claim.split()) > 1) and claim and claim not in own_text:
                 warn('no_source', claim)
         if task:
-            name = (owner or '').casefold()
-            unknown = name not in roster and initials[name] != 1
-            if unknown and name:
-                unknown = not any(name in s['text'].casefold() for s in segments)
-            if not owner or unknown or initials[name] > 1:
-                warn('owner_unknown', owner or task[1])
-            elif len(linked) == 1:
-                source = segments[next(iter(linked))]
-                speaker = source['speaker'].casefold()
-                refusal = re.search(r"\bi (?:can['’]t|cannot)\b", source['text'], re.I)
-                if _SELF.search(source['text']) and ((name in (speaker, speaker.partition(' ')[0])) == bool(refusal)):
-                    warn('owner_unknown', owner, source)
+            unknown, source = _owner_issue(owner, roster, initials, linked, segments, speech)
+            if unknown:
+                warn('owner_unknown', owner or task[1], source)
 
         seen = set()
         history = _HISTORY.search(body)
@@ -277,6 +297,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             support = exact_days
         dates_to_check = [d for d in written.days if d.when or d.problem or
                           not any(p.endswith(' ' + d.words.casefold()) and p in body.casefold() for p in roster)]
+        if email and re.fullmatch(r'(?:thanks|thank you) for today[.!]?', body, re.I):
+            dates_to_check = []
         missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial) if dates_to_check else ''
         later = _changed(linked, written, facts, segments, corrections, revisions)
         if later:
