@@ -53,7 +53,7 @@ class LlmService:
 
     # --- prompts ---
 
-    def system(self, base: str) -> str:
+    def system(self, base: str, *, strict: bool = False) -> str:
         """``base`` plus the grounding rule, the user's agent brief and the vocabulary terms."""
         parts = [base.strip(), GROUNDING]
         state = self._state
@@ -61,20 +61,24 @@ class LlmService:
             brief = str(state.settings.get("ai.agent_brief") or "").strip()
             if brief:
                 parts.append(f"About the user and their company (background, not meeting content):\n{brief}")
-            terms = self._vocabulary_terms()
+            terms = self._vocabulary_terms(strict=strict)
             if terms:
                 parts.append("Write these names and terms exactly as spelled here: " + ", ".join(terms))
         return "\n\n".join(parts)
 
-    def _vocabulary_terms(self) -> list[str]:
+    def _vocabulary_terms(self, *, strict: bool) -> list[str]:
         vocabulary = self._state.features.get("vocabulary") if self._state else None  # built by another feature
         if vocabulary is None:
             return []
         try:
             terms = [str(t) for t in vocabulary.terms()]
         except Exception:
+            if strict:
+                raise ApiError(502, "llm_failed", "could not load the vocabulary for notes") from None
             log.exception("vocabulary terms unavailable")
             return []
+        if strict:  # Notes budget the complete list; don't silently clip it here.
+            return terms
         out, used = [], 0
         for term in terms:
             used += len(term) + 2
@@ -97,19 +101,43 @@ class LlmService:
         detail = body.decode("utf-8", "replace").strip()[:200]
         return ApiError(502, "llm_failed", f"the LLM answered HTTP {status}" + (f": {detail}" if detail else ""))
 
-    async def complete(self, messages: Messages, *, temperature: float = 0.2) -> str:
-        """One reply as text. Raises 409 ``no_llm`` or 502 ``llm_failed``."""
+    async def complete(self, messages: Messages, *, temperature: float = 0.2, max_tokens: int | None = None) -> str:
+        """One text reply. Bounded requests require a complete answer and hide provider details."""
         self.require()
         url, headers, body = self._request(messages, temperature, stream=False)
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+            # This local model can spend the entire reply on reasoning and return no text.
+            if self.config.llm_base_url == "http://ollama.startos:11434/v1" and self.config.llm_model == "gemma4:e4b":
+                body["reasoning_effort"] = "none"
         try:
             async with self._client_factory() as client:
                 resp = await client.post(url, headers=headers, json=body)
             if resp.status_code >= 400:
-                raise self._http_error(resp.status_code, resp.content)
-            text = str(resp.json()["choices"][0]["message"].get("content") or "").strip()
+                raise self._http_error(resp.status_code, resp.content if max_tokens is None else b"")
+            data = resp.json()
+            choice = data["choices"][0]
+            content = choice["message"].get("content")
+            if max_tokens is not None:
+                # Some compatible servers omit finish_reason on a successful non-streamed reply.
+                if (
+                    choice.get("finish_reason", "stop") != "stop"
+                    or data.get("finish_reason", "stop") != "stop"
+                    or data.get("status") == "incomplete"
+                    or data.get("incomplete_details")
+                    or choice.get("status") == "incomplete"
+                ):
+                    raise ApiError(502, "llm_failed", "the LLM reply was incomplete; try a shorter template or another model")
+                if not isinstance(content, str):
+                    raise ApiError(502, "llm_failed", "the LLM did not return a text reply")
+            text = str(content or "").strip()
         except ApiError:
             raise
-        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
+        except (httpx.HTTPError, TimeoutError, KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
+            if max_tokens is not None:
+                if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+                    raise ApiError(502, "llm_failed", "the LLM timed out; retry when the model is less busy") from None
+                raise ApiError(502, "llm_failed", "the LLM request failed; check the model and try again") from None
             raise ApiError(502, "llm_failed", f"the LLM request failed: {exc}") from exc
         if not text:
             raise ApiError(502, "llm_failed", "the LLM returned no text")

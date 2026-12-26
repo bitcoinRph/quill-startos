@@ -55,7 +55,7 @@ def test_whole_requests_fit_and_each_part_reaches_the_next_round_in_order(make_c
         assert "Granola" not in system and "from one hour on" not in system
         assert "exclusions" in system and "year" in system and "tomorrow" in system
     assert [line for batch in maps for line in batch] == [compact_line(s) for s in state.meetings.segments(mid)]
-    expected = [(re.search(r"line(\d+)", b[0])[1], re.search(r"line(\d+)", b[-1])[1]) for b in maps]
+    expected = [(re.findall(r"line(\d+)", b[0])[0], re.findall(r"line(\d+)", b[-1])[0]) for b in maps]
     assert len(maps) > 2 and reductions == expected
     final = fake.user_of(fake.requests[-1])
     assert re.findall(r"first(\d+) last(\d+)", final) == expected
@@ -161,3 +161,131 @@ def test_auto_failure_at_any_stage_logs_no_payload_and_writes_nothing(make_clien
     meetings = state_of(client).meetings
     row = meetings.require(mid)
     assert not row["ai_notes_md"] and not (meetings.session_path(row) / "notes.md").exists()
+
+
+def test_failed_notes_file_write_rolls_back_database(make_client, monkeypatch):
+    fake = FakeLlm("New notes")
+    client = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    meetings = state_of(client).meetings
+    meetings.save_notes(mid, "Original", "agent")
+
+    def full_disk(path, data):
+        raise OSError("private")
+
+    monkeypatch.setattr("quill_server.meetings.atomic_write", full_disk)
+    response = generate(client, mid)
+    assert response.status_code == 500 and "private" not in response.text
+    row = meetings.require(mid)
+    assert (row["ai_notes_md"], row["ai_notes_source"]) == ("Original", "agent")
+    assert (meetings.session_path(row) / "notes.md").read_text() == "Original"
+
+
+def test_background_failure_is_not_ignored(make_client, caplog):
+    def unavailable(mid):
+        raise RuntimeError("private")
+
+    fake = FakeLlm()
+    client = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    state_of(client).notes.extra_context.append(unavailable)
+    response = generate(client, mid)
+    assert response.status_code == 502 and "private" not in response.text + caplog.text
+    assert not fake.requests
+
+
+@pytest.mark.parametrize("reply", ["Calendar [0:02]", "- [ ] Send quote (due 2028-01-02) [0:00:02]"])
+def test_rejects_short_times_and_invented_iso_year(make_client, reply):
+    fake = FakeLlm(reply)
+    client = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(client, [("Lee", 2000, 3000, "I'll send the quote January second.")])
+    assert generate(client, mid).status_code == 502
+    assert not state_of(client).meetings.require(mid)["ai_notes_md"]
+
+
+def test_unbounded_completion_keeps_its_contract(make_client):
+    def handler(request):
+        assert "max_tokens" not in json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "text"}, "finish_reason": "length"}]})
+
+    client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), **LLM)
+    assert client.portal.call(state_of(client).notes.llm.complete, []) == "text"
+
+
+@pytest.mark.parametrize("base,model,local", [
+    ("http://ollama.startos:11434/v1", "gemma4:e4b", True),
+    ("http://ollama.startos:11434/v1", "other", False),
+    ("https://llm.test/v1", "gemma4:e4b", False),
+])
+def test_only_known_local_gemma_uses_reply_budget_for_text(make_client, base, model, local):
+    fake = FakeLlm("notes")
+    client = make_client(notes_client=fake.client(), llm_base_url=base, llm_model=model)
+    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    assert generate(client, mid).status_code == 200
+    client.portal.call(state_of(client).notes.llm.complete, [])
+    bounded, regular = fake.requests
+    assert bounded.get("reasoning_effort") == ("none" if local else None)
+    assert "reasoning_effort" not in regular
+
+
+def test_multiple_reductions_keep_both_ends_and_the_middle(make_client):
+    stages = []
+
+    def reply(body):
+        user = FakeLlm.user_of(body)
+        ids = re.findall(r"tag\d+", user)
+        if "Template instructions:" in user:
+            stages.append("final")
+            return " ".join(ids)
+        if "raw:" in user:
+            stages.append("map")
+            return ids[0] + " first " + "x" * 800
+        if "first" in user:
+            stages.append("reduce1")
+            return " ".join(ids) + " second " + "y" * 520
+        stages.append("reduce2")
+        return " ".join(ids)
+
+    fake = FakeLlm(reply)
+    client = make_client(notes_client=fake.client(), **LLM)
+    tags = [f"tag{i}" for i in range(16)]
+    mid = seed_meeting(client, [("A", i, i + 1, f"raw:{tag} " + "z" * 1300) for i, tag in enumerate(tags)])
+    assert generate(client, mid).json()["markdown"].split() == tags
+    assert list(dict.fromkeys(stages)) == ["map", "reduce1", "reduce2", "final"]
+    for body in fake.requests:
+        check_budget(body)
+
+
+def test_incomplete_provider_status_cannot_save_text(make_client):
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "partial"}}], "finish_reason": "length"})
+
+    client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), **LLM)
+    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    assert generate(client, mid).status_code == 502
+    assert not state_of(client).meetings.require(mid)["ai_notes_md"]
+
+
+def test_transport_timeout_is_safe_even_without_an_http_response(make_client):
+    def timeout(request):
+        raise TimeoutError("private")
+
+    client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(timeout)), **LLM)
+    mid = seed_meeting(client, [("A", 0, 500, "hello")])
+    response = generate(client, mid)
+    assert response.status_code == 502 and "timed out" in response.text and "private" not in response.text
+    assert not state_of(client).meetings.require(mid)["ai_notes_md"]
+
+
+def test_action_citation_survives_a_trailing_period(make_client):
+    from quill_server.features.actions import parse_action_items
+
+    fake = FakeLlm("## Action items\n- [ ] **Sam**: Send the invite Wednesday [0:04:58].")
+    client = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(client, [("Sam", 298000, 299000, "I'll send the invite Wednesday.")])
+    markdown = generate(client, mid, "sales").json()["markdown"]
+    action, = parse_action_items(markdown)
+    assert action["source_ms"] == 298000 and action["due"] is None
+    assert action["text"] == "Send the invite Wednesday"
+    prompt = FakeLlm.user_of(fake.requests[0])
+    assert "job values" in prompt and "unassigned" in prompt

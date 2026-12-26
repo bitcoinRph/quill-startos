@@ -1,7 +1,7 @@
 """Action items: parsed from the notes' "Action items" section, plus the ones people add.
 
 Format (the notes templates ask for it, and agents should write it):
-``- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]``. Owner, due date and time are optional.
+``- [ ] **Owner**: task (due YYYY-MM-DD) [h:mm:ss]``. Owner, due date and time are optional.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ SECTION_NAMES = ("action items", "action item", "next steps", "follow-ups", "fol
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 _BOLD_LINE = re.compile(r"^\s*\*\*([^*]+?)\*\*\s*:?\s*$")
 _CHECKBOX = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*\S)\s*$")
-_TIME_TAIL = re.compile(rf"(?:\s*\[({CLOCK_PATTERN})\])+\s*$")
+_TIME_TAIL = re.compile(rf"(?:\s*\[({CLOCK_PATTERN})\])+\.?\s*$")
 _DUE = re.compile(r"\(\s*due:?\s*(\d{4}-\d{2}-\d{2})\s*\)", re.IGNORECASE)
 _OWNER = re.compile(r"^\*\*([^*:]+?)\*\*\s*:\s*(.*)$|^\*\*([^*:]+?):\*\*\s*(.*)$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

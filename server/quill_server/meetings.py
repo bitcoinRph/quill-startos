@@ -583,8 +583,10 @@ class MeetingService:
             raise bad_request("source must be agent, user or llm")
         row = self.require(meeting_id)
         first = not row["ai_notes_md"]
-        self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source})
-        atomic_write(self.session_path(row) / "notes.md", markdown)
+        # Roll the row back if writing the session file fails. Publish only after commit.
+        with self.db.transaction():
+            self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source})
+            atomic_write(self.session_path(row) / "notes.md", markdown)
         self.bus.publish(row["id"], {"type": "notes", "source": source})
         self.emit("notes.ready", row["id"], source=source, first_notes=first)
         return first
