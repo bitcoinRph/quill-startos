@@ -14,6 +14,19 @@ class Pcm16kProcessor extends AudioWorkletProcessor {
     this.sumSq = 0
     this.peak = 0
     this.port.onmessage = (e) => {
+      if (e.data === 'pause') {
+        this.paused = true
+        this.emit(false)
+        this.need = this.ratio
+        this.acc = 0
+        this.port.postMessage('paused')
+        return
+      }
+      if (e.data === 'resume') {
+        this.paused = false
+        this.port.postMessage('resumed')
+        return
+      }
       if (e.data !== 'flush') return
       this.finished = true
       this.emit(true)
@@ -44,6 +57,7 @@ class Pcm16kProcessor extends AudioWorkletProcessor {
 
   process(inputs) {
     if (this.finished) return false
+    if (this.paused) return true
     const input = inputs[0]
     if (!input || input.length === 0) return true
     const ch = input.length

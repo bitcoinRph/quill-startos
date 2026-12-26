@@ -158,11 +158,19 @@ class Recorder extends EventTarget {
     const mute = this.ctx.createGain()
     mute.gain.value = 0
     src.connect(node).connect(mute).connect(this.ctx.destination)
-    const input = { id: t.track_id, src, node, mute }
+    const input = { id: t.track_id, src, node, mute, resumes: [] }
+    // The worklet's port is ordered. Drain the pre-pause tail before ending
+    // the piece, even when Pause and Resume are clicked in quick succession.
     node.port.onmessage = e => {
       if (e.data === 'flushed') input.finish?.()
-      else if (t.active && t.stream === stream) this.onFrame(e.data)
+      else if (e.data === 'paused') this.pauseBoundary(t)
+      else if (e.data === 'resumed') this.pauseBoundary(t, input.resumes.shift() - this.origin)
+      else if (t.active && t.stream === stream) {
+        if (this.paused) this.sendBinary(t.track_id, e.data.pcm)
+        else this.onFrame(e.data)
+      }
     }
+    if (this.paused) node.port.postMessage('pause')
     this.nodes.push(input)
     t.lastFrame = performance.now()
     t.received = false
@@ -440,17 +448,27 @@ class Recorder extends EventTarget {
     this.paused = !!on
     for (const t of this.tracks) {
       if (!t.active) continue
-      const q = this.queue(t.track_id)
-      if (on) {
-        if (q.caughtUp) this.sendJSON({ type: 'track_end', track_id: t.track_id })
-      } else {
-        q.nextMs = Math.max(q.nextMs, this.elapsedMs())
-        t.lastFrame = performance.now()
-        t.received = false
-        this.describe(t)
-      }
+      const input = this.nodes.find(n => n.id === t.track_id)
+      if (input) {
+        if (!on) input.resumes.push(this.elapsedMs() + this.origin)
+        input.node.port.postMessage(on ? 'pause' : 'resume')
+      } else this.pauseBoundary(t, on ? null : this.elapsedMs())
+      this.levels[t.track_id] = 0
+      t.received = false
+      t.lastFrame = performance.now()
     }
+    this.emit('level')
     this.change()
+  }
+
+  pauseBoundary(t, resumeAt = null) {
+    const q = this.queue(t.track_id)
+    if (resumeAt == null) {
+      if (q.caughtUp) this.sendJSON({ type: 'track_end', track_id: t.track_id })
+    } else {
+      q.nextMs = Math.max(q.nextMs, resumeAt)
+      this.describe(t)
+    }
   }
 
   async mark() {
