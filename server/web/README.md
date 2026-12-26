@@ -50,7 +50,12 @@ Lists may be a bare array or wrapped (`items`, `meetings`, `templates`, `keys`, 
 `user_notes_md`, `ai_notes_md`, `ai_notes_source`. `GET /health` may carry `model_download
 {bytes,total}` or `model_progress` (0..1) while the model downloads.
 
-The review editor loads `draft` from `GET /meetings/{id}/notes/draft`. Its autosave sends
-`{version, markdown}` to `PATCH` on that path, not to **My notes**. Each reply gives the
-next version. A 409 leaves the local text available to copy. Only **Save reviewed notes**
-posts to `notes/draft/publish`. The dev mock keeps drafts in memory until it stops.
+The review screen loads `draft` from `GET /meetings/{id}/notes/draft`. Tap a line or its time
+to read the words from the call. **Next to check** steps through the marks. **Edit** keeps the
+time link. Enter saves the line and Escape cancels. **Edit as text** opens the same draft,
+including links. Tap the count of things left out to add a quote and its time.
+
+Autosave sends `{version, markdown, title, checked}` to `PATCH` on that path, not to **My notes**.
+**Looks fine** applies only to that line and its source. It does not remove the warning from
+the text view. Each reply gives the next version. A 409 leaves the local text available to copy.
+Only **Save reviewed notes** posts to `notes/draft/publish`. Checks are private and never block it.

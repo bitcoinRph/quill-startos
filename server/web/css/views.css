@@ -72,6 +72,44 @@
 .draft-review { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
 .draft-review .notes-area { border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 10px; font-size: 16px; resize: vertical; }
 .draft-review .notes-area:focus-visible { outline: 2px solid var(--accent); }
+.draft-review { overflow-wrap: anywhere; }
+.draft-review .btn { max-width: 100%; white-space: normal; }
+.review-summary { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+.review-summary .row { row-gap: 0; }
+.review-summary > strong { font-size: 18px; }
+.review-summary .review-missing { justify-self: start; text-align: start; padding: 0; color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+.review-summary h3 { font-size: 13px; color: var(--muted); font-weight: 500; }
+.review-body { min-width: 0; }
+.review-nav { position: sticky; top: 0; background: var(--surface); z-index: 2; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.review-nav .btn { padding-inline: 9px; font-size: 14px; }
+.review-nav > span:empty { display: none; }
+.review-lines ul, .review-lines ol { margin: 0; padding: 0; list-style: none; }
+.review-line, .review-left { scroll-margin-top: 60px; }
+.review-line { border-bottom: 1px solid var(--border); padding: 6px 0; }
+.review-main { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
+.review-main h4 { flex: 1; margin: 10px 0 0; min-width: 0; }
+.review-main h4 .review-claim { font: 600 20px/1.25 var(--serif); }
+.review-main > span { color: var(--muted); }
+.review-main .review-claim { flex: 1; min-width: 0; display: block; text-align: start; padding: 4px; font-weight: 400; line-height: 1.5; }
+.review-main .btn.sm { padding-inline: 6px; color: var(--accent-ink); }
+.review-reason { padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface-2); color: var(--muted); }
+.needs-check .review-reason { background: var(--warn-soft); color: var(--warn); }
+.review-source, .review-left { background: var(--surface-2); border-radius: var(--r-sm); margin: 8px 0; padding: 8px 12px; }
+.review-source { border-inline-start: 3px solid var(--accent); }
+.review-source > div, .review-left article { padding-block: 8px; }
+.review-source > div + div, .review-left article { border-top: 1px solid var(--border); }
+.review-source .row, .review-left .row { color: var(--muted); margin-bottom: 3px; }
+.review-source .btn { margin-left: auto; }
+.draft-review mark { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; border-radius: 3px; }
+.review-form textarea { font-size: 16px; }
+.draft-checks li { margin-bottom: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .draft-review .btn { transition: none; }
+}
+@media (max-height: 600px), (max-width: 340px) {
+  .mpage:has(.draft-review) { min-height: 780px; }
+  .review-nav { position: static; }
+}
 .mcol > .tabs { padding: 0 8px; flex: none; }
 .strip-n { margin: 0 24px; flex: none; }
 .lbl { display: inline; }
@@ -260,8 +298,19 @@ dialog.drawer .chat { padding: 0; }
   .strip-n { margin: 0 8px; }
   .mcols { padding: 0; gap: 0; }
   .mcol { border-radius: 0; border-width: 1px 0 0; }
-  .tools .lbl { display: none; }
-  .tools .btn { padding: 0 10px; }
+  .tools { gap: 4px; }
+  .tools .btn { padding: 0 6px; min-height: 44px; min-width: 44px; font-size: 14px; }
+  .tools .btn:has(.lbl) .ic { display: none; }
+  .draft-review .btn, .mpage .pane-head :is(.btn, .select) { min-height: 44px; min-width: 44px; }
+  .draft-review .btn.cite { border-radius: var(--r-sm); }
+  .notes-body { padding-inline: 12px; }
+  .mpanel:has(.draft-review) .pane-head { padding: 6px 12px; gap: 4px; }
+  .mpanel:has(.draft-review) .pane-head .select { flex: 1; width: 0; }
+  .mpanel:has(.draft-review) .pane-head .grow { display: none; }
+  .mpanel:has(.draft-review) .pane-head .btn { padding-inline: 6px; font-size: 14px; }
+  .review-summary .review-missing { font-size: 14px; }
+  .review-main { gap: 2px; }
+  .review-main > .review-claim { min-width: min(132px, 100%); }
   .mplayer { padding: 6px 12px; }
   .player { gap: 6px; }
   .player .pspeed, .player .plane-toggles { display: none; }

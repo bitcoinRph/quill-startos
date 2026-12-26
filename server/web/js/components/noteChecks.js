@@ -1,7 +1,7 @@
 // Render private review data as text, never as HTML or as part of the notes.
 import { h, fmtClock } from '../util.js'
 
-function warningText({ kind, detail, to, times, quote, at_ms, reason }) {
+export function warningText({ kind, detail, to, times, quote, at_ms, reason }) {
   const near = times?.length ? ` near ${times.map(fmtClock).join(', ')}` : ''
   const said = quote ? ` At ${fmtClock(at_ms)}: “${quote}”` : ''
   switch (kind) {

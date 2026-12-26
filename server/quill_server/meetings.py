@@ -320,6 +320,8 @@ class MeetingService:
             out["ai_notes_md"] = row["ai_notes_md"]
         if "tracks" in include:
             out["tracks"] = self.tracks(row["id"])
+            out['has_audio'] = any((self.session_path(row) / segment['file']).is_file()
+                                   for track in out['tracks'] for segment in track['segments'])
         if "transcript" in include:
             out["transcript"] = self.segments(row["id"], with_words="words" in include)
         return out

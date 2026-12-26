@@ -7,7 +7,7 @@ import { createTranscriptPanel } from '../components/transcriptPanel.js'
 import { createPlayer } from '../components/player.js'
 import { createChat } from '../components/chat.js'
 import { createNotesArea, createNotesBox } from '../components/notesBox.js'
-import { checkList } from '../components/noteChecks.js'
+import { createDraftReview } from '../components/draftReview.js'
 import { loadSegments } from '../segments.js'
 import { createSpeakersPanel } from '../components/speakersPanel.js'
 import { openShare, openFollowUp, openSend } from '../components/meetingDialogs.js'
@@ -42,7 +42,6 @@ export function render(root, route, app) {
   let notesGenError = null
   const draftPath = `/meetings/${enc}/notes/draft`
   const editor = createNotesArea('AI draft')
-  const checks = h('div')
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
   let draft = null
   let draftTimer = null
@@ -240,7 +239,7 @@ export function render(root, route, app) {
   // ---------- audio
   function paintPlayer() {
     if (m.status !== 'ready' && player) { player.destroy(); player = null; tp.list.setSeekEnabled(false) }
-    const canPlay = m.status === 'ready' && tracks.size > 0
+    const canPlay = m.status === 'ready' && tracks.size > 0 && m.has_audio !== false
     playerSlot.hidden = !canPlay
     if (!canPlay || player) return
     const lastEnd = Math.max(0, ...tp.list.items.map((s) => s.end_ms))
@@ -262,16 +261,19 @@ export function render(root, route, app) {
   // ---------- notes
   const saveState = h('div', { class: 'small muted', 'aria-live': 'polite' })
   const save = h('button', { class: 'btn primary', type: 'button', onclick: () => changeDraft('publish') }, 'Save reviewed notes')
+  const review = createDraftReview({ editor, save, saveState, nameOf, segments: () => tp.list.items,
+    audio: () => m.has_audio && m.status === 'ready', play: ms => player?.seek(ms, true), flush: flushDraft })
+  const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' })
   const autosave = debounce(flushDraft, 800)
   let saving = null
   let saveError = null
-  const dirty = () => draft && editor.value.trim() && (editor.value !== draft.markdown || suggestion.value !== (draft.title || ''))
+  const dirty = () => draft && editor.value.trim() && (review.dirty || editor.value !== draft.markdown || suggestion.value !== (draft.title || ''))
   const reviewBody = () => ({ version: draft.version, markdown: editor.value, title: suggestion.value })
 
   function updateSave() {
     if (!draft) return
-    checks.style.visibility = editor.value === draft.markdown ? '' : 'hidden'
     editor.readOnly = notesBusy || draft.stale
+    review.update(draft)
     suggestion.readOnly = editor.readOnly || !!draft.keep_title
     save.disabled = editor.readOnly || !editor.value.trim()
     if (saveError) fill(saveState, saveError)
@@ -286,7 +288,7 @@ export function render(root, route, app) {
     if (conflict) draft.stale = true
     const help = conflict ? 'Then check the latest draft.' : e.status === 401 ? 'Sign in in another tab, then retry.' : 'Check your connection and retry.'
     saveError = notice('error', `Your edits are not saved. Copy them somewhere private before you reload. ${help} `,
-      h('button', { class: 'btn sm', type: 'button', onclick: () => { editor.focus(); editor.select() } }, 'Select my edits'),
+      h('button', { class: 'btn sm', type: 'button', onclick: review.selectText }, 'Select my edits'),
       !conflict && h('button', { class: 'btn sm', type: 'button', onclick: flushDraft }, 'Retry draft save'))
   }
 
@@ -295,9 +297,9 @@ export function render(root, route, app) {
   async function saveEdits() {
     try {
       while (dirty() && !notesBusy && !draft.stale) {
-        const body = reviewBody()
+        const body = { ...reviewBody(), checked: review.checked }
         draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
-        if (editor.value === draft.markdown) fill(checks, checkList(draft))
+        review.saved(draft, body.checked)
       }
     } catch (e) {
       autosave.cancel()
@@ -362,7 +364,7 @@ export function render(root, route, app) {
   function paintAi() {
     const ready = m.status === 'ready'
     const hasNotes = !!(m.ai_notes_md && m.ai_notes_md.trim())
-    const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' }, templates.map((t) => h('option', { value: t.id }, t.name)))
+    if (!sel2.length && templates.length) fill(sel2, templates.map(t => h('option', { value: t.id }, t.name)))
     const btn = h('button', { class: `btn ${hasNotes || draft ? '' : 'primary'}`, type: 'button',
       disabled: notesBusy || !ready || !templates.length || !tp.list.items.length, onclick: () => changeDraft('generate', sel2.value) },
     icon('sparkle'), notesBusy ? 'Working…' : draft ? 'Replace draft' : hasNotes ? 'Regenerate' : 'Generate notes')
@@ -371,15 +373,13 @@ export function render(root, route, app) {
     fill(aiBody, notesGenError || '')
     if (draft) {
       updateSave()
-      fill(checks, checkList(draft))
       aiBody.append(h('section', { class: 'stack draft-review' },
-        h('h3', null, 'AI draft — check against the transcript'),
-        h('span', { class: 'small' }, draft.source === 'agent' ? 'Written by an agent' : 'Written by the notes model'),
+        review.header,
         draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
-          : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'),
-        checks, editor, saveState,
-        h('span', { class: 'small' }, 'Save reviewed notes publishes the text above, updates Actions and sends it to active destinations. Existing share links will show it.'),
+          : null,
+        review.body,
+        h('span', { class: 'small' }, 'Saving publishes these notes to active destinations and share links. It also updates Actions.'),
         h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
     }
     if (hasNotes) aiBody.append(h('h3', null, 'Published notes ', m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null),
