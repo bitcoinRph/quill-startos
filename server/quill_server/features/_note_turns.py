@@ -5,12 +5,12 @@ import re
 _REQUEST = re.compile(r"\b(?:(?:can|could|would|will) you|please|you (?:send|take|handle)|"
                       r"(?:send|mail|invoice|bring|tell|show) (?:me|us)|(?:need|want) you to|"
                       r"(?:hand|pass|assign|delegate) (?:it|this|that) to)\b", re.I)
-_TAKE = re.compile(r"\b(?:i(?: will|['’]ll| can| accept)|will do|count me in|on it|leave it (?:to|with) me|"
+_TAKE = re.compile(r"\b(?:i(?: will|['’]ll| can| accept)|will do|count me in|i['’]m on it|leave it (?:to|with) me|"
                    r"you(?:['’]ll| will) (?:get|have|receive)|i(?:['’]ve| have) got (?:it|this))\b", re.I)
 _DECLINE = re.compile(r"\bi (?:can['’]t|cannot|won['’]t|will not|decline|am unable|can not)\b", re.I)
 _YES = re.compile(r"^(?:yes|sure|okay|ok|absolutely|of course|fine|sounds good|agreed|makes sense|"
                   r"that works|let['’]s do (?:it|that)|perfect|right|deal|exactly|great)\b", re.I)
-_ANSWER = re.compile(r"^(?:yes|no|let['’]s|we (?:should|will|can)|i['’]d|we['’]ll|use|go with|wait|do it)\b", re.I)
+_ANSWER = re.compile(r"^(?:yes|no|let['’]s do it|we (?:should|will|can)|go with that|wait|do it)[.! ]*$", re.I)
 _UNCLEAR = re.compile(r"\b(?:maybe|not sure|don['’]t know|haven['’]t decided|depends|undecided|perhaps)\b", re.I)
 _NEGATIVE = re.compile(r"^(?:no(?:pe)?\b|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
                        r"cancel (?:it|that)|please don['’]t|i (?:can['’]t|cannot) change|we won['’]t)|"
@@ -34,7 +34,7 @@ def matches(owner, row):
 
 def exchange(i, rows, facts, terms):
     """Return (request, acceptance). The requester can also make a separate promise."""
-    for k in range(i, min(i + 2, len(rows))):
+    for k in range(i, min(i + 3, len(rows))):
         text = rows[k]['text']
         if not _REQUEST.search(text) or not close(rows, i, k + 1):
             continue
@@ -49,7 +49,19 @@ def exchange(i, rows, facts, terms):
                 break
             if not terms & (facts[k].terms | facts[j].terms):
                 break
-            if k != i and not terms & facts[i].terms:
+            if k != i:
+                # The turn after a promise can start a different task. A
+                # common verb or a count alone cannot transfer ownership.
+                common = terms & facts[i].terms & (facts[k].terms | facts[j].terms)
+                if not common - {'one', 'send', 'take', 'make', 'today', 'tomorrow'} or not _TAKE.search(answer):
+                    break
+            # An unrelated promise with a day is not an acceptance. Allow a
+            # short assent or a reference back to the thing requested.
+            if not terms & facts[j].terms and not re.search(r'\b(?:it|that|this|them|those)\b', answer, re.I):
+                rest = facts[j].terms - {'yes', 'sure', 'okay', 'fine', 'absolutely', 'agreed', 'course', 'will'}
+                if rest - {w for d in facts[j].days for w in d.words.casefold().split()}:
+                    break
+            if _YES.match(answer) and not _TAKE.search(answer) and re.search(r'\b(?:but|except)\b', answer, re.I):
                 break
             return k, j
     return None
@@ -98,6 +110,7 @@ def settled(linked, rows, facts, terms):
         topic = terms & facts[i].terms - {'time', 'thing', 'issue', 'question', 'need', 'want', 'now'}
         reply = answer['text'].strip()
         if (topic and _YES.match(assent['text'].strip()) and '?' not in reply and not _UNCLEAR.search(reply)
+                and not re.search(r'\b(?:might|could|possibly|unsure|decide later)\b', reply, re.I)
                 and (topic & facts[i+1].terms or _ANSWER.match(reply))):
             return answer
     return None
