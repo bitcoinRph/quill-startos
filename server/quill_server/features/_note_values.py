@@ -15,6 +15,7 @@ _DIGITS = {k: str(v) for k, v in _SMALL.items() if v < 10} | {'oh': '0'}
 _SIMPLE = {'half': '0.5', 'dozen': '12', 'twice': '2', 'couple': '2', 'quarter': '0.25'}
 _START = _SMALL.keys() | _TENS.keys() | _SIMPLE.keys() | {'a', 'oh', 'noon', 'midnight'}
 _FRACTIONS = {'1/2': '0.5', '1/4': '0.25', '3/4': '0.75', '1/3': '1/3'}
+_DENOMINATORS = {'half': 2, 'halves': 2, 'quarter': 4, 'fourth': 4, 'fifth': 5, 'eighth': 8, 'tenth': 10}
 _CURRENCY = {name: symbol for symbol, names in (
     ('$', 'dollar dollars usd bucks buck'), ('€', 'euro euros eur'), ('£', 'pound pounds gbp')
 ) for name in names.split()}
@@ -45,6 +46,9 @@ class Number(NamedTuple):
         if not self.currency:
             if self.words.lower().endswith(('%', 'percent', 'per cent')):
                 yield '%' + self.key
+                # A sub-unit percentage and a fraction differ by a factor of 100.
+                if self.key.startswith('0.'):
+                    return
             elif self.key.startswith('0.'):
                 yield '%' + _scale(self.key, 2).rstrip('.')
         for key in self.readings:
@@ -74,10 +78,16 @@ def _pair(w, i):
 
 
 def _spoken(w, start):
-    if w[start] in ('one', 'a') and w[start + 1] in ('half', 'quarter'):
-        return _SIMPLE[w[start + 1]], start + 2
-    if w[start] in ('two', 'three') and w[start + 1] in ('quarters', 'fourths'):
-        return ('0.75' if w[start] == 'three' else '0.5'), start + 2
+    # Only convert exact, terminating ratios. Do not round a third to 33%.
+    numerator = 1 if w[start] == 'a' else _SMALL.get(w[start])
+    if numerator:
+        denominator = _DENOMINATORS.get(w[start + 1].removesuffix('s'))
+        end = start + 2
+        if w[start + 1:start + 3] == ['out', 'of']:
+            denominator = _SMALL.get(w[start + 3])
+            end = start + 4
+        if denominator in (2, 4, 5, 8, 10) and numerator < denominator:
+            return str(numerator / denominator), end
     if w[start] == 'a' and w[start + 1] in ('third', 'couple'):
         return _SIMPLE.get(w[start + 1], '1/3'), start + 2
     if w[start] in _SIMPLE:
@@ -167,11 +177,16 @@ def _clock(w, start):
     if not 1 <= hour <= 12 or _QUANTITY.fullmatch(w[j + 2]) or w[j + 2] in _CURRENCY:
         return None  # e.g. five to ten seats
     period = special.get(token, '')
+    end = j + 2
     if w[j] in ('to', 'till', 'til'):
+        # The stated period belongs to the upcoming hour, not the result.
+        if hour == 12 and w[end] in ('am', 'pm'):
+            period = w[end]
+            end += 1
         hour, minute = (hour - 1) or 12, 60 - minute
         if period:
             period = 'am' if period == 'pm' else 'pm'
-    return f'{hour}:{minute:02}', j + 2, period
+    return f'{hour}:{minute:02}', end, period
 
 
 def _group(w, start):

@@ -35,9 +35,13 @@ def test_an_unrelated_scheduling_question_does_not_supersede_the_agreement():
 
 @pytest.mark.parametrize('speech,good,bad', [
     ('About half of them.', '50%', '40%'), ('Three quarters voted.', '75 percent', '3%'),
+    ('Half are booked.', '50 per cent', '0.5%'), ('0.75 percent', '0.75%', 'three quarters'),
+    ('One fifth of sales', '20%', '5%'), ('Three out of four', '75%', '25%'),
     ('Fifty percent of our time.', 'one half', 'one quarter'), ('75%', '3/4', '1/4'),
     ('At five to six.', '5:55', '6:05'), ('at twenty minutes to eight pm', '19:40', '7:40 am'),
     ('ten to noon', '11:50 am', '11:50 pm'), ('at midnight', '00:00', 'noon'),
+    ('fifteen minutes to twelve pm', '11:45 am', '11:45 pm'),
+    ('five to 12 a.m.', '23:55', '11:55 am'), ('ten till midnight', '23:50', '11:50 am'),
     ('at noon', '12 pm', 'midnight'), ('at 15 to 4', '3:45', '4:15'),
     ('Budget thirty five k.', '$35000', '$35'), ('Two point five K', '2500', '2.5'),
     ('a week from today', 'January 6', 'today'), ('two weeks from today', 'January 13', 'today'),
