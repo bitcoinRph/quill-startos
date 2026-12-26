@@ -34,7 +34,7 @@ export function checkList({ warnings, left_out, left_out_more }, email = false) 
       return h('li', null, `${where}: ${warningText(w)}`)
     }),
     left_out?.map(item => h('li', null,
-      `Said in the call, not found in the notes: ${item.detail} at ${fmtClock(item.at_ms)} (${item.speaker}).`,
-      item.detail !== item.quote ? ` “${item.quote}”` : null)),
+      `Said in the call, not found in the notes: ${item.said || item.quote} at ${fmtClock(item.at_ms)} (${item.speaker}).`,
+      item.said && item.said !== item.quote ? ` “${item.quote}”` : null)),
     left_out_more ? h('li', null, `${left_out_more} more not shown.`) : null)
 }

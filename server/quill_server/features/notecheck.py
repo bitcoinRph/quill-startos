@@ -50,7 +50,7 @@ def scan(text, base):
     tokens = set(words)
     nums, days = read(text, base, tokens)
     terms = {w for w in tokens if len(w) > 2 and w not in STOPWORDS}
-    return Facts(nums, days, {n.key for n in nums}, terms, ' '.join(words))
+    return Facts(nums, days, {key for n in nums for key in n.readings}, terms, ' '.join(words))
 
 
 def _dates(days):
@@ -109,6 +109,9 @@ def _missing_date(written, said, partial):
     actual = _dates(said)
     weekdays = {d.weekday() for d in actual}
     for day in written:
+        if day.ordinal and (day.ordinal in partial or any(d.ordinal == day.ordinal for d in said)
+                            or any(d.day == day.ordinal for d in actual)):
+            continue
         if day.words.casefold() in names or day.weekday in weekdays:
             continue
         if day.when in actual:
@@ -132,23 +135,29 @@ def _omissions(segments, facts, used, mentioned, terms, digest):
     covered = set()
     by_time = {}
 
-    def add(rank, key, segment, kind, detail):
+    def add(rank, key, segment, kind, detail, said=''):
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
-                buckets[rank].append(dict(kind=kind, detail=detail[:180], **_evidence(segment)))
+                item = dict(kind=kind, detail=detail[:180], **_evidence(segment))
+                if said and (said != detail or not any(c.isdigit() for c in said)):
+                    item['said'] = said
+                if said and said not in item['quote']:
+                    start = max(0, segment['text'].find(said) - 60)
+                    item['quote'] = segment['text'][start:start + max(300, len(said) + 60)]
+                buckets[rank].append(item)
 
     for segment, f in zip(segments, facts):
         stamp = segment['start_ms'] // 1000 * 1000
         by_time[stamp] = segment
         text = segment['text']
         folded = text.casefold()
-        for n in f.numbers:
-            if n.display and n.key not in mentioned:
-                rank = 0 if n.display[0] in '$£€' else 2
-                add(rank, (n.display, folded), segment, 'number', n.display)
-        if stamp in used or any(n.display and n.key not in mentioned for n in f.numbers):
+        missing = [n for n in f.numbers if n.display and mentioned.isdisjoint(n.keys(source=True))]
+        for n in missing:
+            rank = 0 if n.display[0] in '$£€' or n.currency or n.alternatives else 2
+            add(rank, (n.display, folded), segment, 'number', n.display, n.words)
+        if stamp in used or missing:
             continue
         commitment = _COMMIT.search(text)
         if commitment:
@@ -210,6 +219,9 @@ def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), 
                 scanned[text] = previous[text] if previous and text in previous else scan(text, day)
         text, result = review(markdown, segments, day, people, own, digest=digest, repairs=repairs,
                               add_dates=add_dates, scanned=scanned, email=email)
+        for item in result['left_out']:
+            if item['kind'] == 'number':
+                item.setdefault('said', item['detail'])  # literal digits need no conversion
         return text, result, scanned
     except Exception:
         # A parser exception can include private text. Don't log or return it.
@@ -239,7 +251,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         roster.add(segment['speaker'].strip().casefold())
         f = lookup(text)
         facts.append(f)
-        for key in f.values:
+        for key in (k for n in f.numbers for k in n.keys(source=True)):
             locations.setdefault(key, i)
         if (f.values or f.days) and _CORRECTION.search(text):
             corrections.add(i)
@@ -251,6 +263,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     speech = ' ' + '  '.join(f.spoken for f in facts) + ' '
     personal, marks = _links(own_text)
     own = lookup(personal)
+    own_keys = {k for n in own.numbers for k in n.keys(source=True)}
     known_days = own.days + [day for f in facts for day in f.days]
     used, mentioned, terms = set(), set(), set()
     warnings = list({(r['line'], r['kind'], r['detail']): dict(r) for r in repairs}.values())
@@ -270,12 +283,12 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         body = re.sub(r'^\d+[.)]\s+', '', body)
         written = lookup(body)
         used.update(times)
-        mentioned.update(written.values)
+        mentioned.update(k for n in written.numbers for k in n.keys())
         terms.update(written.terms)
         linked = {i for t in times for i in index.get(t, ())}
         near = {j for i in linked for j in range(max(0, i - 2), min(len(facts), i + 3))
                 if abs(j - i) <= 1 or abs(segments[j]['start_ms'] - segments[i]['start_ms']) <= 8000}
-        nearby = {n for j in near for n in facts[j].values}
+        nearby = {k for j in near for n in facts[j].numbers for k in n.keys(source=True)}
         exact_days = [d for i in sorted(linked) for d in facts[i].days]
 
         def warn(kind, words, source=None, **extra):
@@ -294,24 +307,31 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 warn('owner_unknown', owner or task[1], source)
 
         seen = set()
-        history = len(written.values) > 1 and _HISTORY.search(body)
+        history = len(written.numbers) > 1 and _HISTORY.search(body)
         partial = set()
         if written.days:
             for j in near:
                 partial.update(ordinals(segments[j]['text']))
         calendar = {str(d.when.year) for d in written.days if d.when} | {str(v) for v in partial}
         for n in written.numbers:
-            if n.key in seen or n.key in nearby or n.key in own.values:
+            keys = tuple(n.keys())
+            if keys in seen or not nearby.isdisjoint(keys) or not own_keys.isdisjoint(keys):
                 continue
-            seen.add(n.key)
+            seen.add(keys)
+            if n.words.lower() == 'twice' and len(times) == 2 and len(linked) == 2:
+                # Two distinct linked utterances can themselves support a count.
+                speakers = {segments[j]['speaker'].split(' ')[0].casefold() for j in linked}
+                if len(speakers) == 1 and speakers <= written.terms:
+                    continue
             if n.key in calendar and n.words.isdigit():
                 continue
             if not times and not email and n.words[0].isalpha():
                 continue  # an unlinked prose summary is already flagged as such
-            if n.key not in locations:
+            found = next((locations[k] for k in keys if k in locations), None)
+            if found is None:
                 warn('number_not_said', n.words)
             elif times and not history:
-                warn('number_elsewhere', n.words, segments[locations[n.key]])
+                warn('number_elsewhere', n.words, segments[found])
 
         support = exact_days if task and exact_days else [d for j in near for d in facts[j].days]
         # A range in the linked line outranks a partial repeat next door.
@@ -334,6 +354,9 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         if problem or len({d.words.lower() for d in exact_days if d.when}) > 1 and ' and ' in body.lower():
             warn('other_date_in_line', dates, segments[min(linked)], reason=problem or 'several')
         elif due and add_dates and not _DUE.search(body) and not repaired[line] - {'date_removed'}:
+            if any(re.search(r'\b(?:after|not before)\b', re.sub(r'\bday after tomorrow\b', '',
+                                                               segments[j]['text'], flags=re.I), re.I) for j in linked):
+                continue
             # An invitation's event date need not be the day to send it.
             if 'invite' in written.terms and not any(_DEADLINE.search(segments[j]['text']) for j in linked):
                 continue
