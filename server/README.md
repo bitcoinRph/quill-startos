@@ -143,34 +143,41 @@ For a backup, stop the server and copy the whole data directory. Restore the who
 while stopped, then start Quill. A meeting export is not a backup of drafts. The upgrade
 keeps earlier notes published, even those marked `llm`. A restore does not send note events.
 
-Manual and automatic drafts use the same limits. Use a model with
-at least **4,096 tokens** of context. Each request allows:
+Manual and automatic drafts use the same rules. Quill needs at least 80 words and a minute
+from the start of the first spoken line to the end of the last. For a shorter call it keeps
+the transcript and returns `409 too_short` without asking the model for notes.
 
-- **2,816 bytes** of UTF-8 text across both messages for each digest, or up to **3,200 bytes**
-  for the final notes. Quill budgets one token per byte, not one per character or word. This is a
-  conservative bound for byte-based tokenizers, not an exact count.
-- **256 tokens** for chat framing, including the server's role markers.
-- **1,024 tokens** for the reply (`max_tokens`), including any reasoning. For final notes, each byte
-  over 2,816 cuts that reserve by one token, down to **640**. This can avoid another round of
-  shortening the facts. For `gemma4:e4b` at
-  `http://ollama.startos:11434/v1` only, notes set `reasoning_effort` to `none` so the model can
-  use the reply for text. Quill does not set the server's context size.
+Set these on the Quill server:
 
-The model must honor the limit. Check the tokenizer and chat template if your server expands text,
-adds a long prompt or uses a smaller context. Quill cannot detect all silent cuts by a server.
+- `QUILL_TIMEZONE`: the owner's IANA time zone, such as `America/Chicago`. Quill uses it for
+  the meeting date and day of the week. An invalid name stops startup. **The StartOS package
+  does not set it yet**, so it uses UTC, the default.
+- `QUILL_LLM_CONTEXT_TOKENS`: how much text the model can take, including its reply. Default:
+  4,096 tokens. Match the model server's setting. Quill does not change it.
+- `QUILL_LLM_REPLY_TOKENS`: space for each reply, including any reasoning. Default: 1,024.
+  For a context of 16,000 or more, the default is one eighth of that size, up to 4,096.
+  For `gemma4:e4b` at `http://ollama.startos:11434/v1` only, notes set `reasoning_effort`
+  to `none` so the model can use that space for text.
 
-Quill counts the rules, background and full vocabulary. It also counts the title, attendees, template,
-your notes and marked moments in the final request. If the transcript fits, Quill sends it once.
-Otherwise it sends whole lines in order, then packs the resulting facts in order. If needed it asks
-the model to shorten those facts again, without dropping a block to make room. Each round must shrink
-the text. Quill stops after at most ten such rounds. Long calls can take many requests.
+Quill counts both messages, including your notes, marks, word list and background. It allows
+one token per three ASCII bytes or two other UTF-8 bytes, plus 256 tokens for chat overhead.
+This is an estimate. When the server reports token use, Quill checks for signs of a cut.
+It cannot catch every silent cut, especially if the server sends no counts.
 
-- **413:** A line won't fit or the extra material leaves too little room (at least 256 bytes for
-  digests). Split a long line at the source, use a shorter template or cut back the background.
-- **502:** The model timed out, returned no usable text, reported a cut reply, gave a time outside
-  the transcript, added an unsupported year to an ISO date or could not shrink the facts. Try again
-  or write the notes yourself. Quill stores only the final draft. Failed attempts leave prior notes
-  alone. Auto notes log failures without the prompt or the model's reply.
+If the whole call fits, Quill sends it once. For a longer call, Quill asks for facts from
+each part. The next part starts with two lines of context. Quill sends each line of facts
+to one write-up, with no extra round of shortening. Long notes may have several parts.
+Quill keeps those fact lists and any warnings with the private draft, not the published note.
+Editing keeps them. Replacing the draft replaces them too.
+
+- **413:** There isn't enough room. Shorten the template, notes or background.
+- **502:** Check the named part and the model settings. Quill retries a timeout, empty answer
+  or cut reply once. If the model says the input is too long, Quill tries smaller parts once.
+  A failed run leaves prior notes and drafts alone.
+
+Warnings above the draft explain changes. Quill moves a time link only if there's one clear
+match within two seconds. It removes other unknown links and due dates with a year no one said.
+Tasks start unchecked. Work with no named owner goes under **Open questions**.
 
 Review the result. The model can still miss a fact, link to the wrong line or guess a date.
 Check prices, limits, exclusions, owners and deadlines against the recording. Quill asks for exact
@@ -178,8 +185,8 @@ Check prices, limits, exclusions, owners and deadlines against the recording. Qu
 dates like “Wednesday” as spoken. Only a full date belongs in `(due YYYY-MM-DD)`.
 
 From `server/`, run `python -m pytest tests/test_note_review.py` to check the gate with a fake
-model and local test server. The older `tests.check_grounded_notes` model probe expects an
-immediate write to `notes.md`. Its last save check no longer applies to a draft. When checking
+model and local test server. The `tests.check_grounded_notes` probe publishes the draft in a
+temporary folder and checks the saved file. When checking
 the fictional branch review, look for the Elm lease decision at the start, each branch's own
 figures and the Cedar invite and weekend exclusion at the end. Never use client data for a test.
 
