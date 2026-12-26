@@ -424,6 +424,22 @@ not speech detection: loud noise counts and very soft voices can be missed.
   either track cancels the pending stop. At 15 minutes, use the normal stop
   and save path once. Show the reason and a link to the meeting on any page.
 
+Both warnings replace the tab title while active. Keep the latest page title
+so it returns when the warning clears, even after a page change. A pause hides
+the warning. Resuming does not send the same alert again.
+
+**Desktop alerts** are off by default. Only turning on the switch in the
+recorder can ask for permission. **Start recording** keeps its click for the
+share picker. Store the choice in `quill.recorderAlerts` in this browser.
+Both the opt-in and browser permission are required. Send one alert per new
+warning and one on automatic stop. A cleared warning can alert again later.
+
+Use page notifications, not push or service worker notifications. Request
+silent alerts so a chime does not reset the quiet timer. Use fixed text only:
+no meeting title, names, transcript or meeting ID. Clicking asks the browser
+to focus Quill. The stop alert also opens the meeting using the ID held by
+the page. The tab and page warnings still work if an alert fails.
+
 **Test scope:** Node tests cover browser choices, requests, errors and timing.
 On Linux, Chromium build 1228 shared a real tab playing a speech clip. The test
 set a Windows platform hint to show the new mode and used a test tone for the
@@ -432,6 +448,13 @@ clock to check warning and stop on another page. This was not a test of a real
 mic, speech recognition, whole-computer sound, a desktop meeting app, or a real
 Windows, ChromeOS or macOS device. Check screen sound on a Windows PC before
 claiming support.
+
+For alerts, headless Chromium on Linux reported `show` for the quiet warning
+and automatic stop with Quill's security headers and service worker active.
+Playwright granted permission for that check. Tests also covered a denied
+request, a missing API, a constructor that throws and a simulated click on the
+stop alert. We did not test a real permission prompt, desktop banner, mouse
+click on a banner or window focus over another app.
 
 ## 10. StartOS package
 

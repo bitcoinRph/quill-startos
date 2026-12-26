@@ -57,7 +57,13 @@ Use headphones so the other side is not recorded twice. Check both sound bars wh
 
 If all tracks stay quiet, Quill warns you after 10 minutes. At 15 minutes, it stops and saves the meeting. Look for **Open meeting** on any page in Quill. Time on pause does not count.
 
+**Warnings outside Quill.** Check the title of the Quill tab for either warning. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
+
+Quill asks for one silent alert when a warning starts and one when it stops on its own. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
+
 **What we tested:** We checked shared tab sound in Chromium on Linux with a test mic. We haven’t tested whole-computer sound, desktop meeting apps, or this mode on Windows, ChromeOS or macOS. Try a short call and play it back first.
+
+In a Linux test without a desktop, Chromium reported both the quiet alert and the stop alert. We tested the stop link with a simulated click. We did not check a real desktop alert or a switch from another app.
 
 ### 3. Upload
 
