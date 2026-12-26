@@ -1,6 +1,6 @@
 """Action items: parsed from the notes' "Action items" section, plus the ones people add.
 
-Format (the notes templates ask for it, and agents should write it):
+Format for people and agents (the model should leave dates as spoken):
 ``- [ ] **Owner**: task (due YYYY-MM-DD) [h:mm:ss]``. Owner, due date and time are optional.
 """
 
@@ -18,6 +18,7 @@ from ..errors import ApiError, bad_request, not_found
 from ..meetings import decode_cursor, encode_cursor
 from ..state import AppState
 from ..util import clock, iso, new_id, normalize_id
+from ._note_repair import split_owner
 from ._text import CLOCK_PATTERN, parse_clock
 
 SCHEMA = """
@@ -43,7 +44,6 @@ _BOLD_LINE = re.compile(r"^\s*\*\*([^*]+?)\*\*\s*:?\s*$")
 _CHECKBOX = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*\S)\s*$")
 _TIME_TAIL = re.compile(rf"(?:\s*\[({CLOCK_PATTERN})\])+\.?\s*$")
 _DUE = re.compile(r"\(\s*due:?\s*(\d{4}-\d{2}-\d{2})\s*\)", re.IGNORECASE)
-_OWNER = re.compile(r"^\*\*([^*:]+?)\*\*\s*:\s*(.*)$|^\*\*([^*:]+?):\*\*\s*(.*)$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ParsedItem = dict[str, Any]
@@ -84,11 +84,7 @@ def parse_item(body: str, done: bool) -> ParsedItem | None:
     if tail:
         source_ms = parse_clock(re.findall(CLOCK_PATTERN, tail.group(0))[0])
         text = text[: tail.start()].rstrip()
-    owner = None
-    m = _OWNER.match(text)
-    if m:
-        owner = (m.group(1) or m.group(3)).strip()
-        text = (m.group(2) if m.group(1) else m.group(4)).strip()
+    owner, text = split_owner(text)
     text = " ".join(text.split())
     if not re.sub(r"[\s*:_-]+", "", text):  # an owner and nothing to do
         return None
