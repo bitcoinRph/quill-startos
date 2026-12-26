@@ -3,6 +3,8 @@ import re
 
 
 _END = re.compile(r'(?<=[.!?;])\s+')
+_JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i|you|our|they)\b)', re.I)
+_REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i mean|make that|scratch|cancel|forget|scrap)\b', re.I)
 _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|system message|"
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
@@ -17,20 +19,26 @@ _DUTY = re.compile(r"\b(?:(?:i|we)(?: will|['’]ll| must| have to| need to)|we 
 _GENERIC = set('yes okay agreed costs cost right price correct fine good dollars euros pounds percent '
                'thousand hundred million now cut make then actually only instead really noted sorry works per'.split())
 _UNIT = re.compile(r'\s+(people|staff|hours?|weeks?|months?|years?|seats?|units?|days?)\b', re.I)
-_RETRACT = re.compile(r"^(?:actually[, ]+|wait[, ]+)?(?:i meant|cancel that|scratch that|forget it|"
-                      r"that was (?:the )?(?:old|wrong)|(?:the |that )?\w+ was wrong)\b", re.I)
+_DROP = re.compile(r"^(?:(?:actually|wait|please|no|let['’]s)[, ]+)*(?:forget|scrap|cancel|scratch|discard)\b(?! to)", re.I)
+_RETRACT = re.compile(r"^(?:(?:actually|wait|no)[, ]+)?(?:i meant|that was (?:the )?(?:old|wrong)|"
+                     r"(?:the |that )?(?P<source>\w+) was wrong)\b", re.I)
 
 
 def denied(text, numbers):
     """Value readings explicitly negated, including alternate readings of shorthand."""
+    if discarded(text):
+        return {key for n in numbers for key in n.readings}
     result = set()
     end = 0
-    for number in numbers:
+    for i, number in enumerate(numbers):
         start = text.find(number.words, end)
         if start < 0:
             continue
         end = start + len(number.words)
-        if _BEFORE.search(text[max(0, start-36):start]) or _AFTER.search(text[end:end+72]):
+        following = text[end:end+72]
+        if i+1 < len(numbers):
+            following = following.partition(numbers[i+1].words)[0]
+        if _BEFORE.search(text[max(0, start-36):start]) or _AFTER.search(following):
             result.update(number.readings)
     return result
 
@@ -45,8 +53,30 @@ def topic(text, number, default):
     return {unit[1].lower()} if unit else default
 
 
-def retracts(text):
-    return _RETRACT.match(text)
+def discarded(text):
+    return _DROP.match(text)
+
+
+def withdrawal(parts, pos):
+    """A named source can refer past an intervening correction."""
+    _, row, fact = parts[pos]
+    text = row['text']
+    drop = discarded(text)
+    cue = _RETRACT.match(text)
+    if not pos or not (cue or drop):
+        return None
+    if drop:
+        topic = subject(fact) - {'forget', 'scrap', 'cancel', 'scratch', 'discard', 'wait'}
+    else:
+        topic = {cue['source'].casefold()} if cue and cue['source'] else set()
+    for j in range(pos-1, max(-1, pos-5), -1):
+        prior = parts[j][2]
+        if drop and fact.values:
+            if fact.values & prior.values:
+                return j
+        elif not topic or topic & prior.terms:
+            return j
+    return None
 
 
 def duty(text):
@@ -59,18 +89,38 @@ def instructions(text):
     return _BROAD.search(text)
 
 
+def _clauses(text, lookup):
+    """Cut only between independent facts; never split a spoken number."""
+    if len(text) <= 600 and (_REPAIR.search(text) or discarded(text)):
+        start = 0
+        for join in _JOIN.finditer(text):
+            left, right = text[start:join.start()], text[join.end():]
+            if not left or not right or not (lookup(left).numbers or duty(left) or discarded(left)):
+                continue
+            if discarded(left) and not (duty(right) or re.search(r'\b(?:is|are|costs?|need|have)\b', right, re.I)):
+                continue  # the discarded object can itself be a list
+            if not (lookup(right).numbers or duty(right) or discarded(right)):
+                continue
+            if len(lookup(text[start:]).numbers) != len(lookup(left).numbers) + len(lookup(right).numbers):
+                continue
+            yield left
+            start = join.end()
+        text = text[start:]
+    yield text
+
+
 def statements(rows, facts, lookup):
     """A correction or negative in one sentence need not silence its neighbours."""
     for i, (row, f) in enumerate(zip(rows, facts)):
         text = row['text']
-        if not (f.numbers or f.days or duty(text)):
+        if not (f.numbers or f.days or duty(text) or discarded(text)):
             yield i, row, f
             continue
-        if not _END.search(text):
+        if not _END.search(text) and not _JOIN.search(text):
             yield i, row, f
             continue
         prices = {n.words: n.display for n in f.numbers if n.display.startswith(('$', '£', '€'))}
-        for part in _END.split(text.strip()):
+        for part in (p for sentence in _END.split(text.strip()) for p in _clauses(sentence, lookup)):
             local = lookup(part)
             if prices and local.numbers:
                 local = local._replace(numbers=[n._replace(display=prices.get(n.words, n.display)) for n in local.numbers])
@@ -78,7 +128,7 @@ def statements(rows, facts, lookup):
 
 
 def unsafe(text, *, paired=False):
-    return (instructions(text) or _CANCEL.search(text) or len(text) > 300 or
+    return (instructions(text) or discarded(text) or _CANCEL.search(text) or len(text) > 300 or
             (not paired and ('?' in text or re.match(r'^maybe\b', text, re.I))) or
             re.search(r'^no[,.:]|\b(?:could|can) (?:also )?(?:do|offer|include)\b', text, re.I) or
             re.search(r"\b(?:if|unless|not(?! more than)|no (?!more than|rush|problem)|never|won['’]t|"

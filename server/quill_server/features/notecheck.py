@@ -341,10 +341,9 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         if not (candidate or digest):
             continue
         social = low_priority(text) or (chatter(whole) and not any(n.currency for n in f.numbers))
-        if (chatter(text) or social and not claims.duty(text)
+        if (chatter(text) or social and not claims.duty(text) or claims.discarded(text)
                 or claims.instructions(whole)
                 or (k in old_days and f.days and len(ordinals(text)) < 2)
-                or i+1 < len(parts) and claims.retracts(segments[i+1]['text'])
                 or i in rejected_parts or (k in refused and text == whole)):
             retired.add(i)
         withdrawn = f.values if i in retired else denied[i]
@@ -405,7 +404,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
             continue
         if commitment:
             content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
-            conditional = re.split(r'\b(?:if|unless)\b', text[commitment.end():], maxsplit=1, flags=re.I)
+            conditional = re.split(r'\b(?:if|unless|before)\b', text[commitment.end():], maxsplit=1, flags=re.I)
             if content and (len(content & terms) * 2 < len(content) or len(conditional) > 1 and _terms(conditional[0]) - terms):
                 add(4 if low else 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
         elif f.days and (_DEADLINE.search(text) or len(ordinals(text)) > 1) and not f.terms <= terms:
@@ -431,9 +430,13 @@ def _obsolete(parts, rows, revisions):
     by_value = {}
     for pos, (i, segment, fact) in enumerate(parts):
         text = segment['text']
-        if pos and parts[pos-1][2].numbers and claims.retracts(text):
-            j, _, prior = parts[pos-1]
-            gone[j].update(dict.fromkeys(set(prior.numbers[-1].readings) - fact.values, i))
+        target = claims.withdrawal(parts, pos)
+        if target is not None and parts[target][2].numbers:
+            j, _, prior = parts[target]
+            old = set(prior.numbers[-1].readings)
+            if claims.discarded(text) and fact.values:
+                old = prior.values & fact.values
+            gone[j].update(dict.fromkeys(old, i))
         if not fact.values:
             continue
         denied = claims.denied(text, fact.numbers)
