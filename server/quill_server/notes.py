@@ -175,6 +175,13 @@ class Notes:
         self.extra_context: list[Callable[[str], str]] = []
         meetings.note_context = self.extra_sections
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        if db.scalar('PRAGMA user_version') >= 3:
+            db.apply('notes_resume_001', '''
+                ALTER TABLE note_jobs ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE note_jobs ADD COLUMN template_ref TEXT;
+                ALTER TABLE note_jobs ADD COLUMN draft_version TEXT;
+                ALTER TABLE note_jobs ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1;
+            ''')
 
     # --- templates ---
 
@@ -267,9 +274,33 @@ class Notes:
         return out
 
     def recover(self) -> None:
-        if self.db.scalar('PRAGMA user_version') >= 3:
-            self.db.execute("UPDATE note_jobs SET state='failed', reason='interrupted', remaining_seconds=NULL, "
-                            "since=? WHERE state IN ('waiting','writing')", (iso(),))
+        """Consume one durable restart attempt before yielding to a worker.
+
+        A hard exit leaves waiting/writing; graceful cancellation leaves
+        failed/interrupted. Both use the same budget and normal version guard.
+        """
+        if self.db.scalar('PRAGMA user_version') < 3:
+            return
+        with self.db.transaction():
+            jobs = self.db.query("SELECT * FROM note_jobs WHERE state IN ('waiting','writing') "
+                                 "OR (state='failed' AND reason='interrupted' AND resumed=0)")
+            for job in jobs:
+                mid = job['meeting_id']
+                if mid in self._running:
+                    continue
+                if job['resumed'] or not self.config.llm_enabled:
+                    self.db.execute("UPDATE note_jobs SET state='failed', reason='interrupted', remaining_seconds=NULL, "
+                                    "since=? WHERE meeting_id=?", (iso(), mid))
+                    continue
+                self.db.execute("UPDATE note_jobs SET state='waiting', resumed=1, part=NULL, parts=NULL, "
+                                "reason=NULL, remaining_seconds=NULL, since=? WHERE meeting_id=?", (iso(), mid))
+                self._start_job(mid, job['template_ref'], job['draft_version'], bool(job['automatic']))
+
+    def _start_job(self, mid: str, template_ref: str | None, version: str | None, automatic: bool):
+        task = asyncio.create_task(self._run_job(mid, template_ref, version, automatic))
+        self._running[mid] = task
+        task.add_done_callback(lambda done: self._finished(mid, done))
+        return task
 
     async def stop(self) -> None:
         tasks = list(self._running.values())
@@ -298,10 +329,9 @@ class Notes:
             mid = row['id']
             task = self._running.get(mid)
             if task is None or task.done():
-                self.db.execute("INSERT OR REPLACE INTO note_jobs(meeting_id,state,since) VALUES (?,'waiting',?)", (mid, iso()))
-                task = asyncio.create_task(self._run_job(mid, template_ref, version, automatic))
-                self._running[mid] = task
-                task.add_done_callback(lambda done: self._finished(mid, done))
+                self.db.execute("INSERT OR REPLACE INTO note_jobs(meeting_id,state,since,template_ref,draft_version,automatic) "
+                                "VALUES (?,'waiting',?,?,?,?)", (mid, iso(), template_ref, version, automatic))
+                task = self._start_job(mid, template_ref, version, automatic)
         return await asyncio.shield(task)
 
     def _finished(self, mid: str, task: asyncio.Task) -> None:
