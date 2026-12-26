@@ -217,7 +217,8 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
         assert c.get('/api/v1/actions').json()['actions'] == []
         share = c.get('/api/v1/public/shares/' + token, headers={'Authorization': ''})
         assert 'Historical' in share.text and 'unverifiedtask' not in share.text
-        for route in [path + '?include=notes', '/v1/notes/' + mid, '/api/v1/meetings?query=unverifiedtask']:
+        assert c.get('/api/v1/meetings?q=unverifiedtask').json()['meetings'] == []
+        for route in [path + '?include=notes', '/v1/notes/' + mid]:
             r = c.get(route)
             assert r.is_success and 'unverifiedtask' not in r.text
         ctx = ContextBuilder(s)
@@ -256,9 +257,99 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
         page.get_by_role('button', name='Regenerate').click()
         expect(editor).to_have_value(DRAFT)
         assert c.get(path + '?include=notes').json()['ai_notes_md'] == REVIEWED
+        previous = c.get(draft).json()['draft']['version']
+        editor.fill(' ')
+        expect(save).to_be_disabled()
+        for label in ['Replace draft', 'Discard draft']:
+            page.get_by_role('button', name=label).click()
+            page.get_by_role('dialog').get_by_role('button', name=label).click()
+            if label == 'Replace draft':
+                expect(editor).to_have_value(DRAFT)
+                assert c.get(draft).json()['draft']['version'] != previous
+        expect(editor).to_have_count(0)
+        assert c.get(draft).json()['draft'] is None
+        assert c.get(path + '?include=notes').json()['ai_notes_md'] == REVIEWED
         browser.close()
     assert effects.events == [(mid, {'source': 'llm', 'first_notes': False})]
     assert len(effects.sent) == 3
     sent = dict(effects.sent)
     assert sent['/native']['type'] == 'notes.ready' and sent['/compat']['event_type'] == 'note.edited'
     assert 'Send the invite' in str(sent['/slack']) and 'unverifiedtask' not in str(sent)
+
+
+def test_auto_in_flight_cannot_replace_a_human_save(make_client):
+    started, release = threading.Event(), threading.Event()
+
+    async def slow(request):
+        started.set()
+        assert await asyncio.to_thread(release.wait, 10)
+        return FakeLlm(DRAFT).handler(request)
+
+    effects = Effects()
+    c = make_client(auto_notes=True, notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow)),
+                    webhook_client=effects.client, **LLM)
+    s = state_of(c)
+    effects.watch(s)
+    mid = seed_meeting(c, WORDS)
+    path = f'/api/v1/meetings/{mid}/notes'
+    try:
+        assert started.wait(5)
+        assert c.put(path, json={'markdown': 'Written by hand'}).is_success
+    finally:
+        release.set()
+    c.portal.call(s.meetings.drain_background)
+    c.portal.call(s.hooks.drain)
+    assert c.get(path + '/draft').json()['draft'] is None
+    assert s.meetings.require(mid)['ai_notes_md'] == 'Written by hand'
+    assert effects.events == [(mid, {'source': 'user', 'first_notes': True})]
+    assert 'unverifiedtask' not in str(effects.sent)
+
+
+def test_parallel_reviews_and_failed_sqlite_write(tmp_path):
+    effects = Effects()
+    with running(tmp_path, effects) as (c, s):
+        effects.watch(s)
+        login(c)
+        mid = s.meetings.create('Invite', 'api')['id']
+        path = f'/api/v1/meetings/{mid}/notes'
+        s.meetings.replace_segments(mid, [{'speaker': 'Jo', 'start_ms': 0, 'end_ms': 900, 'text': WORDS[0][-1]}])
+        s.meetings.complete(mid, engine='fake', model='fixture')
+        s.db.execute("CREATE TEMP TRIGGER broken BEFORE INSERT ON note_drafts BEGIN SELECT RAISE(ABORT,'private'); END")
+        failed = c.post(path + '/generate', json={})
+        assert failed.status_code == 500 and 'private' not in failed.text
+        assert c.get(path + '/draft').json()['draft'] is None
+        s.db.execute('DROP TRIGGER broken')
+        draft = c.post(path + '/generate', json={}).json()
+        stale = {'version': draft['version'], 'markdown': DRAFT, 'source': 'user'}
+        effects.silent()
+        gate = threading.Barrier(2)
+
+        def approve():
+            gate.wait(timeout=5)
+            return c.post(path + '/draft/publish', json={'version': draft['version'], 'markdown': REVIEWED}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = [pool.submit(approve) for _ in range(2)]
+            assert sorted(f.result() for f in responses) == [200, 409]
+        assert c.put(path, json=stale).status_code == 422  # version must not be ignored by ordinary PUT
+        assert wait_for(lambda: len(effects.sent) == 3, 5)
+    assert effects.events == [(mid, {'source': 'llm', 'first_notes': True})]
+    assert len(effects.sent) == 3 and 'unverifiedtask' not in str(effects.sent)
+    assert dict(effects.sent)['/compat']['event_type'] == 'note.generated'
+
+
+def test_mcp_draft_cannot_be_resaved_as_agent(make_client):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from quill_server.mcp_server import QuillTools
+
+    c = make_client(notes_client=FakeLlm(DRAFT).client(), **LLM)
+    s = state_of(c)
+    mid = seed_meeting(c, WORDS)
+    tools = QuillTools(s)
+    assert 'Unpublished AI draft' in c.portal.call(tools.generate_notes, mid)
+    with pytest.raises(ToolError, match='notes_conflict'):
+        tools.save_notes(mid, DRAFT, title='Unreviewed')
+    assert s.meetings.require(mid)['title'] == 'Seeded'
+    assert 'unverifiedtask' not in tools.get_meeting(mid)
+    s.meetings.delete(mid)
+    assert s.db.scalar('SELECT COUNT(*) FROM note_drafts') == 0

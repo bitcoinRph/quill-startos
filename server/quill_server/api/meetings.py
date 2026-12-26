@@ -52,7 +52,7 @@ class ReviewNotes(BaseModel, extra="forbid"):
     markdown: str
 
 
-class SaveNotes(BaseModel):
+class SaveNotes(BaseModel, extra="forbid"):
     markdown: str
     source: Literal["agent", "user", "llm"] = "user"
 
@@ -273,8 +273,9 @@ def publish_draft(meeting_id: str, body: ReviewNotes, state: AppState = Depends(
 
 
 @authed.put("/{meeting_id}/notes")
-def save_notes(meeting_id: str, body: SaveNotes, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def save_notes(meeting_id: str, body: SaveNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     if body.source == "llm":
+        response.headers["Cache-Control"] = "no-store"
         return state.meetings.store_draft(state.meetings.notes_snapshot(meeting_id), body.markdown)
     state.meetings.save_notes(meeting_id, body.markdown, body.source)
     return meeting_view(state, state.meetings.require(meeting_id), ["notes"])
