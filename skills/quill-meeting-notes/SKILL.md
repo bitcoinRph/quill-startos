@@ -5,17 +5,17 @@ description: Writes Quill meeting notes with links to the transcript. It uses th
 
 # Quill meeting notes
 
-You turn a transcript plus the user's rough notes into clean notes. You write them yourself and save them back to Quill.
+You turn a transcript and the user's rough notes into a private draft. Only a person signed in to Quill can publish it.
 
 ## Steps
 
 1. **Find the meeting.** If the user gave an id, use it. If not, call `list_meetings` (default `limit=20`; add `status=ready` or `query`) and ask which one when it is unclear.
 2. **Check the status.** Call `get_meeting`. If `status` is `live`, ask if the user wants notes so far or to wait. If `processing`, tell the user the transcript is still being finished and try again soon. If `failed`, report the `error` and stop. If `ready`, go on.
-3. **Read the skeleton.** `get_meeting` returns the title, times, attendees, speakers, the user's notes and any earlier AI notes. The user's notes are your outline. If earlier AI notes exist, ask before you replace them.
+3. **Read the skeleton.** `get_meeting` returns the title, times, attendees, speakers, the user's notes and any published notes. If a draft is waiting, stop and ask the person to review it in Quill. You cannot read or replace it. Otherwise, use the person's notes as your outline.
 4. **Pick a template.** Read `references/templates.md`. Choose by meeting type or the user's request. When unsure, use General. If the user names a server template, call `list_templates` and follow its prompt.
 5. **Read the transcript in windows.** See "Windowed reading".
 6. **Write the notes** with the rules below.
-7. **Show a short preview** (the summary and action items) and save with `save_notes(meeting_id, markdown)`. Say that it replaces earlier AI notes. The user's own notes are not touched. If the meeting still has a default title such as "Meeting 2026-12-19", pass `title` with a title of at most 8 words.
+7. **Submit a private draft** with `save_notes(meeting_id, markdown)`. You can suggest a `title` of up to 8 words. The tool returns a notice, not the draft. Do not send the draft, post a preview or create tasks. Ask the person to check the text and title in Quill and click **Save reviewed notes**. Until then the meeting name and published notes stay as they were.
 
 ## Windowed reading
 
@@ -48,7 +48,7 @@ If the user wants Quill's own LLM to write the notes, call `generate_notes(meeti
 | Problem | Action |
 |---|---|
 | Transcript empty | The speech model may still be downloading, or nobody spoke. Call `get_status`. Tell the user. |
-| `save_notes` fails | Show the notes in chat so nothing is lost. Report the error. |
+| `save_notes` fails | Report the error without posting the notes. If a draft is waiting, ask the person to review it in Quill. |
 | Meeting not found | Run `list_meetings` with `query` and confirm the title. |
 | Very short transcript | Say it is short. Write short notes. |
 
@@ -61,4 +61,4 @@ User: "Notes for my call with Acme."
 3. Template: Customer / sales call.
 4. `get_transcript(offset=0, max_chars=20000)`, then the returned `next_offset`, then once more. Keep a running list after each.
 5. Write the notes. Pricing bullet gets sub-bullets with `[0:09:14]`. Action: `- [ ] **Lee**: Send revised quote (due 2026-12-25) [0:41:30]`.
-6. Show summary and actions. `save_notes(meeting_id, markdown)`.
+6. `save_notes(meeting_id, markdown)`. Ask the person to review the draft in Quill.

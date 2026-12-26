@@ -117,12 +117,23 @@ triggers note webhooks.
 **Replace draft** and **Discard draft** leave published notes alone. **My notes** still saves
 your own text as you type.
 
-Only a signed-in admin can edit, publish, replace or discard a draft. A server API key can request
-and read drafts, but cannot edit or approve one. Normal user and agent writes still publish directly
-when there is no draft. Never send AI drafts back through those paths.
+Only a signed-in admin can read, edit, publish, replace or discard a draft. A key or MCP tool
+can ask for a draft or submit one. It gets a notice, not the draft. Quill treats notes sent with
+a key as agent work, even if the request says `user` or also has a session cookie. Only a session
+without a key can save a person's own note directly, and only if no draft is waiting.
 
-- While the model is working, changes to **My notes**, speaker names, the transcript, the
-  draft or the published note can stop a late reply from being stored.
+The review box says who wrote the draft. Check the suggested title there too. Edit it or clear it
+to keep the old name. Quill uses it only when you save the review. A name you typed wins.
+
+On desktop import, `notes.md` has no proof of who wrote it. Quill treats it as a private agent
+draft. To bring in `user-notes.md`, sign in and import without an API key. Quill puts that file
+in **My notes**, not in the draft. With a key, Quill rejects the whole upload if it includes that
+file. Keep the originals until you check the import. Use UTF-8, at most 4 MB per notes file.
+
+- Automatic notes wait for speaker labels. **Generate notes** joins work in progress. If the
+  input changes, automatic notes try once more. A new draft, review or discard wins over late
+  work. The signed-in `GET notes/draft` reply includes `state`, `since` and `reason`. A restart
+  marks work left in `writing` as `failed` with reason `interrupted`.
 - Once the draft is ready, you can edit **My notes**, rename a speaker or change the title
   without losing your review. Check the names in the draft yourself. They do not change with
   the labels in the transcript.
@@ -182,7 +193,9 @@ Editing keeps them. Replacing the draft replaces them too.
 
 Warnings above the draft explain changes. Quill moves a time link only if there's one clear
 match within two seconds. It removes other unknown links. It keeps full ISO dates only
-if the same date appears in the transcript, title, your notes or a marked moment.
+if the same date appears in the transcript, title, your notes or a marked moment. Follow-up
+email uses the same check and also accepts dates from published notes. Check any `[check date]`
+before you send the email.
 Tasks start unchecked. A plain `Name:` counts if it matches a speaker or attendee by
 first or full name. Work with no named owner goes under **Open questions** with its details.
 

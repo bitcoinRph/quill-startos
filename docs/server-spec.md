@@ -69,7 +69,8 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_LLM_BASE_URL` | (empty) | OpenAI-compatible `/v1` base for notes; empty = no server notes |
 | `QUILL_LLM_API_KEY` | (empty) | |
 | `QUILL_LLM_MODEL` | (empty) | |
-| `QUILL_AUTO_NOTES` | `false` | prepare an unpublished draft when a transcript is ready |
+| `QUILL_AUTO_NOTES` | `false` | prepare a private draft after speaker labels are ready |
+| `QUILL_NOTES_TIMEOUT_S` | 900 local, 120 remote | seconds per notes request, including each retry; not used for titles, Ask or email |
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
 | `QUILL_BOT_ANNOUNCE` | `true` | bot posts a recording notice in the meeting chat |
@@ -156,8 +157,9 @@ words with the token timestamps.
 
 Tables: `meetings` (id TEXT ulid, title, status, source, started_at,
 ended_at, duration_ms, session_dir, created_at, updated_at, calendar_url,
-user_notes_md, ai_notes_md, ai_notes_source, notes_revision, attendees_json, error),
-`note_drafts` (meeting_id, version, stale, markdown; one per meeting, deleted with it),
+user_notes_md, ai_notes_md, ai_notes_source, notes_revision, default_title, attendees_json, error),
+`note_drafts` (meeting_id, version, stale, markdown, source, title, warnings_json, digest_md),
+`note_jobs` (meeting_id, state, since, reason; one per meeting, deleted with it),
 `tracks` (id, meeting_id, kind, speaker, label, participant_id, status,
 started_offset_ms, ended_offset_ms), `segments` (id, meeting_id, track_id,
 seq, speaker, start_ms, end_ms, text, words_json), `segments_fts` (FTS5 over
@@ -197,15 +199,15 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/transcript` | `format=json|md|txt|srt|vtt|compact`, `since_seq`, `start_ms`, `end_ms`, `speaker` |
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
-| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id` → `{status: "draft", source: "llm", version, stale: false, markdown}`. Replacing a draft requires its `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
-| GET | `/api/v1/meetings/{id}/notes/draft` | Authenticated only: `{draft, auto_notes}`. `draft` is null or the object above. Replacing the transcript or changing the published text or source sets `stale: true` without changing `version`. Personal notes, speaker renames and title edits do not invalidate a finished draft. |
-| PATCH | `/api/v1/meetings/{id}/notes/draft` | Admin session only: `version` and nonblank `markdown`. Returns the private draft with a new version. No publication or events. An empty edit returns 400 and keeps the stored text. A missing, changed or stale draft returns 409. |
-| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. A missing, changed or stale draft returns 409. |
+| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id`. Joins a running job. Session gets `{status: "draft", source: "llm", version, stale: false, markdown, title, warnings}`. A key gets a notice only. Replacement needs the current `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
+| GET | `/api/v1/meetings/{id}/notes/draft` | Session: `{draft, auto_notes, state, since, reason}`. State: `none`, `writing`, `failed` or `too_short`. A key gets `draft: null` and a notice, plus state and auto_notes only when there is no draft. Changing the transcript or published notes makes a draft stale. Personal notes, speaker renames and title edits do not. |
+| PATCH | `/api/v1/meetings/{id}/notes/draft` | Admin session only: `version`, nonblank `markdown` and optional `title`. Returns a new version. No publication or events. An empty edit returns 400 and keeps the stored text. A missing, changed or stale draft returns 409. |
+| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version`, nonblank reviewed `markdown` and optional `title`. Publishes once, keeps origin `llm` or `agent` and removes the draft. A typed meeting title wins. A missing, changed or stale draft returns 409. |
 | DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard the matching draft, even if stale. Missing or replaced versions return 409. |
-| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source`: `user` (default) and `agent` publish directly; `llm` creates a draft only. All return 409 if a draft is pending. |
+| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, optional `title`, `source` (`user` by default). Only a session without a key may publish `user` text. `llm` and `agent` create drafts. A key always submits an `agent` draft and gets a notice only. All return 409 if a draft is pending. |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
 | GET | `/api/v1/search` | `q`, `limit` -> hits `{meeting_id, title, seq, start_ms, speaker, snippet}` |
-| POST | `/api/v1/imports/quill` | multipart: a Quill session (`meta.json`, segment files, optional `transcript.json`) |
+| POST | `/api/v1/imports/quill` | Multipart: `meta.json`, segment files, optional `transcript.json`. `notes.md` becomes a private agent draft. `user-notes.md` requires a session and goes in My notes. |
 | POST | `/api/v1/bot/join` | `url`, `title`, `display_name`, `password` -> meeting |
 | POST | `/api/v1/bot/{meeting_id}/leave` | |
 | GET | `/api/v1/bot` | active bots and their state |
@@ -336,8 +338,8 @@ tool that returns a list takes `limit` and returns a cursor or `next_seq`.
 | `join_meeting` | `url`, `title?`, `display_name?`, `password?` | meeting id and bot state |
 | `leave_meeting` | `meeting_id` | final status |
 | `get_live_transcript` | `meeting_id`, `since_seq=0`, `max_chars=8000` | new lines, `next_seq`, status |
-| `save_notes` | `meeting_id`, `markdown` | Publish independent agent notes and fire `notes.ready`; blocked while a draft is pending. |
-| `generate_notes` | `meeting_id`, `template?` | Unpublished AI draft for review in Quill. Do not pass this to `save_notes`. |
+| `save_notes` | `meeting_id`, `markdown`, `title?` | Submit an agent draft. Returns a review notice. Cannot replace a draft or publish. |
+| `generate_notes` | `meeting_id`, `template?` | Ask the model for a private draft. Returns a notice, not the text. Ask the person to review it in Quill. |
 | `list_templates` | | template names and prompts |
 | `get_status` | | engine, model, queue, live meetings, bot domains |
 

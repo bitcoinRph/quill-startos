@@ -145,9 +145,9 @@ says: use only what the transcript and notes say; never invent facts.
 - **Action item format** (also for notes that agents save):
   `- [ ] **Owner**: task (due YYYY-MM-DD) [h:mm:ss]`. Use an owner or a full
   date only when stated. Keep partial or relative dates in the task text.
-- **Auto title.** When a transcript becomes ready, the title is empty or the
-  default, and an LLM is configured, the server sets a title of at most 8
-  words. MCP `save_notes` gains an optional `title`.
+- **Suggested title.** The model can suggest up to 8 words in a private
+  draft. MCP `save_notes` can suggest a `title` too. Neither takes effect
+  until a signed-in person saves the review. A typed name wins.
 - Highlights (4.5) go into the notes prompt as moments the user marked.
 
 ### 4.3 Action items
