@@ -52,7 +52,7 @@ const customLlmShape = z.object({
 
 const notesShape = z.object({
   source: z.enum(notesSources).catch('none'),
-  autoNotes: z.boolean().catch(false),
+  autoNotes: z.boolean().default(true).catch(false),
   ollamaModel: z.string().catch(''),
   custom: customLlmShape.catch(() => customLlmShape.parse({})),
 })

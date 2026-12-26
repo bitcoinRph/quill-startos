@@ -84,7 +84,7 @@ export const inputSpec = InputSpec.of({
     description: i18n(
       'Generate notes as soon as a transcript is ready. Needs an LLM above.',
     ),
-    default: false,
+    default: true,
   }),
 })
 
@@ -126,9 +126,7 @@ export const configureNotesLlm = sdk.Action.withInput(
   async ({ effects, input }) => {
     const { source, autoNotes } = input
 
-    if (autoNotes && source.selection === 'none')
-      throw new Error(i18n('Choose an LLM before turning on automatic notes'))
-
+    // With no model, main.ts masks the preference. Keep it for the next model.
     if (source.selection === 'ollama') {
       await storeJson.merge(effects, {
         notes: {

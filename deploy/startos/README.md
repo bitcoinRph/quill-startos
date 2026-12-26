@@ -104,7 +104,7 @@ Keep the recorder tab open through a server restart. It can hold ten minutes of 
 | Configure Retention (`configure-retention`) | Audio retention days (0 keeps), compress audio | Any status | Number, toggle | none |
 | Configure Profile (`configure-profile`) | Your name (`QUILL_SPEAKER_NAME`) and email (`QUILL_OWNER_EMAIL`) | Any status | Two text fields | none |
 
-Every action writes `store.json`; `main.ts` reads it with `.const()`, so a change restarts the service. Turning on automatic notes without an LLM is rejected.
+Every action writes `store.json`; `main.ts` reads it with `.const()`, so a change restarts the service. Automatic drafts are on by default with a notes model. Without a model they are off. A saved choice of off stays off.
 
 ## Backups and Restore
 

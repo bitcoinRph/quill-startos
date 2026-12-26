@@ -43,9 +43,12 @@ Only add hosts you control. The bot opens the meeting page in a browser on this 
 
 ### 2. The browser recorder
 
-Open Quill over HTTPS. Go to **New meeting > Browser recorder**. Quill does not join the call, so no one else sees it. You must tell everyone you’re recording.
+Open Quill over HTTPS. Quill does not join the call, so no one else sees it.
 
-Choose what to record, then click **Start recording**:
+Tell everyone first. Click **Record a call** in the top bar. Quill uses your last choice.
+The first time, it uses **Any meeting app** if offered, or the mic alone. Turn on sound
+in the share window and allow the mic. Under **More ways to record** on Home you can
+choose what to record, then click **Start recording**:
 
 - **Microphone only:** Record what your mic hears.
 - **Microphone + tab audio:** Open the call in a tab in Chrome or Edge. Pick that tab and turn on **Share tab audio**.
@@ -129,7 +132,7 @@ The REST API lives at `/api/v1` on the same address, with an OpenAPI document at
 ## Optional services
 
 - **OpenWhispr** transcribes in 99 languages instead of the built-in engine's 25 European ones. Install OpenWhispr, run its **Get API Credentials** action, then run Quill's **Configure Transcription**, choose **OpenWhispr service**, and paste the token. Quill cannot read the token from another service. StartOS then shows OpenWhispr as a running dependency of Quill.
-- **Ollama** can write notes with a local model. Install Ollama and pull a model in it, then run **Configure Notes LLM**, choose **Ollama service** and enter the exact model tag. Turn on **Write notes automatically** to generate notes when a transcript is ready.
+- **Ollama** can write notes with a local model. Install Ollama and pull a model in it, then run **Configure Notes LLM**, choose **Ollama service** and enter the exact model tag. **Write notes automatically** is on by default with a model. Turn it off to start drafts by hand. Home lists your private drafts. Check the text and title before you click **Save reviewed notes** to publish.
 - **Ollama transcription (experimental).** Ollama 0.20 and later can transcribe with an audio-capable model. Pull one in Ollama first, for example `gemma4:e2b` or `gemma4:e4b`. Then run **Configure Transcription**, choose **Ollama service (experimental)** and enter the model tag. Read these limits before you use it:
   - Ollama returns text only. Quill keeps the timing of each speech segment, but not of each word.
   - A language model writes the text. It can reword, skip or invent speech, and the audio itself can steer it. Check important transcripts.
