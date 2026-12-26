@@ -65,7 +65,10 @@ function appendQuote(lines, item, quote) {
   let end = start + 1
   while (end < lines.length && !/^#+ /.test(lines[end])) end++
   while (end > start + 1 && !lines[end - 1].trim()) end--
-  lines.splice(end, 0, `- “${quote.replace(/[\r\n]+/g, ' ')}” [${fmtClock(item.at_ms)}]`)
+  const time = fmtClock(item.at_ms)
+  const stamp = time.split(':').length === 2 ? `0:${time.padStart(5, '0')}` : time
+  const clean = text => text.replace(/[\r\n]+/g, ' ').replaceAll('[', '［').replaceAll(']', '］')
+  lines.splice(end, 0, `- ${clean(item.speaker || 'Speaker')}: "${clean(quote)}" [${stamp}]`)
 }
 
 export function createDraftReview({ editor, save, saveState, segments, audio, play, nameOf, flush, showTools }) {
@@ -388,7 +391,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
         feedback.textContent = `Added quote at ${fmtClock(item.at_ms)}.`
         flush()
       }, 'sm')
-      add.disabled = readOnly || editor.value.includes(`“${quote}”`)
+      add.disabled = readOnly || editor.value.includes(`${item.speaker}: "${quote}"`)
       const at = item.said ? quote.indexOf(item.said) : -1
       const words = at < 0 ? quote : [quote.slice(0, at), h('mark', null, item.said), quote.slice(at + item.said.length)]
       const old = item.earlier

@@ -325,8 +325,34 @@ def numbers(text: str) -> list[Number]:
             display = f'{symbol}{int(whole):,}' + ('.' + cents.ljust(2, '0') if dot else '')
         elif _QUANTITY.search(context) or (quantity and len(unit_word) > 3):
             display = key + ('%' if unit_word in ('%', 'percent') else '')
+        elif 3 <= len(whole) <= 12 and whole.isdigit() and not whole.startswith('0') and not cue:
+            display = key  # a magnitude is worth reviewing; don't guess a currency
         out.append(Number(key, text[a:b], text[a:b] if alternatives and display else display, alternatives, currency, period))
     return out
+
+
+def join_numbers(segments):
+    """A segment break within one spoken number is not a second price."""
+    rows = list(segments)
+    for i in range(1, len(rows)):
+        left, right = rows[i-1:i+1]
+        if left['speaker'] != right['speaker'] or right['start_ms'] - left['start_ms'] > 8000:
+            continue
+        a, b = left['text'].rstrip(), right['text'].lstrip()
+        if not a or not b or a.rsplit(None, 1)[-1].lower() not in _TENS.keys() | _SMALL.keys() | _SCALE.keys():
+            continue
+        first = b.split(None, 1)[0].lower().rstrip('.,')
+        if first not in _TENS and first not in _SMALL and first not in _SCALE:
+            continue
+        for n in numbers(a + ' ' + b):
+            if ' ' not in n.words:
+                continue
+            start = (a + ' ' + b).find(n.words)
+            if start <= len(a)-1 and start + len(n.words) > len(a)+1:
+                rows[i-1] = dict(left, text=a + ' ' + b)
+                rows[i] = dict(right, text='')
+                break
+    return rows
 
 
 _MONTHS = dict(zip('january february march april may june july august september october november december'.split(), range(1, 13)))
