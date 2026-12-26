@@ -212,7 +212,6 @@ class LiveMeeting:
             track_id, kind, shown, label, participant_id,
             WavWriter(directory / file), file, SpeechCutter(hub.models.vad_path, gain=hub.config.input_gain), owner,
         )  # fmt: skip
-        self.active[track_id] = track
         hub.meetings.upsert_track(
             self.id, track_id, kind=kind, speaker=shown, label=label, participant_id=participant_id,
             offset_ms=0,
@@ -222,6 +221,7 @@ class LiveMeeting:
         if hub.meetings.require(self.id)["status"] != "live":
             hub.meetings.set_status(self.id, "live")
             hub.meetings.emit("meeting.started", self.id)
+        self.active[track_id] = track
 
     def on_frame(self, track_id: str, pcm: bytes, at_ms: int | None = None) -> None:
         track = self.active.get(track_id)
@@ -232,15 +232,20 @@ class LiveMeeting:
                 self.t0 = time.monotonic()
                 self._start_maintenance()
             track.offset_ms = self.clock_ms() if at_ms is None else at_ms
-            self._persist(track)
+            try:
+                self._persist(track)
+            except Exception:
+                track.offset_ms = None  # retry the offset before writing any samples
+                raise
         usable = pcm[: len(pcm) - len(pcm) % 2]
         if not usable:
             return
-        track.wav.write(usable)
-        if at_ms is not None:
+        if at_ms is None:
+            track.wav.write(usable)
+        else:
             # Make the samples visible outside Python before advancing the
             # cursor. Crash recovery reconstructs it from actual WAV lengths.
-            track.wav.update_header()
+            track.wav.checkpoint(usable)
             self.stored[track_id] = self.stored.get(track_id, 0) + len(usable) // 2
         self._submit(track, track.cutter.feed(np.frombuffer(usable, dtype=np.int16)))
         self._maybe_partial(track)
@@ -515,8 +520,12 @@ class LiveMeeting:
         self.connections.discard(conn)
         try:
             # Keep the cutter across brief drops: don't split words mid-syllable.
-            for track in [t for t in self.active.values() if t.owner is conn and not conn.replay]:
-                self.end_track(track.id)
+            for track in list(self.active.values()):
+                if track.owner is conn:
+                    if conn.replay:
+                        track.owner = None  # release the socket and ASGI request
+                    else:
+                        self.end_track(track.id)
         finally:  # a track that cannot be closed (a full disk) must not cost the meeting its timer
             self._arm_grace()
 
@@ -644,13 +653,16 @@ class LiveConnection:
                 tid = str(msg.get("track_id") or "")
                 if not tid.strip() or len(tid) > 64 or tid != tid.strip():
                     raise LiveError("bad_track", "invalid track id")
-                self.descriptions[tid] = msg
-                if "elapsed_ms" in msg:
-                    m.t0 = time.monotonic() - int(msg["elapsed_ms"]) / 1000
+                elapsed = msg.get("elapsed_ms")
+                if elapsed is not None:
+                    if type(elapsed) is not int or not 0 <= elapsed < 2**32:
+                        raise LiveError("bad_track", "invalid elapsed time")
+                    m.t0 = time.monotonic() - elapsed / 1000
                     m._start_maintenance()
+                self.descriptions[tid] = msg
             elif kind == "gap" and self.replay:
                 gap = {"track": msg.get("track_id"), "at_ms": msg.get("at_ms")}
-                if gap["track"] in ("mic", "system") and isinstance(gap["at_ms"], int):
+                if gap["track"] in ("mic", "system") and type(gap["at_ms"]) is int and 0 <= gap["at_ms"] < 2**32:
                     m.hub.meetings.db.execute(
                         "UPDATE meetings SET capture_gap=COALESCE(capture_gap,?),capture_status='incomplete' WHERE id=?",
                         (json.dumps(gap), m.id),
