@@ -173,3 +173,28 @@ test('both kinds of speech messages clear the live warning', t => {
     assert.equal(r.silence.quietMs, 0)
   }
 })
+
+test('a lost input drains its pre-end tail, then ignores dead frames', async t => {
+  const ws = setup(t)
+  r.silence = new SilenceWatch(true)
+  const track = r.tracks[1]
+  track.stream = { active: true, getTracks: () => [], getAudioTracks: () => [] }
+  class Node {
+    connect(other) { return other }
+    disconnect() {}
+    gain = {}
+    port = { postMessage: command => {
+      if (command !== 'flush') return
+      this.port.onmessage({ data: { id: 'system', pcm: new Int16Array(500).fill(-2).buffer } })
+      this.port.onmessage({ data: 'flushed' })
+    } }
+  }
+  globalThis.AudioWorkletNode = Node
+  r.ctx = { createMediaStreamSource: () => new Node(), createGain: () => new Node() }
+  r.attachInput(track)
+  pair(1)
+  await r.onTrackEnded(track)
+  assert.equal(track.active, false)
+  pair(3)
+  assert.deepEqual(audio(ws), [[0, 0, 1], [0, 0, -1], [1600, 100, -2], [1600, 100, 3]])
+})

@@ -63,7 +63,7 @@ export function watchRecorderAlerts(recorder) {
   function keep(detail, title) {
     notices.set(detail, title)
     paintTitle()
-    notify(detail.id ? 'Recording stopped. Click to open the meeting.' : title, detail.id)
+    if (!detail.silent) notify(detail.id ? 'Recording stopped. Click to open the meeting.' : title, detail.id)
   }
   recorder.addEventListener('autostop', ({ detail }) => keep(detail, 'Recording stopped'))
   recorder.addEventListener('incident', ({ detail }) => keep(detail, detail.title))

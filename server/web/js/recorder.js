@@ -21,7 +21,7 @@ class Recorder extends EventTarget {
       if (this.active) { e.preventDefault(); e.returnValue = '' }
     })
     window.addEventListener('online', () => {
-      if (this.sending && this.conn !== 'open') this.connect()
+      if (this.sending && (this.conn !== 'open' || this.queueBytes)) this.connect()
     })
   }
 
@@ -69,20 +69,21 @@ class Recorder extends EventTarget {
   get sending() { return !this.serverDone && ['recording', 'stopping'].includes(this.phase) }
   get queueBytes() { return [...this.queues.values()].reduce((n, q) => n + q.bytes, 0) }
   get secondsLeft() { return Math.ceil(Math.max(0, ...[...this.queues.values()].map(q => q.bytes)) / 32000) }
+  get tail() { return this.secondsLeft === 1 ? 'last second' : `last ${this.secondsLeft} seconds` }
   elapsedMs() { return this.startedAt == null ? 0 : Math.round((this.endedAt ?? performance.now()) - this.startedAt) - this.origin }
   queue(id) {
     if (!this.queues.has(id)) this.queues.set(id, new PcmQueue(id))
     return this.queues.get(id)
   }
   get label() {
-    if (this.phase === 'stopping') return `Saving the last ${this.secondsLeft} seconds`
+    if (this.phase === 'stopping') return this.queueBytes ? `Saving the ${this.tail}` : 'Finishing the meeting'
     if (this.phase === 'unsaved') return 'Not saved'
     if (this.phase !== 'recording') return 'Starting'
     if (this.paused) return 'Paused'
     if (this.conn !== 'open') return this.attempt ? `Reconnecting (attempt ${this.attempt})` : 'Connecting'
     const now = performance.now()
     const live = this.tracks.filter(t => t.active)
-    if (!live.length || this.ctx?.state === 'suspended' || live.some(t => !t.received || now - t.lastFrame >= 3000)) return 'Waiting for sound'
+    if (!live.length || (this.ctx && this.ctx.state !== 'running') || live.some(t => !t.received || now - t.lastFrame >= 3000)) return 'Waiting for sound'
     for (const t of live) {
       const q = this.queue(t.track_id)
       if (q.lastAck == null || now - q.lastAck > 2000 || q.bytes > 64000) return 'Waiting for the server to save audio'
@@ -165,8 +166,9 @@ class Recorder extends EventTarget {
       if (e.data === 'flushed') input.finish?.()
       else if (e.data === 'paused') this.pauseBoundary(t)
       else if (e.data === 'resumed') this.pauseBoundary(t, input.resumes.shift() - this.origin)
-      else if (t.active && t.stream === stream) {
-        if (this.paused) this.sendBinary(t.track_id, e.data.pcm)
+      else if (t.stream === stream && (t.active || input.finish)) {
+        // A disconnected source can still have pre-end PCM on its ordered port.
+        if (this.paused || !t.active) this.sendBinary(t.track_id, e.data.pcm)
         else this.onFrame(e.data)
       }
     }
@@ -185,8 +187,14 @@ class Recorder extends EventTarget {
     t.active = false
     this.levels[t.track_id] = 0
     const input = this.nodes.find(n => n.id === t.track_id)
-    if (input) this.disconnectInput(input)
     t.stream?.getTracks().forEach(mt => mt.stop())
+    if (input) {
+      this.change()
+      await this.drain(input)
+      if (this.phase !== 'recording' || !this.tracks.includes(t)) return
+      this.disconnectInput(input)
+    }
+    this.reportGap(t.track_id, this.queue(t.track_id).nextMs)
     if (t.kind === 'mic') {
       this.notice = 'The microphone stopped. Trying to open it again.'
       this.change()
@@ -204,6 +212,7 @@ class Recorder extends EventTarget {
         this.streams[0] = mic
         this.attachInput(t)
         const q = this.queue(t.track_id)
+        q.lastAck = null
         q.nextMs = Math.max(q.nextMs, this.elapsedMs())
         this.notice = 'The microphone stopped and reopened. Your voice may be missing for a moment.'
         this.emit('incident', { message: this.notice, title: 'Microphone reopened' })
@@ -217,7 +226,6 @@ class Recorder extends EventTarget {
     this.silence.end(t.track_id)
     this.warning = this.silence.warning
     this.notice = t.kind === 'system' ? 'Sound sharing stopped.' : 'Quill could not reopen the microphone.'
-    this.reportGap(t.track_id, this.queue(t.track_id).nextMs)
     if (this.tracks.every(x => !x.active)) return this.stop(`Recording stopped. ${this.notice}`)
     this.emit('incident', { message: this.notice, title: t.kind === 'system' ? 'Sharing stopped' : 'Microphone lost' })
     this.change()
@@ -234,7 +242,10 @@ class Recorder extends EventTarget {
         const q = this.queue(id)
         q.nextMs = Math.max(q.nextMs, this.elapsedMs() - pcm.byteLength / 32)
         t.stalled = false
-        this.notice = 'Sound resumed. Part of the recording may be missing.'
+        if (!this.tracks.some(track => track.stalled && track.active)) {
+          this.notice = 'Sound resumed. Part of the recording may be missing.'
+          this.emit('incident', { topic: 'sound', title: 'Sound resumed', message: this.notice, silent: true })
+        }
         this.change()
       }
     }
@@ -265,8 +276,9 @@ class Recorder extends EventTarget {
     if (!q.append(pcm, performance.now()) && !q.full) {
       q.full = true
       this.reportGap(id, at)
-      this.notice = `Memory is full. Quill is losing ${id === 'mic' ? 'microphone' : 'shared'} sound since ${fmtClock(at)}. Keep this tab open.`
-      this.emit('incident', { message: this.notice, title: 'Sound is being lost' })
+      q.lossAt = fmtClock(at)
+      this.notice = `Memory is full. Quill is losing ${id === 'mic' ? 'microphone' : 'shared'} sound. Loss began at ${q.lossAt}. Keep this tab open.`
+      this.emit('incident', { topic: `full-${id}`, message: this.notice, title: 'Sound is being lost' })
       this.change()
     }
     this.pump()
@@ -332,9 +344,11 @@ class Recorder extends EventTarget {
         if (q?.ack(msg.samples, this.lastReply)) {
           this.attempt = 0
           this.progress = this.lastReply
-          if (q.full) {
+          if (q.full && q.bytes <= 599 * 32000) {
             q.full = false
-            this.notice = 'Memory filled up. Some sound was lost.'
+            this.notice = `Memory filled up. Some ${msg.track_id === 'mic' ? 'microphone' : 'shared'} sound was lost starting at ${q.lossAt}.`
+            this.emit('incident', { topic: `full-${msg.track_id}`, title: 'Sound was lost', message: this.notice, silent: true })
+            this.change()
           }
           this.pump()
         }
@@ -377,13 +391,16 @@ class Recorder extends EventTarget {
     if (!this.sending) return
     const now = performance.now()
     if (this.phase === 'recording' && !this.paused) {
+      const wasStalled = this.tracks.some(t => t.active && t.stalled)
       for (const t of this.tracks) {
         if (!t.active || now - t.lastFrame < 3000 || t.stalled) continue
         t.stalled = true
-        this.ctx?.resume().catch(() => {})
         this.reportGap(t.track_id, this.queue(t.track_id).nextMs)
+      }
+      if (!wasStalled && this.tracks.some(t => t.active && t.stalled)) {
+        this.ctx?.resume().catch(() => {})
         this.notice = 'Sound stopped reaching Quill. Check the sound settings in this tab.'
-        this.emit('incident', { title: 'Sound stopped', message: this.notice })
+        this.emit('incident', { topic: 'sound', title: 'Sound stopped', message: this.notice })
         this.change()
       }
     }
@@ -406,7 +423,7 @@ class Recorder extends EventTarget {
   closed(msg) {
     this.disconnect()
     for (const [id, samples] of Object.entries(msg.stored || {})) this.queues.get(id)?.ack(samples, performance.now())
-    if (msg.reason === 'stopped' || (this.phase === 'stopping' && !this.queueBytes && this.stopSent)) {
+    if (msg.reason === 'stopped' || (this.phase === 'stopping' && !this.queueBytes && !this.nodes.length)) {
       this.serverDone = true
       this.serverStatus = msg.status || 'processing'
       if (this.phase === 'recording') this.stop('Recording stopped in another tab.')
@@ -500,14 +517,29 @@ class Recorder extends EventTarget {
     this.nodes = this.nodes.filter(input => input !== n)
   }
 
+  drain(n) {
+    // Stop and device loss can race. Share the barrier so neither can close
+    // the port on the other, or receive audio from a new source in the tail.
+    if (!n.drain) {
+      try { n.src.disconnect() } catch { /* source already detached */ }
+      n.drain = new Promise(resolve => {
+        const failed = () => {
+          this.reportGap(n.id, this.queue(n.id).nextMs)
+          n.finish()
+        }
+        const timeout = setTimeout(failed, 1000)
+        n.finish = () => { clearTimeout(timeout); resolve() }
+        try { n.node.port.postMessage('flush') } catch { failed() }
+      })
+    }
+    return n.drain
+  }
+
   async teardownCapture() {
-    const flushes = this.nodes.map(n => new Promise(resolve => {
-      n.finish = resolve
-      try { n.node.port.postMessage('flush') } catch { resolve() }
-    }))
+    const flushes = this.nodes.map(n => this.drain(n))
     this.streams.forEach((s) => s.getTracks().forEach((t) => t.stop()))
     this.streams = []
-    await Promise.race([Promise.all(flushes), sleep(1000)])
+    await Promise.all(flushes)
     for (const n of this.nodes) this.disconnectInput(n)
     if (this.ctx) { try { await this.ctx.close() } catch { /* closed */ } this.ctx = null }
     if (this.wake) { try { await this.wake.release() } catch { /* released */ } this.wake = null }
@@ -549,7 +581,9 @@ class Recorder extends EventTarget {
     this.stopReason = ''
     if (!this.serverDone || this.queueBytes) {
       this.phase = 'unsaved'
-      this.notice = this.queueBytes ? `The last ${this.secondsLeft} seconds may not be saved. They are still in this tab. Keep it open.` : 'Sound was saved, but Quill could not confirm the meeting ended.'
+      if (this.serverDone) this.notice = `The meeting ended. The ${this.tail} of sound is still in this tab only. Download it before you leave.`
+      else if (this.queueBytes) this.notice = `Quill could not confirm the ${this.tail}. Keep this tab open to save the sound.`
+      else this.notice = 'Sound was saved, but Quill could not confirm the meeting ended.'
       this.change()
       return null
     }

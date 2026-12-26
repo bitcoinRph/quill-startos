@@ -181,8 +181,17 @@ recorder.addEventListener('change', () => {
   if (soundWarning.textContent !== text) soundWarning.textContent = text
   soundWarning.hidden = !text
 })
+const incidents = new Map()
 function keepNotice({ detail }) {
-  const dismiss = () => { message.remove(); recorder.emit('dismiss', detail) }
+  const dismiss = () => {
+    message.remove()
+    incidents.delete(detail.topic)
+    recorder.emit('dismiss', detail)
+  }
+  if (detail.topic) {
+    incidents.get(detail.topic)?.()
+    incidents.set(detail.topic, dismiss)
+  }
   const message = h('div', { class: 'toast' }, detail.message,
     h('div', { class: 'row' },
       detail.id ? h('a', { class: 'btn sm', href: `#/meeting/${encodeURIComponent(detail.id)}`, onclick: dismiss }, 'Open meeting') : null,
