@@ -13,7 +13,7 @@ from .config import Config
 from .db import Database
 from .errors import ApiError, bad_request, conflict, not_found
 from .features import _prompts
-from .features._note_repair import repair
+from .features._note_repair import repair, source_dates
 from .features._text import CLOCK_PATTERN, parse_clock
 from .features.llm import LlmService, PromptTooLong, RetryReply
 from .meetings import MeetingService
@@ -23,10 +23,6 @@ from .util import iso, new_id, parse_iso
 
 log = logging.getLogger("quill.notes")
 
-# Historical byte limits for the standalone comparison probe, not generation.
-MESSAGE_BUDGET = 4096 - 256
-MIN_REPLY_TOKENS = 640
-CHUNK_CHARS = 12_000  # standalone chunk_lines default, not the model budget
 TIME = re.compile(rf"\[({CLOCK_PATTERN})\]")
 
 FACTS = (
@@ -149,25 +145,15 @@ def _hour_minute(seconds: int) -> str:
     return f"{seconds // 3600}:{seconds // 60 % 60:02}"
 
 
-def _size(text: str) -> int:
-    return len(text.encode("utf-8"))
+# Approximate boundaries without a language model or dictionary. Split Han,
+# kana, Hangul, Thai, Lao, Khmer and Myanmar letters, not combining marks.
+_UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff"
+                       r"\uac00-\ud7a3\uf900-\ufaff\U00020000-\U000323af]")
 
 
-def chunk_lines(lines: list[str], limit: int = CHUNK_CHARS) -> list[str]:
-    """Pack whole lines into at most ``limit`` UTF-8 bytes, including separators."""
-    chunks, current, size = [], [], 0
-    for line in lines:
-        length = _size(line)
-        if length > limit:
-            raise ApiError(413, "notes_too_large", "a transcript line is too long; split it or shorten the background")
-        if current and size + length + 1 > limit:
-            chunks.append("\n".join(current))
-            current, size = [], 0
-        size += length + bool(current)
-        current.append(line)
-    if current:
-        chunks.append("\n".join(current))
-    return chunks
+def word_count(text: str) -> int:
+    separated = _UNSPACED.sub(r" \g<0> ", text)
+    return sum(any(c.isalnum() for c in token) for token in separated.split())
 
 
 class Notes:
@@ -302,18 +288,16 @@ class Notes:
             raise conflict(f"meeting is {row['status']}; notes need a finished transcript", "not_ready")
         template = self.get_template(template_ref)
         segments = self.meetings.segments(row["id"], with_words=False)
-        speech = [s for s in segments if s["text"].strip()]
-        # Use the span of speech, not recording length or the sum of clips:
-        # imported end times may be placeholders and speakers can overlap.
-        if (not speech or max(s["end_ms"] for s in speech) - speech[0]["start_ms"] < 60_000
-                or sum(len(s["text"].split()) for s in speech) < 80):
+        if sum(word_count(s["text"]) for s in segments) < 50:
             raise conflict("This call was too short for notes. The transcript is saved.", "too_short")
         # Snapshot variable prompt context before the first await, including
         # the fallback if a smaller-than-configured server rejects the call.
         lines = [compact_line(s) for s in segments]
         times = [s["start_ms"] // 1000 for s in segments]
-        years = set(re.findall(r"\b\d{4}\b", "\n".join(s["text"] for s in segments)))
         header, notes, marks = self._prompt_parts(row)
+        dates = source_dates(row['title'], notes, *(s['text'] for s in segments))
+        people = {s['speaker'] for s in segments}
+        people.update(a['name'] for a in self.meetings.view(row)['attendees'])
         system = self.llm.system(SYSTEM_PROMPT, strict=True)
         background = system.removeprefix(SYSTEM_PROMPT)
         prefix = header + template["prompt"] + notes
@@ -326,7 +310,7 @@ class Notes:
             except PromptTooLong:
                 shorter = True
             else:
-                text, warnings = repair(reply, times, marks, years=years)
+                text, warnings = repair(reply, times, marks, dates=dates, people=people)
                 return self.meetings.store_draft(row, text, warnings=warnings)
 
         sales = template["id"] == "sales"
@@ -342,7 +326,7 @@ class Notes:
         output, warnings = [], []
         offset = 0
         for i, (group, reply) in enumerate(parts, 1):
-            text, issues = repair(reply, times, marks, years=years)
+            text, issues = repair(reply, times, marks, dates=dates, people=people)
             if len(parts) > 1:
                 start, end = stamps[offset], stamps[offset + len(group) - 1]
                 text = f"# Part {i} ({_hour_minute(start)} to {_hour_minute(end)})\n\n{text}"

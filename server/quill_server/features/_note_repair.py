@@ -29,11 +29,30 @@ def split_owner(body: str) -> tuple[str | None, str]:
     return None, body
 
 
-def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, years: set[str] | None = None
+def source_dates(*sources: str) -> set[str]:
+    return {m[1] or m[2] for source in sources for m in _DATE.finditer(source)}
+
+
+def remove_unsupported_dates(text: str, dates: set[str], warn) -> str:
+    def date(match):
+        value = match[1] or match[2]
+        if value in dates:
+            return match[0]
+        warn("date_removed", value)
+        return "" if match[1] else value[5:]
+
+    return _DATE.sub(date, text)
+
+
+def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, dates: set[str] | None = None,
+           people: Iterable[str] = ()
            ) -> tuple[str, list[dict[str, Any]]]:
     """Times are whole seconds, like the prompt. Keep duplicates: two speakers can start together."""
     starts = Counter(times)
     starts.update(marks)
+    names = {alias.casefold() for p in people if p.strip() for alias in (p.strip(), p.split()[0])}
+    names -= _PLACEHOLDERS | {"note", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+    moved_indent = None
     warnings = []
     lines, questions = [], []
 
@@ -59,27 +78,31 @@ def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, years: set
             fixed.append(f"[{clock(sec * 1000, True)}]")
         return " ".join(fixed)
 
-    def date(match):
-        value = match[1] or match[2]
-        if years and value[:4] in years:
-            return match[0]
-        warn("date_removed", value)
-        return "" if match[1] else value[5:]
-
     for number, original in enumerate(reply.splitlines(), 1):
-        line = _DATE.sub(date, _LINKS.sub(links, original))
+        line = remove_unsupported_dates(_LINKS.sub(links, original), dates or set(), warn)
         if line != original:
             line = re.sub(r"(?<=\S) +(?=[.,;!?])|(?<=\S) +(?= )", "", line).rstrip()
+        indent = len(original) - len(original.lstrip())
+        if moved_indent is not None:
+            if not line.strip() or indent > moved_indent:
+                questions.append(line[moved_indent:])
+                continue
+            moved_indent = None
         task = _CHECK.match(line)
         if task:
             owner, words = split_owner(task[3])
+            name, colon, rest = task[3].partition(":")
+            if not owner and colon and name.strip().casefold() in names:
+                owner, words = name.strip(), rest.strip()
+                line = f"{task[1]}[ ] **{owner}**: {words}"
             if not owner:
+                moved_indent = indent
                 questions.append("- " + words)
                 warn("no_owner", words)
                 continue
             if task[2] != " ":
                 warn("task_reopened", words)
-                line = f"{task[1]}[ ] {task[3]}"
+                line = re.sub(r"\[[xX]\]", "[ ]", line, count=1)
         lines.append(line)
     if questions:
         index = next((i for i, line in enumerate(lines) if line.strip().casefold() == "## open questions"), None)

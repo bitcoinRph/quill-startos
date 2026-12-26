@@ -40,7 +40,7 @@ def test_reopen_checked_tasks_and_remove_only_unsupported_dates():
     body = "**Team Lead Ana**: Send the quote (due 2027-01-02) [0:03:22]"
     item = parse_item(body, False)
     assert item and item["owner"] == "Team Lead Ana"
-    assert repair("- [ ] " + body, [202], [], years={"2027"}) == ("- [ ] " + body, [])
+    assert repair("- [ ] " + body, [202], [], dates={"2027-01-02"}) == ("- [ ] " + body, [])
     text, warnings = repair("- [x] " + body, [202], [])
     assert text == "- [ ] **Team Lead Ana**: Send the quote [0:03:22]"
     assert [w["kind"] for w in warnings] == ["date_removed", "task_reopened"]

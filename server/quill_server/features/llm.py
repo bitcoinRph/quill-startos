@@ -6,10 +6,13 @@ LLM is optional: nothing here runs, or fails, at start without one.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -66,10 +69,25 @@ def default_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15))
 
 
+def notes_timeout(config: Config) -> int:
+    raw = config.extra('NOTES_TIMEOUT_S').strip()
+    if raw:
+        if not raw.isdecimal() or not 1 <= int(raw) <= 86400:
+            raise ValueError('QUILL_NOTES_TIMEOUT_S must be between 1 and 86400 seconds')
+        return int(raw)
+    host = urlsplit(config.llm_base_url).hostname or ''
+    try:
+        local = ipaddress.ip_address(host).is_private
+    except ValueError:
+        local = '.' not in host or host.endswith(('.startos', '.local', '.localhost'))
+    return 900 if local else 120
+
+
 class LlmService:
     def __init__(self, config: Config, client_factory: Callable[[], httpx.AsyncClient] | None = None) -> None:
         self.config = config
         self._client_factory = client_factory or default_client
+        self._notes_timeout = notes_timeout(config)
         self._state: "AppState | None" = None
 
     @property
@@ -149,7 +167,13 @@ class LlmService:
                 body["reasoning_effort"] = "none"
         try:
             async with self._client_factory() as client:
-                resp = await client.post(url, headers=headers, json=body)
+                if max_tokens is None:
+                    resp = await client.post(url, headers=headers, json=body)
+                else:
+                    # httpx read timeouts reset on each packet. Also bound the entire exchange.
+                    async with asyncio.timeout(self._notes_timeout):
+                        timeout = httpx.Timeout(self._notes_timeout, connect=15)
+                        resp = await client.post(url, headers=headers, json=body, timeout=timeout)
             if resp.status_code >= 400:
                 if max_tokens is not None and resp.status_code in (408, 504):
                     raise RetryReply("The model timed out. Try again when it is less busy.")

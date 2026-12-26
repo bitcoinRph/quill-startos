@@ -109,7 +109,7 @@ def test_budget_settings_and_estimate():
         Budget.read(Config(extras={"LLM_REPLY_TOKENS": "0"}))
 
 
-@pytest.mark.parametrize("duration, words", [(59999, 90), (120000, 79), (20000, 4)])
+@pytest.mark.parametrize("duration, words", [(59999, 49), (120000, 49), (20000, 4)])
 def test_too_short_never_calls_model(make_client, duration, words):
     fake = FakeLlm()
     c = make_client(notes_client=fake.client(), **LLM)

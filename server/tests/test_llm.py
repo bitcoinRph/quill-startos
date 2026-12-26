@@ -163,9 +163,9 @@ def test_notes_prompts_carry_citation_and_action_item_rules(make_client):
     mid = seed_meeting(client, [("Ann", 0, 1000, "We ship Friday. " * 17)])
     client.post(f"/api/v1/meetings/{mid}/notes/generate", json={})
     system, user = FakeLlm.system_of(fake.requests[0]), FakeLlm.user_of(fake.requests[0])
-    assert "[m:ss]" in system and "- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]" in system
+    assert "[m:ss]" in system and "- [ ] **Owner**: task [h:mm:ss]" in system
     assert "I am Dana from Acme." in system and "Never invent facts" in system
-    assert "[m:ss]" in user and "(due YYYY-MM-DD)" in user  # the template says it too
+    assert "[m:ss]" in user and "- [ ] **Owner**: task [h:mm:ss]" in user  # the template says it too
     assert all("[m:ss]" in prompt for _, _, prompt in BUILTIN_TEMPLATES)
     assert "[m:ss]" in SYSTEM_PROMPT
 

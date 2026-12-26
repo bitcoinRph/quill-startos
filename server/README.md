@@ -143,12 +143,17 @@ For a backup, stop the server and copy the whole data directory. Restore the who
 while stopped, then start Quill. A meeting export is not a backup of drafts. The upgrade
 keeps earlier notes published, even those marked `llm`. A restore does not send note events.
 
-Manual and automatic drafts use the same rules. Quill needs at least 80 words and a minute
-from the start of the first spoken line to the end of the last. For a shorter call it keeps
-the transcript and returns `409 too_short` without asking the model for notes.
+Quill needs at least 50 words, with no time minimum. It counts space-separated groups
+with a letter or number. For Han, kana, Hangul, Thai, Lao, Khmer and Myanmar text, each
+letter or digit counts as one word. This is an estimate, not a dictionary count. Below
+50, Quill keeps the transcript and returns `409 too_short` without asking for notes.
 
 Set these on the Quill server:
 
+- `QUILL_NOTES_TIMEOUT_S`: seconds per notes request, including each part and retry.
+  Default: 120 for remote hosts, 900 for private IPs, single names, `.localhost`, `.local`
+  and `.startos`. A local five-minute call took up to 397 seconds in tests. The longer
+  limit leaves room for a busy server. Ask, titles and email keep their own limits.
 - `QUILL_TIMEZONE`: the owner's IANA time zone, such as `America/Chicago`. Quill uses it for
   the meeting date and day of the week. An invalid name stops startup. **The StartOS package
   does not set it yet**, so it uses UTC, the default.
@@ -176,8 +181,10 @@ Editing keeps them. Replacing the draft replaces them too.
   A failed run leaves prior notes and drafts alone.
 
 Warnings above the draft explain changes. Quill moves a time link only if there's one clear
-match within two seconds. It removes other unknown links and due dates with a year no one said.
-Tasks start unchecked. Work with no named owner goes under **Open questions**.
+match within two seconds. It removes other unknown links. It keeps full ISO dates only
+if the same date appears in the transcript, title, your notes or a marked moment.
+Tasks start unchecked. A plain `Name:` counts if it matches a speaker or attendee by
+first or full name. Work with no named owner goes under **Open questions** with its details.
 
 Review the result. The model can still miss a fact, link to the wrong line or guess a date.
 Check prices, limits, exclusions, owners and deadlines against the recording. Quill asks for exact

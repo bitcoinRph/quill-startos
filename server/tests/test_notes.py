@@ -4,7 +4,7 @@ import json
 
 import httpx
 
-from quill_server.notes import BUILTIN_TEMPLATES, CHUNK_CHARS, chunk_lines
+from quill_server.notes import BUILTIN_TEMPLATES
 
 from .conftest import review_draft, seed_meeting, state_of, wait_for
 
@@ -69,7 +69,7 @@ def test_long_transcripts_pass_every_digest_straight_to_the_write_up(make_client
     assert client.post(f"/api/v1/meetings/{mid}/notes/generate", json={}).status_code == 200
     prompts = [c[2]["messages"][1]["content"] for c in calls]
     assert len(calls) >= 4  # 3 chunk digests + final
-    assert all(len(p) < CHUNK_CHARS + 1500 for p in prompts[:-1])
+    assert all(len(p) < 12_000 + 1500 for p in prompts[:-1])
     assert "Digests of consecutive parts" in prompts[-1]
     assert prompts[-1].splitlines().count("digest") == len(prompts) - 1
     assert all("Compress these" not in p for p in prompts)
@@ -81,12 +81,6 @@ def test_short_transcripts_are_one_call(make_client):
     mid = seed_meeting(client, [("A", 0, 500, "short " * 50)])
     client.post(f"/api/v1/meetings/{mid}/notes/generate", json={})
     assert len(calls) == 1
-
-
-def test_chunk_lines_keeps_lines_whole():
-    lines = ["a" * 5000] * 5
-    chunks = chunk_lines(lines)
-    assert [c.count("a") for c in chunks] == [10000, 10000, 5000] and all(len(c) <= CHUNK_CHARS for c in chunks)
 
 
 def test_llm_failure_is_502(make_client):
