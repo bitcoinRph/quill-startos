@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -225,5 +226,11 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
 
     web = _web_dir(state.config)
     if web is not None:
-        app.mount("/", SpaFiles(directory=web, html=True, headers=web_security_headers(state.config.jitsi_domains)), name="web")
+        headers = web_security_headers(state.config.jitsi_domains)
+        digest = hashlib.sha256()
+        for path in sorted(web.rglob('*')):
+            if path.suffix in ('.html', '.js', '.css') and 'dev' not in path.relative_to(web).parts:
+                digest.update(path.read_bytes())
+        headers['X-Quill-UI'] = digest.hexdigest()
+        app.mount("/", SpaFiles(directory=web, html=True, headers=headers), name="web")
     return app

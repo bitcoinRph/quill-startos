@@ -191,6 +191,28 @@ setInterval(() => { if (recorder.active) updateRecPills() }, 250)
 // Keep warnings outside the current route. A user returning from a call may
 // have missed a timed toast, so keep the stop reason until they dismiss it.
 const toasts = document.getElementById('toasts')
+// Compare actual UI files, not a package number. Never reload a tab that
+// may hold audio or edits, even when the server has already been updated.
+const updateNotice = h('div', { class: 'toast', hidden: true }, 'Quill was updated. Reload this page.')
+toasts.append(updateNotice)
+let initialUI, updated = false
+function showUpdate() { updateNotice.hidden = !updated || recorder.active }
+async function checkUI() {
+  if (updated || document.hidden) return
+  try {
+    const response = await fetch(new URL('js/main.js', document.baseURI), { method: 'HEAD', cache: 'no-store', credentials: 'omit' })
+    const ui = response.headers.get('X-Quill-UI')
+    if (!response.ok || !ui) return
+    initialUI ??= ui
+    updated = initialUI !== ui
+    showUpdate()
+  } catch { /* check again when online */ }
+}
+recorder.addEventListener('change', showUpdate)
+document.addEventListener('visibilitychange', checkUI)
+window.addEventListener('online', checkUI)
+setInterval(checkUI, 60000)
+checkUI()
 const soundWarning = h('div', { class: 'toast', hidden: true })
 toasts.append(soundWarning)
 recorder.addEventListener('change', () => {

@@ -169,6 +169,7 @@ class LiveMeeting:
         self.browser = hub.meetings.require(meeting_id)["source"] == "browser"
         self.recovered = False
         self.stored = stored_samples(hub.meetings, meeting_id)
+        self.prior_end = {t['id']: t['ended_offset_ms'] or 0 for t in hub.meetings.tracks(meeting_id)}
         self.writes: dict[str, TrackWrites] = {}
 
     # --- clock and tracks ---
@@ -230,9 +231,9 @@ class LiveMeeting:
             raise LiveError("unknown_track", f"track {track_id!r} is not registered")
         if track.offset_ms is None:
             if self.t0 is None:
-                self.t0 = time.monotonic()
+                self.t0 = time.monotonic() - self.prior_end.get(track_id, 0) / 1000
                 self._start_maintenance()
-            track.offset_ms = self.clock_ms() if at_ms is None else at_ms
+            track.offset_ms = max(self.prior_end.get(track_id, 0), self.clock_ms()) if at_ms is None else at_ms
             try:
                 self._persist(track)
             except Exception:
