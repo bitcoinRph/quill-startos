@@ -103,7 +103,7 @@ function recorderPanel(panel) {
   const nameOf = (s) => (/^me$/i.test(s.speaker) ? (getPref('me', 'Me') || 'Me') : /^them$/i.test(s.speaker) ? 'Them' : s.speaker || 'Speaker')
 
   function idleUI() {
-    const title = h('input', { class: 'input', value: defaultTitle(), maxlength: 200 })
+    const title = h('input', { class: 'input', placeholder: defaultTitle(), maxlength: 200 })
     const err = h('div', { 'aria-live': 'assertive' })
     const start = h('button', { class: 'btn primary lg', type: 'button', disabled: !secure || !canMic }, icon('mic'), 'Start recording')
     const radio = (value, t, d, disabled) => h('label', { class: `radio-card${disabled ? ' disabled' : ''}` },
@@ -117,7 +117,7 @@ function recorderPanel(panel) {
       clear(err)
       busy(start, true, 'Starting')
       try {
-        await recorder.start({ title: title.value.trim() || defaultTitle(), mode })
+        await recorder.start({ title: title.value.trim(), mode })
       } catch (ex) { err.append(notice('error', explain(ex))) } finally { busy(start, false); start.prepend(icon('mic')) }
     })
     return h('div', { class: 'card' },
@@ -225,7 +225,7 @@ function uploadPanel(panel) {
   let busyUpload = false
 
   const input = h('input', { type: 'file', multiple: true, accept: 'audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.flac,.webm,.mp4', class: 'sr-only', id: 'file-input', onchange: () => { addFiles(input.files); input.value = '' } })
-  const title = h('input', { class: 'input', value: defaultTitle(), maxlength: 200 })
+  const title = h('input', { class: 'input', placeholder: defaultTitle(), maxlength: 200 })
   const list = h('div', { 'aria-live': 'polite' })
   const err = h('div', { 'aria-live': 'assertive' })
   const go = h('button', { class: 'btn primary', type: 'button', disabled: true, onclick: run }, 'Upload and transcribe')
@@ -260,7 +260,7 @@ function uploadPanel(panel) {
     busy(go, true, 'Uploading')
     paint()
     try {
-      if (!meetingId) { const m = await api.post('/meetings', { title: title.value.trim() || defaultTitle(), source: 'upload' }); meetingId = m.id }
+      if (!meetingId) { const m = await api.post('/meetings', { title: title.value.trim(), source: 'upload' }); meetingId = m.id }
       for (const f of files) {
         if (f.status === 'done') continue
         f.status = 'uploading'; f.error = ''; paint()

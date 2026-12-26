@@ -147,6 +147,10 @@ def publish_agent(client, mid, markdown):
 
 def review_draft(client: TestClient, mid: str, draft: dict):
     sign_in(client)
+    if 'message' in draft:
+        # A tool receipt has no draft. Load the review as a person would.
+        assert draft['status'] == 'draft' and 'version' not in draft and 'markdown' not in draft
+        draft = client.get(f'/api/v1/meetings/{mid}/notes/draft').json()['draft']
     return client.post(f'/api/v1/meetings/{mid}/notes/draft/publish', json={
         'version': draft['version'], 'markdown': draft['markdown'],
     })

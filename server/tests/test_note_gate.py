@@ -89,6 +89,9 @@ def test_browser_review_edits_the_private_agent_title(tmp_path):
         browser = pw.chromium.launch(args=list(CHROMIUM_ARGS), executable_path=chromium_path())
         page = browser.new_page(service_workers='block')
         assert page.request.post(str(c.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
+        for tab in ('recorder', 'upload'):
+            page.goto(f'{c.base_url}/#/new/{tab}')
+            expect(page.locator('input[placeholder^="Meeting "]')).to_have_value('')
         page.goto(f'{c.base_url}/#/meetings/{mid}')
         expect(page.locator('.draft-review')).to_contain_text('agent')
         title = page.get_by_role('textbox', name='Suggested title')
@@ -112,7 +115,16 @@ def test_follow_up_checks_the_date_not_the_year(make_client):
     mid = seed_meeting(c, [('Jo', 0, 1000, '2026-01-02')], 'Review 2026-01-01')
     mail = c.post(f'/api/v1/meetings/{mid}/follow-up').json()
     assert '2026-01-01' in mail['subject'] and '2026-01-02' in mail['body_markdown']
-    assert '2026-02-03' not in str(mail) and '2031' not in str(mail)
+    assert '02-03' not in str(mail) and '2031' not in str(mail) and '02-30' not in str(mail)
+
+
+def test_typed_date_like_title_does_not_get_a_model_suggestion(make_client):
+    fake = FakeLlm('Notes')
+    c = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(c, WORDS, 'Meeting 2026-12-26 16:23')
+    login(c)
+    draft = c.post(f'/api/v1/meetings/{mid}/notes/generate').json()
+    assert draft['source'] == 'llm' and draft['title'] == '' and len(fake.requests) == 1
 
 
 def test_import_keeps_user_notes_separate_and_never_trusts_notes_md(client):
