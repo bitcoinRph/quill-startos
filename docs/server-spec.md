@@ -69,7 +69,7 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_LLM_BASE_URL` | (empty) | OpenAI-compatible `/v1` base for notes; empty = no server notes |
 | `QUILL_LLM_API_KEY` | (empty) | |
 | `QUILL_LLM_MODEL` | (empty) | |
-| `QUILL_AUTO_NOTES` | `false` | generate notes when a transcript is ready |
+| `QUILL_AUTO_NOTES` | `false` | prepare an unpublished draft when a transcript is ready |
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
 | `QUILL_BOT_ANNOUNCE` | `true` | bot posts a recording notice in the meeting chat |
@@ -148,7 +148,7 @@ words with the token timestamps.
 - `QUILL_DATA_DIR/sessions/<yyyy.MM.dd-HHmm>-<id8>/`: one directory per
   meeting, in the shared contract shape: `meta.json` (schema v2 plus the
   ADR-002 extensions), track segment files, `transcript.json`,
-  `transcript.md`, `notes.md` (AI notes), `user-notes.md`.
+  `transcript.md`, `notes.md` (published notes only), `user-notes.md`.
 - `transcript.json` keeps the macOS shape (`engine`, `model`, `created_at`,
   `segments[]` of `speaker`, `start_ms`, `end_ms`, `text`) and adds `track`
   and `words` per segment.
@@ -156,7 +156,8 @@ words with the token timestamps.
 
 Tables: `meetings` (id TEXT ulid, title, status, source, started_at,
 ended_at, duration_ms, session_dir, created_at, updated_at, calendar_url,
-user_notes_md, ai_notes_md, ai_notes_source, attendees_json, error),
+user_notes_md, ai_notes_md, ai_notes_source, notes_revision, attendees_json, error),
+`note_drafts` (meeting_id, markdown; one per meeting, deleted with it),
 `tracks` (id, meeting_id, kind, speaker, label, participant_id, status,
 started_offset_ms, ended_offset_ms), `segments` (id, meeting_id, track_id,
 seq, speaker, start_ms, end_ms, text, words_json), `segments_fts` (FTS5 over
@@ -196,8 +197,11 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/transcript` | `format=json|md|txt|srt|vtt|compact`, `since_seq`, `start_ms`, `end_ms`, `speaker` |
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
-| POST | `/api/v1/meetings/{id}/notes/generate` | `template_id` -> server LLM notes (409 when no LLM, 413 when input cannot fit, 502 when generation fails; see [notes limits](../server/README.md#server-written-notes)) |
-| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source` (`agent`, `user`, `llm`) -> save AI notes |
+| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id` → `{status: "draft", source: "llm", version, markdown}`. Replacing a draft requires its `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
+| GET | `/api/v1/meetings/{id}/notes/draft` | Authenticated only: `{draft, auto_notes}`. `draft` is the same object as above or null. |
+| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. |
+| DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard that draft. Stale or consumed versions return 409, including repeat approvals. |
+| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source`: `user` (default) and `agent` publish directly; `llm` creates a draft only. All return 409 if a draft is pending. |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
 | GET | `/api/v1/search` | `q`, `limit` -> hits `{meeting_id, title, seq, start_ms, speaker, snippet}` |
 | POST | `/api/v1/imports/quill` | multipart: a Quill session (`meta.json`, segment files, optional `transcript.json`) |
@@ -331,8 +335,8 @@ tool that returns a list takes `limit` and returns a cursor or `next_seq`.
 | `join_meeting` | `url`, `title?`, `display_name?`, `password?` | meeting id and bot state |
 | `leave_meeting` | `meeting_id` | final status |
 | `get_live_transcript` | `meeting_id`, `since_seq=0`, `max_chars=8000` | new lines, `next_seq`, status |
-| `save_notes` | `meeting_id`, `markdown` | ok (stored as source `agent`, fires `notes.ready`) |
-| `generate_notes` | `meeting_id`, `template?` | notes from the server LLM, or an error that tells the agent to write them itself |
+| `save_notes` | `meeting_id`, `markdown` | Publish independent agent notes and fire `notes.ready`; blocked while a draft is pending. |
+| `generate_notes` | `meeting_id`, `template?` | Unpublished AI draft for review in Quill. Do not pass this to `save_notes`. |
 | `list_templates` | | template names and prompts |
 | `get_status` | | engine, model, queue, live meetings, bot domains |
 
@@ -372,8 +376,8 @@ build step, no CDN (everything vendored or hand-written). Views:
 - Sign in.
 - Library: meetings list with search (FTS), status, source, duration.
 - Meeting: transcript (speaker colors, click a timestamp to play audio),
-  user notes editor, AI notes (markdown rendered), generate/regenerate notes
-  with a template, copy/export (md, txt, srt, vtt), rename speakers, delete.
+  user notes editor, published notes (markdown rendered), generate, review,
+  replace or discard a draft, copy/export (md, txt, srt, vtt), rename speakers, delete.
 - New meeting: (a) send the Jitsi bot to a URL, (b) browser recorder:
   mic-only, or mic + shared tab audio (`getDisplayMedia({audio: true})`),
   live transcript and a notes editor side by side, (c) upload audio files.

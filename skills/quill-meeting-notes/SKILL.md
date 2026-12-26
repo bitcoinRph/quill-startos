@@ -41,7 +41,7 @@ Do not fetch the whole transcript at once.
 
 ## Optional: server-written notes
 
-If the user wants Quill's own LLM to write the notes, call `generate_notes(meeting_id, template?)`. It does not need you to read the transcript. If it returns an error that says no LLM is set up, write the notes yourself. The default is that you write them.
+If the user wants Quill's own LLM to write the notes, call `generate_notes(meeting_id, template?)`. This creates a private draft. Stop there. Do not send it, create tasks from it or pass it to `save_notes`. Ask the user to check the draft against the transcript in Quill and click **Save reviewed notes**. If a draft already exists, ask them to review or discard it. If no LLM is set up, write the notes yourself.
 
 ## Failure handling
 

@@ -91,7 +91,7 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
   `whsec_<base64>` shown once, retries on 408/429/5xx/network errors after 5 s, 30 s, 2 min, 10 min, 1 h. Retries
   run in memory and are lost on restart. Native events: `meeting.started`, `meeting.ended`, `transcript.ready`,
   `notes.ready`. Granola endpoints receive `note.generated` (first notes) and `note.edited` (later changes).
-- **Notes** `PUT .../notes` and MCP `save_notes` replace the single AI-notes document.
+- **Notes** Each meeting can have one published note and one private AI draft. A draft never replaces the published note by itself.
 - **Recognizer lag**: `lag_ms` is the audio queued for decoding, reported in `status` messages every 5 s and
   after each result.
 - **VAD feeding**: audio goes into sherpa-onnx's VAD in 100 ms slices. Larger chunks make it report speech
@@ -105,7 +105,26 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 
 ## Server-written notes
 
-Manual notes and `QUILL_AUTO_NOTES` (off by default) use the same limits. Use a model with
+**Generate notes** makes an AI draft. `QUILL_AUTO_NOTES` (off by default) can also make a
+draft when a transcript is ready. Neither publishes it. Open **Notes** and check the draft
+against **Transcript**. Fix errors and missing details. Your edits stay in this tab until you
+choose **Save reviewed notes**. That click replaces the published note, updates Actions and
+share links, and can send the note to active destinations. It also triggers note webhooks.
+**Replace draft** and **Discard draft** leave published notes alone. **My notes** still saves
+your own text as you type.
+
+Only a signed-in admin can publish, replace or discard a draft. A server API key can request
+and read drafts, but cannot approve one. A second save of the same draft returns 409. If you
+see a conflict, copy any edits you want to keep, reload and check the latest draft. Normal
+user and agent writes still publish directly when there is no draft. Never send AI drafts
+back through those paths.
+
+Quill keeps drafts in `quill.db`, not in `notes.md`, search, Ask, exports or shared pages.
+For a backup, stop the server and copy the whole data directory. Restore the whole copy
+while stopped, then start Quill. A meeting export is not a backup of drafts. The upgrade
+keeps earlier notes published, even those marked `llm`. A restore does not send note events.
+
+Manual and automatic drafts use the same limits. Use a model with
 at least **4,096 tokens** of context. Each request allows:
 
 - **2,816 bytes** of UTF-8 text across both messages for each digest, or up to **3,200 bytes**
@@ -131,7 +150,7 @@ the text. Quill stops after at most ten such rounds. Long calls can take many re
   digests). Split a long line at the source, use a shorter template or cut back the background.
 - **502:** The model timed out, returned no usable text, reported a cut reply, gave a time outside
   the transcript, added an unsupported year to an ISO date or could not shrink the facts. Try again
-  or write the notes yourself. Quill saves only the final result. Failed attempts leave prior notes
+  or write the notes yourself. Quill stores only the final draft. Failed attempts leave prior notes
   alone. Auto notes log failures without the prompt or the model's reply.
 
 Review the result. The model can still miss a fact, link to the wrong line or guess a date.
@@ -139,11 +158,11 @@ Check prices, limits, exclusions, owners and deadlines against the recording. Qu
 `[h:mm:ss]` links for spoken facts and none for facts only in your notes. It asks the model to keep
 dates like “Wednesday” as spoken. Only a full date belongs in `(due YYYY-MM-DD)`.
 
-For a manual check from `server/`, run `python -u -m tests.check_grounded_notes LOCAL_V1_URL MODEL`.
-This sends a fictional branch review to that model. It prints times, token usage when available,
-digests and notes. It checks line order and reads the saved notes back from a temporary session.
-Read the output: look for the Elm lease decision at the start, each branch's own figures and the
-Cedar invite and weekend exclusion at the end. Use `--sample FILE` only with fictional data.
+From `server/`, run `python -m pytest tests/test_note_review.py` to check the gate with a fake
+model and local test server. The older `tests.check_grounded_notes` model probe expects an
+immediate write to `notes.md`. Its last save check no longer applies to a draft. When checking
+the fictional branch review, look for the Elm lease decision at the start, each branch's own
+figures and the Cedar invite and weekend exclusion at the end. Never use client data for a test.
 
 ## `/health`
 
