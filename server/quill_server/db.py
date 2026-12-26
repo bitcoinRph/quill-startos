@@ -142,8 +142,12 @@ MIGRATIONS: list[str] = [
     -- Existing ai_notes_md (including source 'llm') stays published. This
     -- revision protects in-flight generation, not a person's finished draft.
     ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
+    -- Never infer that a title is disposable from the words a person typed.
+    ALTER TABLE meetings ADD COLUMN default_title INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE note_drafts (
         meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        source TEXT NOT NULL DEFAULT 'llm' CHECK(source IN ('llm','agent')),
+        title TEXT NOT NULL DEFAULT '',
         version TEXT NOT NULL,
         stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
         warnings_json TEXT NOT NULL DEFAULT '[]',

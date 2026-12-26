@@ -25,7 +25,7 @@ function warningText({ kind, detail, to }) {
   switch (kind) {
     case 'unknown_time': return `The notes linked to ${detail}, which is not in the call. The link was removed.`
     case 'time_moved': return `The link at ${detail} moved to ${to}. Check that it points to the right words.`
-    case 'date_removed': return `The call did not give a year for ${detail}. Check the date before you add it back.`
+    case 'date_removed': return `I couldn't find ${detail} in the meeting. Check the date before you add it back.`
     case 'no_owner': return 'A task had no named owner. It moved to Open questions.'
     case 'task_reopened': return 'The draft marked a task as done. It is now unchecked.'
     default: return 'Check this draft against the transcript.'
@@ -52,6 +52,7 @@ export function render(root, route, app) {
   let notesGenError = null
   const draftPath = `/meetings/${enc}/notes/draft`
   const editor = createNotesArea('AI draft')
+  const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
   let draft = null
   let draftTimer = null
   let notesBusy = false
@@ -273,11 +274,13 @@ export function render(root, route, app) {
   const autosave = debounce(flushDraft, 800)
   let saving = null
   let saveError = null
-  const dirty = () => draft && editor.value.trim() && editor.value !== draft.markdown
+  const dirty = () => draft && editor.value.trim() && (editor.value !== draft.markdown || suggestion.value !== (draft.title || ''))
+  const reviewBody = () => ({ version: draft.version, markdown: editor.value, title: suggestion.value })
 
   function updateSave() {
     if (!draft) return
     editor.readOnly = notesBusy || draft.stale
+    suggestion.readOnly = editor.readOnly || !!draft.keep_title
     save.disabled = editor.readOnly || !editor.value.trim()
     if (saveError) fill(saveState, saveError)
     else if (!editor.value.trim()) saveState.textContent = 'Empty edit not saved. The last draft is kept.'
@@ -300,7 +303,7 @@ export function render(root, route, app) {
   async function saveEdits() {
     try {
       while (dirty() && !notesBusy && !draft.stale) {
-        const body = { version: draft.version, markdown: editor.value }
+        const body = reviewBody()
         draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
       }
     } catch (e) {
@@ -321,7 +324,7 @@ export function render(root, route, app) {
     return saving
   }
 
-  editor.oninput = () => { saveError = null; updateSave(); autosave() }
+  suggestion.oninput = editor.oninput = () => { saveError = null; updateSave(); autosave() }
   app.beforeLeave = async () => {
     if (saveError && dirty()) return confirmDialog({ title: 'Leave without saving?',
       body: 'Your edits are not saved. Copy them somewhere private before you leave.', confirm: 'Leave without saving', danger: true })
@@ -351,6 +354,7 @@ export function render(root, route, app) {
       if (res.draft) {
         draft = res.draft
         editor.value = draft.markdown
+        suggestion.value = draft.title || ''
         paintAi()
       } else if (res.auto_notes && m.status === 'ready' && !m.ai_notes_md) {
         // Auto generation can finish after transcript.ready. Drafts have no public events.
@@ -376,6 +380,8 @@ export function render(root, route, app) {
       updateSave()
       aiBody.append(h('section', { class: 'stack draft-review' },
         h('h3', null, 'AI draft — check against the transcript'),
+        h('span', { class: 'small' }, draft.source === 'agent' ? 'Written by an agent' : 'Written by the notes model'),
+        draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
           : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'),
         draft.warnings?.length ? h('ul', null, draft.warnings.map(w => h('li', null, warningText(w)))) : null,
@@ -410,10 +416,11 @@ export function render(root, route, app) {
       if (action === 'generate') {
         draft = await api.post(`/meetings/${enc}/notes/generate`, { template_id: template || undefined, version }, { quiet401: !!draft })
         editor.value = draft.markdown
+        suggestion.value = draft.title || ''
         if (alive) select('notes')
       } else {
         if (action === 'publish') {
-          await api.post(`${draftPath}/publish`, { version, markdown: editor.value }, { quiet401: true })
+          await api.post(`${draftPath}/publish`, reviewBody(), { quiet401: true })
           if (alive) { toast('Reviewed notes published', 'ok'); await load({ keepNotes: true }); loadActions() }
         } else await api.del(draftPath, { query: { version }, quiet401: true })
         draft = null

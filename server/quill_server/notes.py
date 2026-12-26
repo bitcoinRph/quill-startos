@@ -19,7 +19,7 @@ from .features.llm import LlmService, PromptTooLong, RetryReply
 from .meetings import MeetingService
 from .note_parts import Budget, estimate_tokens, partition, preceding, quote, too_large
 from .transcripts import compact_line
-from .util import iso, new_id, parse_iso
+from .util import new_id, parse_iso
 
 log = logging.getLogger("quill.notes")
 
@@ -107,7 +107,6 @@ _TEMPLATES: list[tuple[str, str, str]] = [
 ]
 BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [(tid, name, f"{body}\n{CITATIONS}") for tid, name, body in _TEMPLATES]
 
-DEFAULT_TITLE = re.compile(r"^(Meeting \d{4}-\d{2}-\d{2} \d{2}:\d{2}|Imported session.*|Untitled.*)$", re.IGNORECASE)
 TITLE_WORDS = 8
 TITLE_SOURCE_CHARS = 6000
 
@@ -267,18 +266,13 @@ class Notes:
                 out.append(text)
         return out
 
-    async def generate(self, meeting_id: str, template_ref: str | None = None) -> str:
-        """Return the text of a new, unpublished draft."""
-        draft = await self.generate_draft(meeting_id, template_ref)
-        return draft["markdown"]
-
     async def generate_draft(
         self, meeting_id: str, template_ref: str | None = None, *, version: str | None = None, automatic: bool = False
     ) -> dict[str, Any]:
         if not self.config.llm_enabled:
             raise conflict(
                 "no notes LLM is configured (QUILL_LLM_BASE_URL and QUILL_LLM_MODEL); "
-                "write the notes yourself and save them with save_notes",
+                "use save_notes to submit a private draft for review in Quill",
                 "no_llm",
             )
         row = self.meetings.notes_snapshot(meeting_id, version)
@@ -311,7 +305,8 @@ class Notes:
                 shorter = True
             else:
                 text, warnings = repair(reply, times, marks, dates=dates, people=people)
-                return self.meetings.store_draft(row, text, warnings=warnings)
+                title = await self.suggest_title(row, lines)
+                return self.meetings.store_draft(row, text, warnings=warnings, title=title)
 
         sales = template["id"] == "sales"
         digest_system = DIGEST_PROMPT + ("\nKeep job values and agreed targets." if sales else "") + background
@@ -335,7 +330,8 @@ class Notes:
             warnings.extend(issues)
             output.append(text)
             offset += len(group)
-        return self.meetings.store_draft(row, "\n\n".join(output), warnings=warnings, digest=digest)
+        title = await self.suggest_title(row, lines)
+        return self.meetings.store_draft(row, "\n\n".join(output), warnings=warnings, digest=digest, title=title)
 
     async def _parts(self, lines: list[str], system: str, prefix: str, *, extract: bool,
                      shorter: bool) -> list[tuple[list[str], str]]:
@@ -384,32 +380,17 @@ class Notes:
         except Exception as exc:
             log.warning("auto notes failed: %s", exc.code if isinstance(exc, ApiError) else type(exc).__name__)
 
-    async def auto_title(self, meeting_id: str) -> None:
-        """Title a meeting that still has its default title, once its transcript is ready.
-
-        A title the user or an agent set is never touched: the update only applies while the
-        title is still the one this read saw, so a rename during the LLM call wins.
-        """
-        row = self.meetings.row(meeting_id)
-        if row is None or not self.llm.configured or not DEFAULT_TITLE.match(row["title"].strip() or "Untitled"):
-            return
-        lines = [compact_line(s) for s in self.meetings.segments(row["id"], with_words=False)]
-        if not lines:
-            return
+    async def suggest_title(self, row: dict[str, Any], lines: list[str]) -> str:
+        """An optional suggestion, stored only together with a successful draft."""
+        if not row['default_title']:
+            return ''
         material = "\n".join(lines)[:TITLE_SOURCE_CHARS]
         hint = row["user_notes_md"].strip()[:1000]
         user = (f"The user's own notes:\n{hint}\n\n" if hint else "") + f"Transcript:\n{material}"
         try:
             system = self.llm.system(_prompts.TITLE_SYSTEM)
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-            title = clean_title(await self.llm.complete(messages))
+            return clean_title(await self.llm.complete(messages))
         except Exception:
             log.warning("auto title failed")
-            return
-        if not title:
-            return
-        changed = self.db.execute(
-            "UPDATE meetings SET title=?, updated_at=? WHERE id=? AND title=?", (title, iso(), row["id"], row["title"])
-        ).rowcount
-        if changed:
-            self.meetings.write_files(row["id"])
+            return ''

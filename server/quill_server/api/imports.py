@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from ..errors import bad_request
 from ..state import AppState
 from ..storage import MetaError, SAMPLE_RATE, read_inputs, safe_child
 from ..util import normalize_iso
-from .deps import get_state, meeting_view, require_auth, save_upload
+from .deps import get_state, meeting_view, require_auth, require_session, save_upload, signed_in
 
 router = APIRouter(prefix="/api/v1/imports", tags=["imports"], dependencies=[Depends(require_auth)])
 
@@ -35,6 +36,7 @@ async def _read_json_part(upload: UploadFile, name: str) -> Any:
 
 @router.post("/quill", status_code=201)
 async def import_quill(
+    request: Request,
     file: list[UploadFile] = File(...),
     title: str | None = Form(None),
     state: AppState = Depends(get_state),
@@ -44,7 +46,25 @@ async def import_quill(
     With ``transcript.json`` the transcript is ingested as is; otherwise the audio
     is transcribed in the background. ``.caf`` (AAC) segments are decoded by ffmpeg.
     """
-    by_name = {(u.filename or "").rsplit("/", 1)[-1]: u for u in file}
+    # Match safe_child's basename rules. Never let an upload write a notes mirror.
+    by_name = {}
+    notes = {}
+    for upload in file:
+        name = Path((upload.filename or '').replace('\\', '/')).name
+        if name not in ('notes.md', 'user-notes.md'):
+            by_name[name] = upload
+            continue
+        if name in notes:
+            raise bad_request(f'Duplicate {name}. Import one session at a time.')
+        if name == 'user-notes.md':
+            require_session(request)  # never merge personal text into a publishable draft
+        raw = await upload.read(4_000_001)
+        if len(raw) > 4_000_000:
+            raise bad_request(f'{name} is larger than 4 MB. Nothing was imported.')
+        try:
+            notes[name] = raw.decode('utf-8-sig')
+        except UnicodeError:
+            raise bad_request(f'{name} needs to be UTF-8. Nothing was imported.') from None
     if "meta.json" not in by_name:
         raise bad_request("a part named meta.json is required")
     meta = await _read_json_part(by_name["meta.json"], "meta.json")
@@ -52,8 +72,10 @@ async def import_quill(
 
     started, ended = _iso_field(meta, "started"), _iso_field(meta, "ended")
     meta_duration_ms = int(float(meta.get("duration_seconds") or 0) * 1000) if isinstance(meta, dict) else 0
-    row = state.meetings.create(title or (f"Imported session {started[:16].replace('T', ' ')}" if started else "Imported session"),
-                                "import", started_at=started)  # fmt: skip
+    fallback = f"Imported session {started[:16].replace('T', ' ')}" if started else "Imported session"
+    draft = notes.get('notes.md', '')
+    suggest = bool(draft.strip()) and not signed_in(request)
+    row = state.meetings.create(None if suggest else title, 'import', started_at=started, fallback_title=fallback)
     directory = state.meetings.session_path(row)
     try:
         for name, upload in by_name.items():
@@ -62,6 +84,8 @@ async def import_quill(
             await save_upload(upload, safe_child(directory, name))
         (directory / "meta.json").write_text(json.dumps(meta))
         inputs, capture = read_inputs(directory)
+        if any(Path(i.file).name in ('notes.md', 'user-notes.md') for i in inputs):
+            raise ValueError('Notes cannot be audio tracks.')
     except (MetaError, ValueError) as exc:
         state.meetings.delete(row["id"])
         raise bad_request(str(exc), "invalid_session") from exc
@@ -86,6 +110,10 @@ async def import_quill(
         "UPDATE meetings SET capture_status=?, ended_at=? WHERE id=?", (capture, ended, row["id"])
     )
 
+    if 'user-notes.md' in notes:
+        state.meetings.update(row['id'], user_notes_md=notes['user-notes.md'])
+    if draft.strip():
+        state.meetings.save_notes(row['id'], draft, 'agent', title=(title or '') if suggest else '')
     if transcript is not None:
         _ingest_transcript(state, row["id"], transcript, tracks, meta_duration_ms)
     else:

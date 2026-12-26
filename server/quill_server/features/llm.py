@@ -281,4 +281,3 @@ def setup(state: "AppState") -> None:
     service = state.notes.llm  # the notes code owns the client so its test transport applies to every feature
     service.bind(state)
     state.features["llm"] = service
-    state.hooks.on("transcript.ready", state.notes.auto_title)
