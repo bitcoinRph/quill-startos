@@ -10,7 +10,7 @@ import pytest
 import soundfile as sf
 
 from .bot.botkit import chromium_path
-from .conftest import ADMIN, TEST_WAV, requires_parakeet, wait_for
+from .conftest import ADMIN, TEST_WAV, requires_parakeet, speech_pcm, wait_for
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
@@ -103,8 +103,8 @@ def test_real_shared_tab_and_stub_mic(live_server):
         blocks = samples[:len(samples) // 160 * 160].reshape(-1, 160)
         return np.sqrt(np.mean(blocks ** 2, axis=1))
 
-    clip, clip_rate = sf.read(TEST_WAV)
-    assert clip_rate == rate
+    # The model's original clip is 24 kHz; compare with its 16 kHz PCM.
+    clip = np.frombuffer(speech_pcm(), dtype='<i2').astype(float)
     reference = np.tile(envelope(clip), 2)
     recorded = envelope(system[rate:4 * rate])
     assert max(np.corrcoef(recorded, window)[0, 1]
