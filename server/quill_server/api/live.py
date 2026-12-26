@@ -13,6 +13,7 @@ from ..errors import ApiError
 from ..live import LiveConnection
 
 router = APIRouter()
+PCM_V2 = "quill.pcm.v2"
 
 
 def _authorized(ws: WebSocket) -> bool:
@@ -32,7 +33,8 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
     if not _authorized(ws):
         await ws.close(code=4401)
         return
-    await ws.accept()
+    replay = PCM_V2 in ws.scope.get("subprotocols", [])
+    await ws.accept(subprotocol=PCM_V2 if replay else None)
     send_lock = asyncio.Lock()
 
     async def send(msg: dict[str, Any]) -> None:
@@ -42,21 +44,24 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
     try:
         session = state.hub.session(meeting_id)
     except ApiError as exc:
-        await send({"type": "error", "code": exc.code, "message": exc.message})
+        extra = state.hub.closed_info(meeting_id) if replay and exc.code == "meeting_closed" else {}
+        await send({"type": "error", "code": exc.code, "message": exc.message, **extra})
         await ws.close(code=4404 if exc.status == 404 else 4409)
         return
 
     sub = state.bus.subscribe(session.id)
-    conn = LiveConnection(session, send)
+    conn = LiveConnection(session, send, replay=replay)
 
     async def forward() -> None:
         while (event := await sub.get()) is not None:
             if event["type"] in ("segment", "status", "highlight", "partial"):
+                if replay and event["type"] == "status" and event["status"] in ("processing", "ready", "failed"):
+                    event = {**event, **state.hub.closed_info(session.id)}
                 await send(event)
 
-    await send({"type": "ready", "meeting_id": session.id, "session_offset_ms": session.clock_ms()})
     forwarder = asyncio.create_task(forward())
     try:
+        await send({"type": "ready", "meeting_id": session.id, "session_offset_ms": session.clock_ms()})
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":

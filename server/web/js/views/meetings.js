@@ -9,6 +9,17 @@ const saved = { q: '', status: '', source: '' } // survives navigation within th
 export const SOURCES = { bot: 'Jitsi bot', browser: 'Browser', upload: 'Upload', import: 'Import', api: 'API' }
 const PAGE = 25
 
+export function captureWarning(m) {
+  if (!m.capture_status || m.capture_status === 'complete') return ''
+  if (m.capture_gap) {
+    const input = m.capture_gap.track === 'mic' ? 'Microphone' : 'Shared'
+    return `Incomplete recording. ${input} sound was interrupted at ${fmtClock(m.capture_gap.at_ms)}.`
+  }
+  if (m.capture_end === 'expired') return `Incomplete recording. The recorder lost its connection. Sound may be missing after ${fmtClock(m.duration_ms)}.`
+  if (m.capture_status === 'recovered') return 'Recovered recording. Check for missing sound around the interruption.'
+  return 'Incomplete recording. Some sound may be missing.'
+}
+
 export function statusBadge(status) {
   const label = { scheduled: 'Scheduled', live: 'Live', processing: 'Processing', ready: 'Ready', failed: 'Failed' }[status] || status || 'Unknown'
   return h('span', { class: `badge ${status || ''}` }, status === 'live' ? h('span', { class: 'dot pulse' }) : null, label)
@@ -42,6 +53,7 @@ export function render(root, route, app) {
     const dur = m.status === 'live' ? 'In progress' : fmtDuration(m.duration_ms)
     return h('li', { class: 'link' }, h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
       h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
+      captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
       h('span', { class: 'mmeta small muted' }, [SOURCES[m.source] || m.source, fmtDate(m.started_at || m.created_at), dur].filter(Boolean).join(' · '))))
   }
 

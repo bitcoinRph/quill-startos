@@ -1,8 +1,8 @@
 """Filesystem-backed transcription queue.
 
 The ``jobs`` table plus the session directories are the queue: after a crash,
-:meth:`JobRunner.recover` re-queues whatever was running and finalizes meetings
-that were still ``live`` from the audio already on disk. Jobs run one at a time;
+:meth:`JobRunner.recover` re-queues interrupted work and repairs live meetings.
+Browser recorders get time to rejoin before finalization. Jobs run one at a time;
 the recognizer thread is the real bottleneck anyway.
 """
 
@@ -38,6 +38,7 @@ class JobRunner:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._stopping = False
+        self.resume_browser: Callable[[str], None] | None = None
 
     # --- queue ---
 
@@ -138,7 +139,10 @@ class JobRunner:
                 end = offset + result.duration_ms
                 duration = max(duration, end)
                 read.append((offset, end))
-                files.append({**seg, "end_offset_ms": end, "frames_written": result.duration_ms * SAMPLE_RATE // 1000})
+                # Browser WAVs already have an exact replay cursor. Rounding it
+                # through milliseconds would resend part of a confirmed frame.
+                frames = seg["frames_written"] if row["source"] == "browser" else result.duration_ms * SAMPLE_RATE // 1000
+                files.append({**seg, "end_offset_ms": end, "frames_written": frames})
             if len(read) < len(files):
                 # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
                 # kept: the replacement of the transcript below would otherwise delete them.
@@ -160,7 +164,7 @@ class JobRunner:
     # --- crash recovery ---
 
     def recover(self) -> None:
-        """Re-queue interrupted work and finalize meetings left `live` by a crash."""
+        """Re-queue interrupted work and recover meetings left `live` by a crash."""
         self.db.execute("UPDATE jobs SET status='queued' WHERE status='running'")
         for row in self.db.query("SELECT id FROM meetings WHERE status='live'"):
             meeting = self.meetings.require(row["id"])
@@ -177,7 +181,13 @@ class JobRunner:
                     meeting["id"], track["id"], track["segments"], "complete",
                     max((s["end_offset_ms"] for s in track["segments"]), default=0),
                 )  # fmt: skip
-            if usable:
+            if meeting["source"] == "browser" and self.resume_browser:
+                # Repair lengths first: they are the deduplication cursors. Do not
+                # transcribe, compress or finalize files the recorder may extend.
+                self.db.execute("UPDATE meetings SET capture_status=COALESCE(capture_status,'recovered') WHERE id=?",
+                                (meeting["id"],))
+                self.resume_browser(meeting["id"])
+            elif usable:
                 self.db.execute("UPDATE meetings SET capture_status='recovered' WHERE id=?", (meeting["id"],))
                 log.info("recovering interrupted meeting %s", meeting["id"])
                 self.queue_transcription(meeting["id"])

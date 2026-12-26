@@ -312,10 +312,33 @@ Server to client:
 - `{"type": "error", "code": "...", "message": "..."}`
 - `{"type": "pong"}`
 
-Server behavior: one monotonic session clock per meeting. Each track's
-offset is the session clock when its first frame arrives; gaps between frames
-are not filled. Each track writes a WAV segment (header fixed up every 5 s,
-crash-safe). Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
+Without a WebSocket subprotocol, the format above stays unchanged. The bot
+uses this path. Track offsets use the server clock at first arrival. The
+server refreshes WAV headers every five seconds.
+
+The browser offers `quill.pcm.v2`. When the server accepts it:
+
+- Send `track` for each input on each connection. Add `elapsed_ms` from
+  the meeting's monotonic clock. On resume, send `track` again.
+- After the usual length and track ID, put the first sample number (uint64)
+  and its meeting time in ms (uint32), both big-endian. PCM stays little-endian.
+  Each track starts at sample zero. A pause or lost input advances time but
+  not the sample number. A jump in time opens a new WAV segment.
+- `{"type":"ack","track_id":"mic","samples":1600}` confirms all samples
+  before 1600. The server flushes the WAV and header to the OS before it
+  confirms. It skips any overlap and won't append beyond a hole. This protects
+  against a process crash, not a disk failure or a power cut.
+- Replay unconfirmed frames in order after a drop. Send `gap` with `track_id`
+  and `at_ms` for a known loss. On Stop, drain each track, wait for confirmation,
+  then send `track_end` for each and `stop` once.
+- A dropped browser meeting has 11 minutes to rejoin. After a restart, repair
+  lengths from the WAV files, allow the same grace period and transcribe the
+  saved files on Stop. Other sources keep the five-minute disconnect timer.
+  Closing status or `meeting_closed` includes `stored` sample counts and
+  `reason`. A manual stop (`stopped`) ends capture; after `expired`, send
+  only the unconfirmed tail to a new meeting marked `(continued)`.
+
+Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
 0.5 s, max speech 20 s) cuts speech; each cut goes to one shared recognizer
 worker queue (one thread, `QUILL_ASR_THREADS`). Results are stored, numbered
 with a per-meeting `seq`, and fanned out to WebSocket and SSE listeners.
@@ -382,7 +405,7 @@ build step, no CDN (everything vendored or hand-written). Views:
   user notes editor, published notes (markdown rendered), generate, review with private autosave,
   replace or discard a draft, copy/export (md, txt, srt, vtt), rename speakers, delete.
 - New meeting: (a) send the Jitsi bot to a URL, (b) browser recorder:
-  mic-only, or mic + shared tab audio (`getDisplayMedia({audio: true})`),
+  mic only, mic + tab audio, or mic + computer sound (**Any meeting app**),
   live transcript and a notes editor side by side, (c) upload audio files.
 - Settings: API keys (create shows the secret once), webhooks, templates,
   status (engine, model download state, queue), MCP and agent setup snippets.
@@ -395,9 +418,82 @@ from this server and the hosts in `QUILL_JITSI_DOMAINS` only, no inline
 script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
 `Referrer-Policy: no-referrer`. API, MCP and bot-page responses do not.
 
-The recorder uses an AudioWorklet to produce 16 kHz PCM16 and the protocol in
-section 6. Capture needs a secure context (HTTPS). It works in Chromium-based
-browsers for tab audio, and in all current browsers for mic-only.
+### Browser recorder
+
+Use HTTPS or localhost. Quill does not join the call or tell others about the
+recording. The person who records must tell them. The recorder uses an
+AudioWorklet and `quill.pcm.v2` (section 6). It sends 16 kHz mono PCM16 on
+`mic` (`me`) and, when shared, `system` (`them`). It never mixes the tracks.
+
+- On desktop Chromium with `getDisplayMedia`, Quill offers tab audio. It also
+  offers **Any meeting app** by default on Windows and ChromeOS. On a Mac it
+  offers that choice but starts with mic only. Try recent macOS and Chrome, or
+  use tab audio. Quill hides the computer sound choice on Linux, Firefox and Safari.
+- These are picker hints, not proof of support. For computer sound Quill asks
+  for `displaySurface: 'monitor'` and `systemAudio: 'include'`. For tab audio it
+  asks for `browser` and excludes system audio. It asks to exclude its own tab
+  and window audio. It requests no echo control, noise filter, gain control or
+  local playback mute on shared sound. A screen share can pick up **all** sound
+  from the computer. Use headphones to avoid recording the other side twice.
+- Quill reads the chosen surface, stops the video track at once and accepts a
+  tab with audio in either mode. If there is no audio track, it explains how to
+  retry for that surface and does not create a meeting. A silent audio track is
+  different: the recorder can start, then warn if it hears nothing.
+
+Show **Recording** only with recent input and server confirmations. Retry on
+`online` or after ten seconds without progress. Keep up to ten minutes of sound
+per track in memory. When full, warn when loss starts and keep the older sound.
+If Stop can't finish, keep the tab open. Retry, download a WAV, or choose to
+discard it. A reload or a browser crash can lose any sound not yet saved.
+Sign out stops and saves first. If a mic ends, try to reopen it. If no frames
+arrive for three seconds, try to resume audio and warn about the gap.
+
+The recorder counts 100 ms worklet frames per live track, not wall time. It
+waits for both tracks when both are live. A pause adds no time. A frame counts
+as sound at RMS 0.005 (0.5% of full scale) or above. This lets faint room noise
+and mic hiss count as quiet. Each partial or final speech result also resets
+the quiet clock, even if every frame was below the level threshold.
+
+- To avoid warning a listener about a faint mic signal, Quill looks for a
+  stronger mic frame (RMS 0.01) since the last shared sound. If the shared track
+  has never had sound, warn at 45 seconds. Otherwise warn after 2 minutes with
+  no shared sound. Clear the warning when that sound returns.
+- Warn when Quill hears the call but not the microphone.
+- After 15 minutes of quiet on **all** tracks, warn across the app. Sound on
+  either track cancels the pending stop. At 45 minutes, use the normal stop
+  and save path once. Keep the reason and a link until dismissed.
+
+Warnings replace the tab title while active. Keep the latest page title
+so it returns when the warning clears, even after a page change. A pause hides
+the warning. Resuming does not send the same alert again.
+
+**Desktop alerts** are off by default. Only turning on the switch in the
+recorder can ask for permission. **Start recording** keeps its click for the
+share picker. Store the choice in `quill.recorderAlerts` in this browser.
+Both the opt-in and browser permission are required. Send one alert per new
+warning and one on automatic stop. A cleared warning can alert again later.
+
+Use page notifications, not push or service worker notifications. Request
+silent alerts so a chime does not reset the quiet timer. Use fixed text only:
+no meeting title, names, transcript or meeting ID. Clicking asks the browser
+to focus Quill. The stop alert also opens the meeting using the ID held by
+the page. The tab and page warnings still work if an alert fails.
+
+**Test scope:** Node tests cover browser choices, requests, errors and timing.
+On Linux, Chromium build 1228 shared a real tab playing a speech clip. The test
+set a Windows platform hint to show the new mode and used a test tone for the
+mic. It checked each saved WAV on the test server. It also advanced the silence
+clock to check warning and stop on another page. This was not a test of a real
+mic, speech recognition, whole-computer sound, a desktop meeting app, or a real
+Windows, ChromeOS or macOS device. Check screen sound on a Windows PC before
+claiming support.
+
+For alerts, headless Chromium on Linux reported `show` for the quiet warning
+and automatic stop with Quill's security headers and service worker active.
+Playwright granted permission for that check. Tests also covered a denied
+request, a missing API, a constructor that throws and a simulated click on the
+stop alert. We did not test a real permission prompt, desktop banner, mouse
+click on a banner or window focus over another app.
 
 ## 10. StartOS package
 

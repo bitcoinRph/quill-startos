@@ -99,6 +99,26 @@ class WavWriter:
         self._fh.seek(end)
         self._fh.flush()
 
+    def checkpoint(self, pcm: bytes) -> None:
+        """Append one replayable frame or leave the confirmed prefix intact.
+
+        Even a failed flush can have written bytes. Never advance the next
+        write position on error. If the process dies here instead, recovery
+        uses the actual file length and the client resends the missing suffix.
+        """
+        if self._fh is None:
+            raise ValueError("WAV writer is closed")
+        before = self.data_bytes
+        try:
+            self._fh.seek(WAV_HEADER_BYTES + before)
+            self.write(pcm)
+            self.update_header()
+        except OSError:
+            self.data_bytes = before
+            self._fh.truncate(WAV_HEADER_BYTES + before)
+            self._fh.seek(WAV_HEADER_BYTES + before)
+            raise
+
     def close(self) -> None:
         if self._fh is None:
             return

@@ -313,6 +313,10 @@ class MeetingService:
             "capture_status": row["capture_status"],
             "error": row["error"],
         }
+        if row.get("capture_gap"):
+            out["capture_gap"] = json.loads(row["capture_gap"])
+        if row.get("capture_end") == "expired":
+            out["capture_end"] = "expired"
         if stats:
             out["speaker_stats"] = self.speaker_stats(row["id"])
         if "notes" in include:

@@ -2,6 +2,7 @@
 import { api, onUnauthorized } from './api.js'
 import { h, icon, clear, debounce, modal, THEMES, currentTheme, applyTheme, fmtClock, confirmDialog, fill } from './util.js'
 import { recorder } from './recorder.js'
+import { watchRecorderAlerts } from './recorderAlerts.js'
 import { newMeetingRoom } from './flows.js'
 import { NAV, commands } from './components/commands.js'
 import { installShortcuts, setPageKeys, showShortcutHelp } from './components/shortcuts.js'
@@ -42,17 +43,24 @@ export function parseHash() {
 }
 
 const app = {
-  setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
+  setTitle: watchRecorderAlerts(recorder),
   go(hash) { location.hash = hash },
   setKeys: setPageKeys,
   beforeLeave: null,
 }
 
+const sessions = window.BroadcastChannel && new BroadcastChannel('quill-session')
+
 async function signOut() {
-  if (recorder.active && !await confirmDialog({ title: 'Sign out?', body: 'A recording is running. Signing out stops it from being saved.', confirm: 'Sign out', danger: true })) return
   if (app.beforeLeave && !await app.beforeLeave()) return
+  if (recorder.active) {
+    if (!await confirmDialog({ title: 'Sign out?', body: 'Quill will stop and save the recording before signing you out. If it can’t save, you’ll stay signed in.', confirm: 'Sign out', danger: true })) return
+    await recorder.stop()
+    if (recorder.active && recorder.phase !== 'starting') return
+  }
+  try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { return }
   app.beforeLeave = null
-  try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { /* cookie may already be gone */ }
+  sessions?.postMessage('signed-out')
   location.hash = '#/signin'
 }
 
@@ -157,21 +165,88 @@ function buildShell() {
 function updateRecPills() {
   for (const p of recPills) {
     p.hidden = !recorder.active
+    const live = recorder.label === 'Recording'
+    p.setAttribute('aria-label', `${recorder.label}. Open the recorder.`)
+    p.querySelector('.dot').classList.toggle('pulse', live)
     const t = p.querySelector('.rec-time')
-    if (t) t.textContent = fmtClock(recorder.elapsedMs())
+    t.textContent = live ? fmtClock(recorder.elapsedMs()) : recorder.label
   }
 }
 recorder.addEventListener('change', updateRecPills)
 setInterval(updateRecPills, 1000)
 
+// Keep warnings outside the current route. A user returning from a call may
+// have missed a timed toast, so keep the stop reason until they dismiss it.
+const toasts = document.getElementById('toasts')
+const soundWarning = h('div', { class: 'toast', hidden: true })
+toasts.append(soundWarning)
+recorder.addEventListener('change', () => {
+  const text = recorder.phase === 'recording' && !recorder.paused ? recorder.warning : ''
+  if (soundWarning.textContent !== text) soundWarning.textContent = text
+  soundWarning.hidden = !text
+})
+const incidents = new Map()
+function keepNotice({ detail }) {
+  const dismiss = () => {
+    message.remove()
+    incidents.delete(detail.topic)
+    recorder.emit('dismiss', detail)
+  }
+  if (detail.topic) {
+    incidents.get(detail.topic)?.()
+    incidents.set(detail.topic, dismiss)
+  }
+  const message = h('div', { class: 'toast' }, detail.message,
+    h('div', { class: 'row' },
+      detail.id ? h('a', { class: 'btn sm', href: `#/meeting/${encodeURIComponent(detail.id)}`, onclick: dismiss }, 'Open meeting') : null,
+      h('button', { class: 'btn sm', type: 'button', onclick: dismiss }, 'Dismiss')))
+  toasts.append(message)
+}
+recorder.addEventListener('autostop', keepNotice)
+recorder.addEventListener('incident', keepNotice)
+
+const saveWarning = h('div', { class: 'toast', hidden: true })
+toasts.append(saveWarning)
+recorder.addEventListener('change', () => {
+  saveWarning.hidden = !['unsaved', 'stopping'].includes(recorder.phase)
+  if (saveWarning.hidden) return
+  if (recorder.phase === 'stopping') { saveWarning.textContent = recorder.label; return }
+  const retry = async () => {
+    const id = await recorder.stop()
+    if (id) location.hash = `#/meeting/${encodeURIComponent(id)}`
+  }
+  const discard = async () => {
+    if (await confirmDialog({ title: 'Discard unsaved audio?', body: 'This will clear the sound left in this tab. You can’t undo this.', confirm: 'Discard', danger: true }) && recorder.phase === 'unsaved') {
+      recorder.reset()
+      recorder.change()
+    }
+  }
+  fill(saveWarning, recorder.notice, h('div', { class: 'row' },
+    !recorder.serverDone ? h('button', { class: 'btn sm', type: 'button', onclick: retry }, 'Try again') : null,
+    recorder.queueBytes ? h('button', { class: 'btn sm', type: 'button', onclick: () => recorder.download() }, 'Download the unsaved audio') : null,
+    h('button', { class: 'btn sm', type: 'button', onclick: discard }, 'Discard')))
+})
+
 let redirecting = false
-onUnauthorized(() => {
+function sessionEnded() {
+  if (recorder.phase === 'recording' || recorder.phase === 'starting') recorder.stop('Recording stopped because your session ended.')
   if (['#/signin', '#/s/'].some((p) => location.hash.startsWith(p)) || redirecting) return
   redirecting = true
   try { sessionStorage.setItem('quill.returnTo', location.hash || '#/') } catch { /* private mode */ }
   location.hash = '#/signin'
   setTimeout(() => { redirecting = false }, 500)
-})
+}
+onUnauthorized(sessionEnded)
+sessions?.addEventListener('message', e => { if (e.data === 'signed-out') sessionEnded() })
+// An existing WebSocket outlives its cookie. Detect expiry even without a page change.
+setInterval(async () => {
+  if (!['starting', 'recording'].includes(recorder.phase)) return
+  const run = recorder.run
+  try {
+    const auth = await api.get('/auth/me', { signal: AbortSignal.timeout(8000) })
+    if (run === recorder.run && auth.authenticated === false) sessionEnded()
+  } catch { /* an outage is not a sign-out */ }
+}, 10000)
 
 async function route() {
   const mine = ++token
@@ -189,6 +264,7 @@ async function route() {
   const r = parseHash()
   const loader = VIEWS[r.name] || VIEWS.meetings
   const bare = CHROMELESS.has(r.name)
+  if (bare && ['recording', 'starting'].includes(recorder.phase)) recorder.stop('Recording stopped when you left the app.')
   let view
   try { view = await loader() } catch (e) { console.error(e); clear(shell).append(h('p', { style: 'padding:24px' }, 'Quill could not load this page. Reload to try again.')); return }
   if (mine !== token) return

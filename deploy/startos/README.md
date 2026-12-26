@@ -88,6 +88,8 @@ One host, `ui`, one binding: port 8080, protocol `http`, terminated by StartOS.
 
 Reachability (LAN, domain, Tor) is the user's choice on the Interfaces tab. The browser recorder needs an HTTPS address.
 
+Keep the recorder tab open through a server restart. It can hold ten minutes of sound per track in memory. Browser meetings allow eleven minutes to reconnect. See [the recorder guide](instructions.md#2-the-browser-recorder) for save and recovery options.
+
 ## Actions (StartOS UI)
 
 | Action | Purpose | Availability | Inputs | Outputs |

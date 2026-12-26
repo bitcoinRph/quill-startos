@@ -1,7 +1,9 @@
 import { api, listOf, upload } from '../api.js'
-import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill } from '../util.js'
+import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill, switchEl } from '../util.js'
 import { parseJitsiUrl, roomHash, rememberRoom, newMeetingRoom } from '../flows.js'
 import { recorder } from '../recorder.js'
+import { captureChoices, captureError } from '../capture.js'
+import { alertPermission, alertsEnabled, setAlertsEnabled } from '../recorderAlerts.js'
 import { createTranscriptList } from '../components/transcriptList.js'
 
 const TABS = [{ id: 'bot', label: 'Jitsi bot' }, { id: 'recorder', label: 'Browser recorder' }, { id: 'upload', label: 'Upload' }]
@@ -90,11 +92,32 @@ function botPanel(panel) {
 }
 
 // ---------------------------------------------------------------- Browser recorder
+function desktopAlerts() {
+  const hint = h('div', { class: 'hint', 'aria-live': 'polite' })
+  const toggle = switchEl('Desktop alerts', alertsEnabled(), async (on, input) => {
+    input.disabled = true
+    await setAlertsEnabled(on)
+    input.checked = alertsEnabled()
+    input.disabled = false
+    explain(on && !input.checked)
+  })
+  function explain(failed) {
+    const permission = alertPermission()
+    toggle.hidden = permission === 'unsupported' || permission === 'denied'
+    if (permission === 'unsupported') hint.textContent = 'This browser does not support desktop alerts.'
+    else if (permission === 'denied') hint.textContent = 'Your browser blocked desktop alerts for Quill.'
+    else if (failed) hint.textContent = 'Desktop alerts are off. You can still see warnings in this tab.'
+    else hint.textContent = 'Get an alert if sound is missing or Quill stops on its own. Alerts can show on a shared screen.'
+  }
+  explain(false)
+  return h('div', { class: 'field' }, toggle, hint)
+}
+
 function recorderPanel(panel) {
   const secure = window.isSecureContext
-  const canTab = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)
+  const choices = captureChoices(navigator)
   const canMic = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
-  let mode = 'mic'
+  let mode = choices.defaultMode
   let view = null // 'idle' | 'live'
   let tr = null
   const els = {}
@@ -107,35 +130,33 @@ function recorderPanel(panel) {
     const err = h('div', { 'aria-live': 'assertive' })
     const start = h('button', { class: 'btn primary lg', type: 'button', disabled: !secure || !canMic }, icon('mic'), 'Start recording')
     const radio = (value, t, d, disabled) => h('label', { class: `radio-card${disabled ? ' disabled' : ''}` },
-      h('input', { type: 'radio', name: 'mode', value, checked: mode === value, disabled, onchange: () => { mode = value; tabNote.hidden = value !== 'tab' } }),
+      h('input', { type: 'radio', name: 'mode', value, checked: mode === value, disabled, onchange: () => { mode = value; showHelp() } }),
       h('span', null, h('span', { class: 't' }, t), h('span', { class: 'muted small' }, d)))
-    const tabNote = h('div', { class: 'notice', hidden: mode !== 'tab' }, icon('info'), h('div', null,
-      h('strong', null, 'Tab audio needs Chrome, Edge or another Chromium browser on a computer. '),
-      'When the share dialog opens, pick the browser tab with your meeting and tick ', h('strong', null, '"Share tab audio"'),
-      '. Only the audio is kept; the video is discarded immediately. Safari and Firefox can record the microphone only.'))
+    const help = h('div', { 'aria-live': 'polite' })
+    function showHelp() {
+      clear(help)
+      if (mode === 'mic') return
+      help.append(notice('info', choices[mode], ' Quill keeps only the sound. Use headphones so the other side is not recorded twice.'))
+    }
+    showHelp()
     start.addEventListener('click', async () => {
       clear(err)
       busy(start, true, 'Starting')
       try {
         await recorder.start({ title: title.value.trim(), mode })
-      } catch (ex) { err.append(notice('error', explain(ex))) } finally { busy(start, false); start.prepend(icon('mic')) }
+      } catch (ex) { err.append(notice('error', captureError(ex, mode))) } finally { busy(start, false); start.prepend(icon('mic')) }
     })
     return h('div', { class: 'card' },
       h('h2', null, 'Record in this browser'),
+      h('p', null, 'Quill does not join the call, so no one else sees it. You must tell everyone you’re recording.'),
       secure ? null : notice('warn', h('strong', null, 'Recording needs a secure (HTTPS) connection. '),
         'Your browser blocks microphone access on plain http:// pages. Open Quill from its HTTPS address instead: in StartOS go to your Quill service, open Interfaces, and use the https:// (or .local) address. If the browser warns about the certificate, install your server\'s root CA on this device first.'),
       canMic ? null : notice('warn', 'This browser does not provide microphone capture.'),
       h('div', { class: 'radio-cards', role: 'radiogroup', 'aria-label': 'What to record', style: 'margin-bottom:12px' },
-        radio('mic', 'Microphone only', 'Just your voice. Works in every current browser.', false),
-        radio('tab', 'Microphone + tab audio', canTab ? 'You and the other side of a call in a browser tab.' : 'Not available in this browser.', !canTab)),
-      tabNote, field('Title', title), err, start)
-  }
-
-  function explain(ex) {
-    if (ex.name === 'NotAllowedError' || ex.name === 'SecurityError') return 'Permission was denied or the picker was cancelled. Allow microphone access in the address bar. For tab audio, choose a tab and tick "Share tab audio".'
-    if (ex.name === 'NotFoundError') return 'No microphone was found on this device.'
-    if (ex.name === 'NotReadableError') return 'The microphone is in use by another application.'
-    return ex.message || String(ex)
+        radio('mic', 'Microphone only', 'Just what your microphone hears.', false),
+        radio('tab', 'Microphone + tab audio', choices.tab ? 'Your voice and sound from one tab.' : 'Try Chrome or Edge on a computer.', !choices.tab),
+        choices.system && radio('system', 'Any meeting app', 'Your microphone and all sound from this computer.', false)),
+      help, field('Title', title), desktopAlerts(), err, start)
   }
 
   function liveUI() {
@@ -146,13 +167,13 @@ function recorderPanel(panel) {
     for (const t of recorder.tracks) {
       const fill = h('div', { class: 'bar-fill' })
       els.fills[t.track_id] = fill
-      els.meters.append(h('div', { class: 'meter' }, h('span', { class: 'small muted', style: 'min-width:54px' }, t.kind === 'mic' ? 'Mic' : 'Tab audio'),
+      els.meters.append(h('div', { class: 'meter' }, h('span', { class: 'small muted', style: 'min-width:54px' }, t.kind === 'mic' ? 'Mic' : 'Shared audio'),
         h('div', { class: 'bar-track', 'aria-hidden': 'true' }, fill)))
     }
     els.notice = h('div', { 'aria-live': 'polite' })
     els.stop = h('button', { class: 'btn danger solid lg stop', type: 'button', onclick: async () => {
       busy(els.stop, true, 'Stopping')
-      try { const id = await recorder.stop(); location.hash = `#/meeting/${encodeURIComponent(id)}` } catch (ex) { toast(ex.message, 'error'); busy(els.stop, false) }
+      try { const id = await recorder.stop(); if (id) location.hash = `#/meeting/${encodeURIComponent(id)}` } catch (ex) { toast(ex.message, 'error'); busy(els.stop, false) }
     } }, icon('stop'), 'Stop recording')
     tr = createTranscriptList({ nameOf, emptyText: 'Listening… the transcript appears here a few seconds after people speak.' })
     tr.setItems(recorder.segments)
@@ -161,7 +182,7 @@ function recorderPanel(panel) {
     els.notes = h('textarea', { class: 'textarea', 'aria-label': 'Your notes', placeholder: 'Take notes while you record. They are saved with the meeting.', value: recorder.notes,
       oninput: (e) => recorder.setNotes(e.target.value) })
     return h('div', null,
-      h('div', { class: 'row between', style: 'margin-bottom:8px' }, h('h2', null, recorder.title || 'Recording')),
+      h('div', { class: 'row between', style: 'margin-bottom:8px' }, h('h2', null, recorder.title || 'Recorder')),
       h('div', { class: 'card rec-bar' }, els.status, els.timer, els.meters, els.mark, els.pause, els.stop),
       els.notice,
       h('div', { class: 'rec-grid' },
@@ -172,22 +193,24 @@ function recorderPanel(panel) {
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.phase === 'stopping' ? 'Finishing' : recorder.paused ? 'Paused' : c === 'open' ? 'Recording' : c === 'reconnecting' ? `Reconnecting (attempt ${recorder.attempt})` : 'Connecting'
-    const bad = (c !== 'open' && recorder.phase !== 'stopping') || recorder.paused
+    const label = recorder.label
+    const bad = label !== 'Recording'
+    els.pause.disabled = els.mark.disabled = els.stop.disabled = recorder.phase !== 'recording'
+    els.stop.hidden = recorder.phase === 'unsaved'
     fill(els.pause, icon(recorder.paused ? 'play' : 'pause'), recorder.paused ? 'Resume' : 'Pause')
     clear(els.status).append(h('span', { class: `dot ${bad ? '' : 'pulse'}`, style: `color:var(${bad ? '--warn' : '--danger'})` }), label)
     clear(els.notice)
-    if (recorder.attempt >= 3 && c !== 'open') els.notice.append(notice('warn', 'Still trying to reach the server. Audio is being kept in memory and will be sent when the connection returns.'))
+    if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound per track. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
     els.timer.textContent = fmtClock(recorder.elapsedMs())
   }
 
   function paint() {
-    const want = recorder.active && recorder.phase !== 'starting' ? 'live' : 'idle'
+    const want = recorder.active && recorder.phase !== 'starting' ? recorder.meetingId : 'idle'
     if (want !== view) {
       view = want
       clear(panel)
-      panel.append(want === 'live' ? liveUI() : idleUI())
+      panel.append(want === 'idle' ? idleUI() : liveUI())
     }
     paintStatus()
   }

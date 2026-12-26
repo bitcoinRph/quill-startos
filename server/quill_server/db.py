@@ -139,6 +139,10 @@ MIGRATIONS: list[str] = [
     CREATE INDEX jobs_status ON jobs(status);
     """,
     """
+    ALTER TABLE meetings ADD COLUMN capture_end TEXT;
+    ALTER TABLE meetings ADD COLUMN capture_gap TEXT;
+    """,
+    """
     -- Existing ai_notes_md (including source 'llm') stays published. This
     -- revision protects in-flight generation, not a person's finished draft.
     ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
