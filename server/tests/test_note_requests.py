@@ -36,6 +36,16 @@ def test_five_minutes_are_intact_in_one_request(make_client):
     assert "due YYYY" not in str(body)
 
 
+def test_write_up_orders_facts_by_real_times_without_losing_uncited_lines():
+    from quill_server.notes import _ordered_facts
+
+    source = ["[0:00:00] Ana: One", "[0:01:00] Ana: Two"]
+    reply = "[0:01:00] Two\nUncited\n[9:59:59] Bad link\n[0:00:00] One"
+    times, lines = _ordered_facts([(source, reply)], [0, 60])
+    assert times == [0, 60, 60, 60]
+    assert lines == ["[0:00:00] One", "[0:01:00] Two", "Uncited", "[9:59:59] Bad link"]
+
+
 def test_every_fact_reaches_one_write_up_in_three_hours(make_client):
     extracted, received, raw = [], [], []
     sizes = []

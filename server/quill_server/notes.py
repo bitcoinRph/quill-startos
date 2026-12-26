@@ -130,6 +130,25 @@ def _first_time(line: str, fallback: int) -> int:
     return ms // 1000 if ms is not None else fallback
 
 
+def _ordered_facts(digests: list[tuple[list[str], str]], times: list[int]) -> tuple[list[int], list[str]]:
+    """Keep uncited lines with their neighbours; never label a part with a made-up time."""
+    actual = set(times)
+    facts = []
+    for source, reply in digests:
+        stamp = _first_time(source[0], times[0])
+        for line in reply.splitlines():
+            candidate = _first_time(line, stamp)
+            if candidate in actual:
+                stamp = candidate
+            facts.append((stamp, line))
+    facts.sort(key=lambda pair: pair[0])  # stable for simultaneous or uncited lines
+    return [t for t, _ in facts], [line for _, line in facts]
+
+
+def _hour_minute(seconds: int) -> str:
+    return f"{seconds // 3600}:{seconds // 60 % 60:02}"
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -289,12 +308,14 @@ class Notes:
         if (not speech or max(s["end_ms"] for s in speech) - speech[0]["start_ms"] < 60_000
                 or sum(len(s["text"].split()) for s in speech) < 80):
             raise conflict("This call was too short for notes. The transcript is saved.", "too_short")
-        # Snapshot all variable context once, before the first await.
+        # Snapshot variable prompt context before the first await, including
+        # the fallback if a smaller-than-configured server rejects the call.
         lines = [compact_line(s) for s in segments]
         times = [s["start_ms"] // 1000 for s in segments]
         years = set(re.findall(r"\b\d{4}\b", "\n".join(s["text"] for s in segments)))
         header, notes, marks = self._prompt_parts(row)
         system = self.llm.system(SYSTEM_PROMPT, strict=True)
+        background = system.removeprefix(SYSTEM_PROMPT)
         prefix = header + template["prompt"] + notes
         # Quote raw speech when it shares a message with template instructions.
         user = prefix + quote("\n".join(lines))
@@ -309,22 +330,14 @@ class Notes:
                 return self.meetings.store_draft(row, text, warnings=warnings)
 
         sales = template["id"] == "sales"
-        digest_system = self.llm.system(DIGEST_PROMPT + ("\nKeep job values and agreed targets." if sales else ""), strict=True)
-        system = self.llm.system(WRITE_UP, strict=True)
+        digest_system = DIGEST_PROMPT + ("\nKeep job values and agreed targets." if sales else "") + background
+        system = WRITE_UP + background
         prefix = header + (SALES_SYNTHESIS if sales else template["prompt"]) + notes + DIGEST_HEADER
         if self.budget.room(system, prefix) < 256:
             raise too_large()
         digests = await self._parts(lines, digest_system, "", extract=True, shorter=shorter)
         digest = "\n".join(reply for _, reply in digests)
-        facts = digest.splitlines()
-        # Keep the raw evidence, including uncited lines. For part labels an
-        # uncited line inherits the preceding time or the source piece start.
-        stamps = []
-        for source, reply in digests:
-            stamp = _first_time(source[0], times[0])
-            for line in reply.splitlines():
-                stamp = _first_time(line, stamp)
-                stamps.append(stamp)
+        stamps, facts = _ordered_facts(digests, times)
         parts = await self._parts(facts, system, prefix, extract=False, shorter=shorter)
         output, warnings = [], []
         offset = 0
@@ -332,7 +345,7 @@ class Notes:
             text, issues = repair(reply, times, marks, years=years)
             if len(parts) > 1:
                 start, end = stamps[offset], stamps[offset + len(group) - 1]
-                text = f"# Part {i} ({start // 3600}:{start // 60 % 60:02} to {end // 3600}:{end // 60 % 60:02})\n\n{text}"
+                text = f"# Part {i} ({_hour_minute(start)} to {_hour_minute(end)})\n\n{text}"
                 for issue in issues:
                     issue["part"] = i
             warnings.extend(issues)
