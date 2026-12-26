@@ -69,7 +69,7 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_LLM_BASE_URL` | (empty) | OpenAI-compatible `/v1` base for notes; empty = no server notes |
 | `QUILL_LLM_API_KEY` | (empty) | |
 | `QUILL_LLM_MODEL` | (empty) | |
-| `QUILL_AUTO_NOTES` | `false` | prepare a private draft after speaker labels are ready |
+| `QUILL_AUTO_NOTES` | `true` | With a model set, prepare a private draft after speaker labels are ready. Set to `false` to opt out. |
 | `QUILL_NOTES_TIMEOUT_S` | 900 local, 120 remote | seconds per notes request, including each retry; not used for titles, Ask or email |
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
@@ -200,7 +200,8 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
 | POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id`. Joins a running job. Session gets `{status: "draft", source: "llm", version, stale: false, markdown, title, warnings}`. A key gets a notice only. Replacement needs the current `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
-| GET | `/api/v1/meetings/{id}/notes/draft` | Session: `{draft, auto_notes, state, since, reason}`. State: `none`, `writing`, `failed` or `too_short`. A key gets `draft: null` and a notice, plus state and auto_notes only when there is no draft. Changing the transcript or published notes makes a draft stale. Personal notes, speaker renames and title edits do not. |
+| GET | `/api/v1/meetings/{id}/notes/draft` | Session: `{draft, auto_notes, state, since, part, parts, reason}`. State: `none`, `waiting`, `writing`, `failed` or `too_short`. Part numbers start at one. The total may grow as the summaries are split. `remaining_seconds` is an estimate only after a part finishes. A key gets `draft: null` and a notice only. Changing the transcript or published notes makes a draft stale. Personal notes, speaker renames and title edits do not. |
+| GET | `/api/v1/meetings/drafts` | Session only. Meeting IDs, names and dates with a draft to review, newest meeting first. No draft text. |
 | PATCH | `/api/v1/meetings/{id}/notes/draft` | Admin session only: `version`, nonblank `markdown` and optional `title`. Returns a new version. No publication or events. An empty edit returns 400 and keeps the stored text. A missing, changed or stale draft returns 409. |
 | POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version`, nonblank reviewed `markdown` and optional `title`. Publishes once, keeps origin `llm` or `agent` and removes the draft. A typed meeting title wins. A missing, changed or stale draft returns 409. |
 | DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard the matching draft, even if stale. Missing or replaced versions return 409. |

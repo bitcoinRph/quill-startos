@@ -105,8 +105,9 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 
 ## Server-written notes
 
-**Generate notes** makes an AI draft. `QUILL_AUTO_NOTES` (off by default) can also make a
-draft when a transcript is ready. Neither publishes it. Open **Notes** and check the draft
+With a notes model set, the server makes a private draft when the transcript is ready.
+Set `QUILL_AUTO_NOTES=false` to use **Generate notes** by hand instead. Neither option
+publishes it. Open **Notes** and check the draft
 against **Transcript**. Fix errors and missing details. Quill saves your edits to the private
 draft on the server as you type. Look for **Draft saved · not published** before you close
 the tab. A blank edit is not saved. It leaves the last stored draft in place.
@@ -132,8 +133,10 @@ file. Keep the originals until you check the import. Use UTF-8, at most 4 MB per
 
 - Automatic notes wait for speaker labels. **Generate notes** joins work in progress. If the
   input changes, automatic notes try once more. A new draft, review or discard wins over late
-  work. The signed-in `GET notes/draft` reply includes `state`, `since` and `reason`. A restart
-  marks work left in `writing` as `failed` with reason `interrupted`.
+  work. The signed-in `GET notes/draft` reply includes `state`, `since`, `part`, `parts` and
+  `reason`. A restart marks work left in `waiting` or `writing` as `failed` with reason
+  `interrupted`. Choose **Try again**. Home lists drafts to review, newest first. Search
+  covers published notes and **My notes**, not drafts.
 - Once the draft is ready, you can edit **My notes**, rename a speaker or change the title
   without losing your review. Check the names in the draft yourself. They do not change with
   the labels in the transcript.

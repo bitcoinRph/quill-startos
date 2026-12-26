@@ -88,6 +88,15 @@ def list_meetings(
     }
 
 
+@authed.get('/drafts', dependencies=[Depends(require_session)])
+def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers['Cache-Control'] = 'no-store'
+    return {'meetings': state.db.query(
+        'SELECT m.id, m.title, m.created_at, m.started_at FROM meetings m JOIN note_drafts d ON d.meeting_id=m.id '
+        'ORDER BY COALESCE(m.started_at,m.created_at) DESC, m.rowid DESC'
+    )}
+
+
 @authed.post("", status_code=201)
 def create_meeting(body: CreateMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
     fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
@@ -274,12 +283,12 @@ def get_draft(meeting_id: str, request: Request, response: Response, state: AppS
     response.headers["Cache-Control"] = "no-store"
     with state.db.transaction():
         mid = state.meetings.require(meeting_id)['id']
-        job = state.notes.job_status(mid)
-        auto = state.config.auto_notes and state.config.llm_enabled
         if not signed_in(request):
             if state.meetings.has_draft(mid):
                 return {'draft': None, 'message': REVIEW_NOTICE}
-            return {'draft': None, 'state': job['state'], 'auto_notes': auto, 'message': 'No draft waiting for review in Quill.'}
+            return {'draft': None, 'message': 'No draft waiting for review in Quill.'}
+        job = state.notes.job_status(mid)
+        auto = state.config.auto_notes and state.config.llm_enabled
         return {'draft': state.meetings.note_draft(mid), 'auto_notes': auto, **job}
 
 

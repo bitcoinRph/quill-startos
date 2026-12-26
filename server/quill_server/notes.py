@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
+import time
 from typing import Any, Callable
 
 import httpx
@@ -265,8 +267,9 @@ class Notes:
         return out
 
     def recover(self) -> None:
-        if self.db.scalar('PRAGMA user_version') >= 2:
-            self.db.execute("UPDATE note_jobs SET state='failed', reason='interrupted', since=? WHERE state='writing'", (iso(),))
+        if self.db.scalar('PRAGMA user_version') >= 3:
+            self.db.execute("UPDATE note_jobs SET state='failed', reason='interrupted', remaining_seconds=NULL, "
+                            "since=? WHERE state IN ('waiting','writing')", (iso(),))
 
     async def stop(self) -> None:
         tasks = list(self._running.values())
@@ -275,8 +278,8 @@ class Notes:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def job_status(self, mid: str) -> dict[str, Any]:
-        return self.db.one('SELECT state, since, reason FROM note_jobs WHERE meeting_id=?', (mid,)) or {
-            'state': 'none', 'since': None, 'reason': None,
+        return self.db.one('SELECT state,since,reason,part,parts,remaining_seconds FROM note_jobs WHERE meeting_id=?', (mid,)) or {
+            'state': 'none', 'since': None, 'reason': None, 'part': None, 'parts': None, 'remaining_seconds': None,
         }
 
     async def generate_draft(
@@ -295,7 +298,7 @@ class Notes:
             mid = row['id']
             task = self._running.get(mid)
             if task is None or task.done():
-                self.db.execute("INSERT OR REPLACE INTO note_jobs(meeting_id,state,since) VALUES (?,'writing',?)", (mid, iso()))
+                self.db.execute("INSERT OR REPLACE INTO note_jobs(meeting_id,state,since) VALUES (?,'waiting',?)", (mid, iso()))
                 task = asyncio.create_task(self._run_job(mid, template_ref, version, automatic))
                 self._running[mid] = task
                 task.add_done_callback(lambda done: self._finished(mid, done))
@@ -314,7 +317,7 @@ class Notes:
                     await self.meetings.hooks.wait_for('transcript.ready', mid)
                 with self.db.transaction():
                     row = self.meetings.notes_snapshot(mid, version)
-                    if self.job_status(mid)['state'] != 'writing' or (automatic and row['ai_notes_md']):
+                    if self.job_status(mid)['state'] not in ('waiting', 'writing') or (automatic and row['ai_notes_md']):
                         raise conflict('Notes changed. Reload before trying again.', 'notes_conflict')
                 try:
                     return await self._write(row, template_ref)
@@ -330,7 +333,8 @@ class Notes:
                 reason = exc.message
                 if exc.code == 'too_short':
                     state = 'too_short'
-            self.db.execute('UPDATE note_jobs SET state=?, since=?, reason=? WHERE meeting_id=?', (state, iso(), reason, mid))
+            self.db.execute('UPDATE note_jobs SET state=?, since=?, reason=?, remaining_seconds=NULL WHERE meeting_id=?',
+                            (state, iso(), reason, mid))
             raise
 
     async def _write(self, row: dict[str, Any], template_ref: str | None) -> dict[str, Any]:
@@ -354,8 +358,20 @@ class Notes:
         # Quote raw speech when it shares a message with template instructions.
         user = prefix + quote("\n".join(lines))
         shorter = False
+        started = time.monotonic()
+
+        def progress(part: int, parts: int) -> None:
+            # No guessed speed. Include the final synthesis in the total, then
+            # refine it once we know how long the actual digests are.
+            left = None
+            if part > 1:
+                left = math.ceil((time.monotonic() - started) / (part - 1) * (parts - part + 1))
+            self.db.execute("UPDATE note_jobs SET state='writing',part=?,parts=?,remaining_seconds=? "
+                            "WHERE meeting_id=? AND state IN ('waiting','writing')", (part, parts, left, row['id']))
+
         if self.budget.room(system, user) >= 0:
             try:
+                progress(1, 1)
                 reply = await self._chat(system, user, "Notes part 1 of 1", can_split=True)
             except PromptTooLong:
                 shorter = True
@@ -370,10 +386,10 @@ class Notes:
         prefix = header + (SALES_SYNTHESIS if sales else template["prompt"]) + notes + DIGEST_HEADER
         if self.budget.room(system, prefix) < 256:
             raise too_large()
-        digests = await self._parts(lines, digest_system, "", extract=True, shorter=shorter)
+        digests = await self._parts(lines, digest_system, "", extract=True, shorter=shorter, progress=progress)
         digest = "\n".join(reply for _, reply in digests)
         stamps, facts = _ordered_facts(digests, times)
-        parts = await self._parts(facts, system, prefix, extract=False, shorter=shorter)
+        parts = await self._parts(facts, system, prefix, extract=False, shorter=shorter, progress=progress, offset=len(digests))
         output, warnings = [], []
         offset = 0
         line_offset = 0
@@ -393,7 +409,7 @@ class Notes:
         return self.meetings.store_draft(row, "\n\n".join(output), warnings=warnings, digest=digest, title=title)
 
     async def _parts(self, lines: list[str], system: str, prefix: str, *, extract: bool,
-                     shorter: bool) -> list[tuple[list[str], str]]:
+                     shorter: bool, progress: Callable[[int, int], None], offset: int = 0) -> list[tuple[list[str], str]]:
         """No retries above the individual request. Never replay a completed piece."""
         room = self.budget.room(system, prefix)
         if shorter:
@@ -408,6 +424,7 @@ class Notes:
             index = len(done)
             group = groups[index]
             part = f"{stage} part {index + 1} of {len(groups)}"
+            progress(offset + index + 1, offset + len(groups) + int(extract))
             context = preceding(previous) if extract else ""
             user = prefix + context + "\n".join(group)
             try:

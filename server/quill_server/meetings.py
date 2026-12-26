@@ -224,8 +224,8 @@ class MeetingService:
         if q and q.strip():
             fts = fts_query(q)
             like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            clause = "m.title LIKE ? ESCAPE '\\'"
-            params.append(like)
+            clause = " OR ".join(f"m.{field} LIKE ? ESCAPE '\\'" for field in ('title', 'ai_notes_md', 'user_notes_md'))
+            params.extend([like] * 3)
             if fts:
                 clause += (
                     " OR m.id IN (SELECT s.meeting_id FROM segments s WHERE s.id IN "
@@ -545,16 +545,23 @@ class MeetingService:
         if duration_ms is None:
             duration_ms = self.db.scalar("SELECT COALESCE(MAX(end_ms), 0) FROM segments WHERE meeting_id=?", (row["id"],))
         now = iso()
-        self._set(
-            row["id"],
-            {
+        # A reader must never see ready without the corresponding pending job.
+        with self.db.transaction():
+            self._set(row['id'], {
                 "status": "ready", "error": None, "engine": engine, "model": model,
                 "duration_ms": duration_ms,
                 "started_at": row["started_at"] or row["created_at"],
                 "ended_at": row["ended_at"] or now,
                 "capture_status": capture_status or row["capture_status"] or "complete",
-            },
-        )  # fmt: skip
+            })
+            if self.config.auto_notes and self.config.llm_enabled and self.after_ready:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO note_jobs(meeting_id,state,since) "
+                    "SELECT id,'waiting',? FROM meetings WHERE id=? AND ai_notes_md='' "
+                    "AND NOT EXISTS (SELECT 1 FROM note_drafts WHERE meeting_id=meetings.id) "
+                    "AND NOT EXISTS (SELECT 1 FROM note_jobs WHERE meeting_id=meetings.id AND state='writing')",
+                    (now, row['id']),
+                )
         self.write_files(row["id"])
         self.bus.publish(row["id"], {"type": "status", "status": "ready", "lag_ms": 0})
         self.emit("transcript.ready", row["id"])

@@ -150,8 +150,11 @@ MIGRATIONS: list[str] = [
     ALTER TABLE meetings ADD COLUMN default_title INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE note_jobs (
         meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
-        state TEXT NOT NULL CHECK(state IN ('writing','failed','too_short')),
+        state TEXT NOT NULL CHECK(state IN ('waiting','writing','failed','too_short')),
         since TEXT NOT NULL,
+        part INTEGER,
+        parts INTEGER,
+        remaining_seconds INTEGER,
         reason TEXT
     );
     CREATE TABLE note_drafts (
