@@ -27,6 +27,16 @@ first. The deadline controls still check the exact date after an explicit promis
 -    assert template.input_value() == chosen[0]
 +    assert template.count() == 0
      print(page.locator('.notes-body').inner_text()[:75])
+--- a/server/tests/test_draft_autosave.py
++++ b/server/tests/test_draft_autosave.py
+@@ -170,3 +170,6 @@
+-    page.get_by_role('button', name='Retry draft save').click()
++    retry = page.get_by_role('button', name='Retry draft save')
++    if failure != 'offline':
++        retry.click()
+     expect(page.get_by_text('Draft saved · not published', exact=True)).to_be_visible()
++    expect(retry).to_have_count(0)
+     assert c.get(path).json()['draft']['markdown'] == REVIEWED
 --- a/server/tests/test_draft_versions.py
 +++ b/server/tests/test_draft_versions.py
 @@ -101,3 +101,3 @@
