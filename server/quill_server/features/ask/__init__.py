@@ -9,16 +9,16 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, AsyncIterator
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ...api.deps import get_state, require_auth
+from ...api.deps import get_state, require_auth, signed_in
 from ...errors import ApiError, bad_request, conflict, not_found
 from ...meetings import decode_cursor, encode_cursor
 from ...state import AppState
 from ...util import iso, new_id, normalize_id
-from .. import _prompts
+from .. import _prompts, notecheck
 from .._note_repair import remove_unsupported_dates, source_dates
 from ..llm import llm_of
 from . import recipes
@@ -229,16 +229,16 @@ class Ask:
 
     # --- follow-up email ---
 
-    async def follow_up(self, meeting_id: str) -> dict[str, str]:
+    async def follow_up(self, meeting_id: str, *, review=False) -> dict[str, Any]:
         llm = llm_of(self.s)
         llm.require()
         row = self.s.meetings.require(meeting_id)
         if not (row["ai_notes_md"].strip() or row["user_notes_md"].strip() or self.s.meetings.segment_count(row["id"])):
             raise conflict("the meeting has no notes or transcript to write from", "empty_transcript")
         context = self.context.meeting(row["id"], "decisions action items next steps follow up")
-        dates = source_dates(row['title'], row['ai_notes_md'], row['user_notes_md'],
-                             *self.s.notes.extra_sections(row['id']),
-                             *(s['text'] for s in self.s.meetings.segments(row['id'], with_words=False)))
+        own = '\n'.join([row['title'], row['ai_notes_md'], row['user_notes_md'], *self.s.notes.extra_sections(row['id'])])
+        segments = self.s.meetings.segments(row['id'], with_words=False)
+        dates = source_dates(own, *(s['text'] for s in segments))
         reply = await llm.complete(
             [
                 {"role": "system", "content": llm.system(_prompts.FOLLOW_UP_SYSTEM)},
@@ -246,9 +246,16 @@ class Ask:
             ],
             temperature=0.4,
         )
-        reply = remove_unsupported_dates(reply, dates)
         subject, body = split_email(reply, f"Follow-up: {row['title']}")
-        return {"subject": subject, "body_markdown": body}
+        mail: dict[str, Any] = {'subject': remove_unsupported_dates(subject, dates),
+                                'body_markdown': remove_unsupported_dates(body, dates)}
+        if review:
+            # Email doesn't use citations. Line 1 is the subject. Check before
+            # the existing ISO repair so that a removed date is still explained.
+            hints = notecheck.check(subject + '\n' + body, segments, self.s.meetings.meeting_day(row), [], own, email=True)
+            if hints['warnings']:
+                mail['warnings'] = hints['warnings']
+        return mail
 
 
 router = APIRouter(tags=["ask"])
@@ -292,8 +299,10 @@ def delete_thread(thread_id: str, state: AppState = Depends(get_state)) -> Respo
 
 
 @authed.post("/api/v1/meetings/{meeting_id}/follow-up")
-async def follow_up(meeting_id: str, state: AppState = Depends(get_state)) -> dict[str, str]:
-    return await svc(state).follow_up(meeting_id)
+async def follow_up(meeting_id: str, request: Request, response: Response,
+                    state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers['Cache-Control'] = 'no-store'
+    return await svc(state).follow_up(meeting_id, review=signed_in(request))
 
 
 router.include_router(authed)

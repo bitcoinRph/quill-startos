@@ -1,0 +1,39 @@
+// Render private review data as text, never as HTML or as part of the notes.
+import { h, fmtClock } from '../util.js'
+
+function warningText({ kind, detail, to, times, quote, at_ms, reason }) {
+  const near = times?.length ? ` near ${times.map(fmtClock).join(', ')}` : ''
+  const said = quote ? ` At ${fmtClock(at_ms)}: “${quote}”` : ''
+  switch (kind) {
+    case 'unknown_time': return `The notes linked to ${detail}, which is not in the call. The link was removed.`
+    case 'time_moved': return `The link at ${detail} moved to ${to}. Check that it points to the right words.`
+    case 'date_removed': return `I couldn't find ${detail} in the meeting. Check the date before you add it back.`
+    case 'no_owner': return 'A task had no named owner. It moved to Open questions.'
+    case 'task_reopened': return 'The draft marked a task as done. It is now unchecked.'
+    case 'no_source': return `No time link for “${detail}”.`
+    case 'owner_unknown': return `I couldn’t confirm who took this task${near}: ${detail}.${said}`
+    case 'changed_after': return `This may have changed after the linked time${near}.${said}`
+    case 'other_date_in_line': {
+      const why = { past: 'This day has passed', invalid: 'Check this date', ambiguous: 'This could mean two dates',
+        disagree: 'Check the weekday and date', several: 'The call mentions more than one day' }
+      return `${why[reason] || 'Check the date'}${near}: ${detail}.${said}`
+    }
+    case 'date_not_in_line':
+    case 'number_not_said':
+    case 'number_elsewhere': return `I couldn’t find ${detail}${near || ' in the meeting'}.${said}`
+    default: return 'Check this draft against the transcript.'
+  }
+}
+
+export function checkList({ warnings, left_out, left_out_more }, email = false) {
+  if (!warnings?.length && !left_out?.length) return null
+  return h('ul', { class: 'small' },
+    warnings?.map(w => {
+      const where = email ? (w.line === 1 ? 'Subject' : `Message line ${w.line - 1}`) : `Line ${w.line}`
+      return h('li', null, `${where}: ${warningText(w)}`)
+    }),
+    left_out?.map(item => h('li', null,
+      `Said in the call, not found in the notes: ${item.detail} at ${fmtClock(item.at_ms)} (${item.speaker}).`,
+      item.detail !== item.quote ? ` “${item.quote}”` : null)),
+    left_out_more ? h('li', null, `${left_out_more} more not shown.`) : null)
+}

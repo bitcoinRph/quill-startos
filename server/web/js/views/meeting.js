@@ -7,6 +7,7 @@ import { createTranscriptPanel } from '../components/transcriptPanel.js'
 import { createPlayer } from '../components/player.js'
 import { createChat } from '../components/chat.js'
 import { createNotesArea, createNotesBox } from '../components/notesBox.js'
+import { checkList } from '../components/noteChecks.js'
 import { loadSegments } from '../segments.js'
 import { createSpeakersPanel } from '../components/speakersPanel.js'
 import { openShare, openFollowUp, openSend } from '../components/meetingDialogs.js'
@@ -20,17 +21,6 @@ const PANELS = [
   { id: 'transcript', label: 'Transcript', grp: 'b' }, { id: 'ask', label: 'Ask Quill', grp: 'b' }, { id: 'speakers', label: 'Speakers', grp: 'b' },
 ]
 const wide = window.matchMedia('(min-width: 1000px)')
-
-function warningText({ kind, detail, to }) {
-  switch (kind) {
-    case 'unknown_time': return `The notes linked to ${detail}, which is not in the call. The link was removed.`
-    case 'time_moved': return `The link at ${detail} moved to ${to}. Check that it points to the right words.`
-    case 'date_removed': return `I couldn't find ${detail} in the meeting. Check the date before you add it back.`
-    case 'no_owner': return 'A task had no named owner. It moved to Open questions.'
-    case 'task_reopened': return 'The draft marked a task as done. It is now unchecked.'
-    default: return 'Check this draft against the transcript.'
-  }
-}
 
 export function render(root, route, app) {
   root.classList.add('full')
@@ -52,6 +42,7 @@ export function render(root, route, app) {
   let notesGenError = null
   const draftPath = `/meetings/${enc}/notes/draft`
   const editor = createNotesArea('AI draft')
+  const checks = h('div')
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
   let draft = null
   let draftTimer = null
@@ -279,6 +270,7 @@ export function render(root, route, app) {
 
   function updateSave() {
     if (!draft) return
+    checks.style.visibility = editor.value === draft.markdown ? '' : 'hidden'
     editor.readOnly = notesBusy || draft.stale
     suggestion.readOnly = editor.readOnly || !!draft.keep_title
     save.disabled = editor.readOnly || !editor.value.trim()
@@ -305,6 +297,7 @@ export function render(root, route, app) {
       while (dirty() && !notesBusy && !draft.stale) {
         const body = reviewBody()
         draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+        if (editor.value === draft.markdown) fill(checks, checkList(draft))
       }
     } catch (e) {
       autosave.cancel()
@@ -378,14 +371,14 @@ export function render(root, route, app) {
     fill(aiBody, notesGenError || '')
     if (draft) {
       updateSave()
+      fill(checks, checkList(draft))
       aiBody.append(h('section', { class: 'stack draft-review' },
         h('h3', null, 'AI draft — check against the transcript'),
         h('span', { class: 'small' }, draft.source === 'agent' ? 'Written by an agent' : 'Written by the notes model'),
         draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
           : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'),
-        draft.warnings?.length ? h('ul', null, draft.warnings.map(w => h('li', null, warningText(w)))) : null,
-        editor, saveState,
+        checks, editor, saveState,
         h('span', { class: 'small' }, 'Save reviewed notes publishes the text above, updates Actions and sends it to active destinations. Existing share links will show it.'),
         h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
     }
