@@ -22,7 +22,7 @@ _CODE = re.compile(r'\b(?:dial|call|phone|mobile|number|code|pin|extension|reach
 _MONEY = re.compile(r'[$£€]|\b(?:usd|dollars?|bucks?|price|costs?|rent|fee|budget|deposit|paid|pay|a month|per month)\b', re.I)
 _QUANTITY = re.compile(r'\b(?:cents?|percent|each|per|hours?|days?|minutes?|weeks?|months?|years?|people|staff|'
                        r'calls?|copies|orders?|boxes|items?|units?|seats?|pallets?|square|dozen|deadline|by|due|within)\b|%', re.I)
-_TOKEN = re.compile(r'\d{1,2}:[0-5]\d(?=\b|[aApP][mM]\b)|\d+(?:/\d+)+|\d+(?:\.\d+){2,}(?:,\d+)?|\d+\.\d{3},\d+|'
+_TOKEN = re.compile(r'[aApP]\.[mM]\b\.?|\d{1,2}:[0-5]\d(?=\b|[aApP]\.?[mM]\b)|\d+(?:/\d+)+|\d+(?:\.\d+){2,}(?:,\d+)?|\d+\.\d{3},\d+|'
                     r'\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?|[^\W\d_]+|[^\w\s-]')
 
 
@@ -33,20 +33,26 @@ class Number(NamedTuple):
     display: str
     alternatives: tuple[str, ...] = ()
     currency: str = ''
+    period: str = ''
 
     @property
     def readings(self):
         return (self.key, *self.alternatives)
 
     def keys(self, *, source=False):
-        # A number without a currency matches either side; explicit units must agree.
+        # Unspecified units can match either side. Explicit units must agree.
         for key in self.readings:
-            yield self.currency + key
-            if source and self.currency:
+            unit = self.currency
+            if ':' in key:
+                hour, minute = key.split(':')
+                h = int(hour)
+                unit = self.period or ('pm' if h > 12 else 'am' if h == 0 else '')
+                key = f'{h % 12 or 12}:{minute}'
+            yield unit + key
+            if source and unit:
                 yield key
-            if not source and self.currency:
-                yield '?' + key
-            if source and not self.currency:
+            # A note with a named unit may also match a source without one.
+            if (source and not unit) or (not source and unit):
                 yield '?' + key
 
 
@@ -131,6 +137,8 @@ def _code(words, i, cue):
 
 
 def _group(w, start):
+    if w[start:start + 2] == ['a', 'quarter'] and w[start + 2] in ('past', 'to', 'after', 'till'):
+        start += 1
     raw = w[start]
     if raw in ('half', 'quarter') and w[start + 1] in ('past', 'to', 'after', 'till'):
         token = w[start + 2]
@@ -161,7 +169,8 @@ def _scale(key, places):
 
 
 def _price(w, i, key, currency):
-    if w[i] in _CURRENCY:
+    named = w[i] in _CURRENCY
+    if named:
         currency = _CURRENCY[w[i]]
         i += 1
     if w[i] in ('cent', 'cents') and key.isdigit() and len(key) <= 2:
@@ -172,14 +181,15 @@ def _price(w, i, key, currency):
             cents, end = int(w[j]), j + 1
         else:
             cents, end = _pair(w, j)
-        if cents is not None and w[end] in ('cent', 'cents'):
-            return f'{key}.{cents:02}'.rstrip('0').rstrip('.'), end + 1, currency
+        explicit = w[end] in ('cent', 'cents')
+        if cents is not None and (explicit or (named and j == i and cents >= 10 and w[end] not in _SCALE)):
+            return f'{key}.{cents:02}'.rstrip('0').rstrip('.'), end + int(explicit), currency
     return key, i, currency
 
 
 def numbers(text: str) -> list[Number]:
     matches = list(_TOKEN.finditer(text))
-    words = [m[0].lower() for m in matches] + [''] * 5
+    words = [m[0].lower().replace('.', '') if m[0][0] in 'aApP' else m[0].lower() for m in matches] + [''] * 5
     out = []
     i = 0
     while i < len(matches):
@@ -213,9 +223,11 @@ def numbers(text: str) -> list[Number]:
                     i += 1
         if not key or (a and text[a - 1].isalnum()):
             continue
-        if start and words[start - 1] in ('$', '€', '£'):
+        currency = ''
+        prefix = words[start - 1]
+        if prefix in ('$', '€', '£', 'usd', 'eur', 'gbp'):
+            currency = _CURRENCY.get(prefix, prefix)
             a = matches[start - 1].start()
-        currency = text[a] if text[a] in '$€£' else ''
         if words[i] in _MULT and key.replace('.', '').isdigit() and (
                 len(words[i]) > 1 or matches[i].start() == matches[i - 1].end()):
             if not currency and words[i] == 'k' and '.' in raw:
@@ -223,17 +235,19 @@ def numbers(text: str) -> list[Number]:
                 continue
             key = _scale(key, _MULT[words[i]])
             i += 1
-        if key.isdigit() and len(key) <= 2 and 1 <= int(key) <= 12 and (
-                words[start - 1] in ('at', 'around', 'until', 'before', 'after', 'by') or words[i] in ('am', 'pm', 'o')):
-            alternatives = (f'{int(key)}:00',)
-        if words[i] in ('am', 'pm'):
-            if ':' not in key and alternatives:
-                key, alternatives = alternatives[0], ()
-            if ':' in key:
-                hour, minute = key.split(':')
-                h = int(hour) % 12 + (12 if words[i] == 'pm' else 0)
-                alternatives = (f'{h}:{minute}',) if h != int(hour) else ()
+        period = ''
+        if words[i:i + 2] == ['in', 'the'] and words[i + 2] in ('morning', 'afternoon', 'evening'):
+            period = 'am' if words[i + 2] == 'morning' else 'pm'
+        elif words[i] in ('am', 'pm'):
+            period = words[i]
             i += 1
+        if key.isdigit() and len(key) <= 2 and 1 <= int(key) <= 12:
+            if period:
+                key = f'{int(key)}:00'
+            elif prefix in ('at', 'around', 'until', 'before', 'after', 'by') or words[i] == 'o':
+                alternatives = (f'{int(key)}:00',)
+        if period and ':' in key:
+            alternatives = ()
         unit_word = words[i]
         key, i, currency = _price(words, i, key, currency)
         if words[i] in ('%', 'percent', 'dollars', 'usd'):
@@ -262,7 +276,7 @@ def numbers(text: str) -> list[Number]:
             display = f'{symbol}{int(whole):,}' + ('.' + cents.ljust(2, '0') if dot else '')
         elif _QUANTITY.search(context) or (quantity and len(unit_word) > 3):
             display = key + ('%' if unit_word in ('%', 'percent') else '')
-        out.append(Number(key, text[a:b], text[a:b] if alternatives and display else display, alternatives, currency))
+        out.append(Number(key, text[a:b], text[a:b] if alternatives and display else display, alternatives, currency, period))
     return out
 
 
