@@ -173,7 +173,7 @@ function recorderPanel(panel) {
     els.notice = h('div', { 'aria-live': 'polite' })
     els.stop = h('button', { class: 'btn danger solid lg stop', type: 'button', onclick: async () => {
       busy(els.stop, true, 'Stopping')
-      try { const id = await recorder.stop(); location.hash = `#/meeting/${encodeURIComponent(id)}` } catch (ex) { toast(ex.message, 'error'); busy(els.stop, false) }
+      try { const id = await recorder.stop(); if (id) location.hash = `#/meeting/${encodeURIComponent(id)}` } catch (ex) { toast(ex.message, 'error'); busy(els.stop, false) }
     } }, icon('stop'), 'Stop recording')
     tr = createTranscriptList({ nameOf, emptyText: 'Listening… the transcript appears here a few seconds after people speak.' })
     tr.setItems(recorder.segments)
@@ -182,7 +182,7 @@ function recorderPanel(panel) {
     els.notes = h('textarea', { class: 'textarea', 'aria-label': 'Your notes', placeholder: 'Take notes while you record. They are saved with the meeting.', value: recorder.notes,
       oninput: (e) => recorder.setNotes(e.target.value) })
     return h('div', null,
-      h('div', { class: 'row between', style: 'margin-bottom:8px' }, h('h2', null, recorder.title || 'Recording')),
+      h('div', { class: 'row between', style: 'margin-bottom:8px' }, h('h2', null, recorder.title || 'Recorder')),
       h('div', { class: 'card rec-bar' }, els.status, els.timer, els.meters, els.mark, els.pause, els.stop),
       els.notice,
       h('div', { class: 'rec-grid' },
@@ -193,22 +193,24 @@ function recorderPanel(panel) {
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.phase === 'stopping' ? 'Finishing' : recorder.paused ? 'Paused' : c === 'open' ? 'Recording' : c === 'reconnecting' ? `Reconnecting (attempt ${recorder.attempt})` : 'Connecting'
-    const bad = (c !== 'open' && recorder.phase !== 'stopping') || recorder.paused
+    const label = recorder.label
+    const bad = label !== 'Recording'
+    els.pause.disabled = els.mark.disabled = els.stop.disabled = recorder.phase !== 'recording'
+    els.stop.hidden = recorder.phase === 'unsaved'
     fill(els.pause, icon(recorder.paused ? 'play' : 'pause'), recorder.paused ? 'Resume' : 'Pause')
     clear(els.status).append(h('span', { class: `dot ${bad ? '' : 'pulse'}`, style: `color:var(${bad ? '--warn' : '--danger'})` }), label)
     clear(els.notice)
-    if (recorder.attempt >= 3 && c !== 'open') els.notice.append(notice('warn', 'Still trying to reach the server. Audio is being kept in memory and will be sent when the connection returns.'))
+    if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound per track. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
     els.timer.textContent = fmtClock(recorder.elapsedMs())
   }
 
   function paint() {
-    const want = recorder.active && recorder.phase !== 'starting' ? 'live' : 'idle'
+    const want = recorder.active && recorder.phase !== 'starting' ? recorder.meetingId : 'idle'
     if (want !== view) {
       view = want
       clear(panel)
-      panel.append(want === 'live' ? liveUI() : idleUI())
+      panel.append(want === 'idle' ? idleUI() : liveUI())
     }
     paintStatus()
   }
