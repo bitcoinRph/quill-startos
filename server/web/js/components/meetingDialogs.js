@@ -53,7 +53,7 @@ export function openFollowUp(meeting) {
       const text = h('textarea', { class: 'textarea', rows: 14 }, res.body_markdown || '')
       text.value = res.body_markdown || ''
       const mailto = () => `mailto:?subject=${encodeURIComponent(subject.value)}&body=${encodeURIComponent(text.value).slice(0, 1800)}`
-      fill(body, field('Subject', subject), field('Message', text),
+      fill(body, h('p', null, 'AI draft. Check it before you send it.'), field('Subject', subject), field('Message', text),
         h('div', { class: 'row' },
           h('button', { class: 'btn primary', type: 'button', onclick: () => copyText(`${subject.value}\n\n${text.value}`, 'Email copied') }, icon('copy'), 'Copy email'),
           h('a', { class: 'btn', href: '#', onclick: (e) => { e.currentTarget.href = mailto() } }, icon('mail'), 'Open in email app'),
