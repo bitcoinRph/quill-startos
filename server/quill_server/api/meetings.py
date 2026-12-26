@@ -257,7 +257,7 @@ async def generate_notes(
 @authed.get("/{meeting_id}/notes/draft")
 def get_draft(meeting_id: str, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return {"draft": state.meetings.note_draft(meeting_id)}
+    return {"draft": state.meetings.note_draft(meeting_id), "auto_notes": state.config.auto_notes and state.config.llm_enabled}
 
 
 @authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
