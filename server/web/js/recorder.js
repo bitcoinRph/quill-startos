@@ -124,6 +124,8 @@ class Recorder extends EventTarget {
       if (display) this.tracks.push({ track_id: 'system', kind: 'system', speaker: 'them', label: 'Them', sample_rate: 16000, active: true, stream: new MediaStream(display.getAudioTracks()) })
 
       const meeting = await api.post('/meetings', { title, source: 'browser' })
+      this.defaultTitle = !title.trim()
+      this.title = meeting.title || title
       this.meetingId = meeting.id
       check()
 
@@ -438,7 +440,8 @@ class Recorder extends EventTarget {
     const run = this.run
     const title = `${this.title.replace(/ \(continued\)$/, '').slice(0, 188)} (continued)`
     try {
-      const meeting = await api.post('/meetings', { title, source: 'browser' }, { signal: AbortSignal.timeout(8000) })
+      const name = this.defaultTitle ? { fallback_title: title } : { title }
+      const meeting = await api.post('/meetings', { ...name, source: 'browser' }, { signal: AbortSignal.timeout(8000) })
       if (this.run !== run) return
       const origin = Math.min(this.elapsedMs(), ...[...this.queues.values()].map(q => q.frames[0]?.at ?? Infinity))
       for (const q of this.queues.values()) q.rebase(origin)

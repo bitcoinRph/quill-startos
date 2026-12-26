@@ -432,7 +432,7 @@ class Notes:
         if not (self.config.auto_notes and self.config.llm_enabled):
             return
         row = self.meetings.row(meeting_id)
-        if row is None or row["ai_notes_md"] or self.meetings.note_draft(meeting_id):
+        if row is None or row['status'] != 'ready' or row['ai_notes_md'] or self.meetings.note_draft(meeting_id):
             return
         try:
             await self.generate_draft(meeting_id, automatic=True)

@@ -66,6 +66,7 @@ export function render(root, route, app) {
   const metaline = h('div', { class: 'metaline' })
   const tools = h('div', { class: 'tools' })
   const banner = h('div', { 'aria-live': 'polite' })
+  const capture = h('div', { 'aria-live': 'polite' })
   const aiHead = h('div', { class: 'pane-head' })
   const aiBody = h('div', { class: 'pane-body notes-body' })
   const notesBox = createNotesBox(id)
@@ -183,7 +184,8 @@ export function render(root, route, app) {
       menu([icon('download'), h('span', { class: 'lbl' }, 'Export')], exportItems),
       menu(icon('more'), [{ label: 'Re-transcribe audio', onclick: retranscribe }, '-', { label: 'Delete meeting', danger: true, onclick: del }], { cls: 'btn icon-btn' }))
     clear(banner)
-    if (captureWarning(m)) banner.append(notice('warn', captureWarning(m)))
+    fill(capture, captureWarning(m) ? notice('warn', captureWarning(m)) : null)
+    if (!draft) banner.append(capture)
     if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing. This page updates by itself when it is done.'))
     else if (m.status === 'failed') banner.append(notice('error', h('strong', null, 'Processing failed. '), m.error || 'Unknown error.', ' ', h('button', { class: 'btn sm', type: 'button', onclick: retranscribe }, 'Try again')))
     else if (live) {
@@ -372,9 +374,11 @@ export function render(root, route, app) {
     fill(aiHead, h('h2', null, 'Notes'), h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
       hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
     fill(aiBody, notesGenError || '')
+    if (!draft) banner.prepend(capture)
     if (draft) {
       updateSave()
       aiBody.append(h('section', { class: 'stack draft-review' },
+        captureWarning(m) ? capture : null,
         review.header,
         draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
