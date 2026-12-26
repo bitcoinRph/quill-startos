@@ -90,13 +90,22 @@ def test_real_shared_tab_and_stub_mic(live_server):
             quiet_id = page.evaluate("__quillRecorder.meetingId")
             page.evaluate("location.hash = '#/meetings'")
             page.locator('.rec-bar').wait_for(state="detached")
-            page.evaluate("for (let i=0; i<6000; i++) __quillRecorder.silence.frame('mic', 0)")
+            def advance_quiet_to(ms):
+                page.evaluate("""ms => {
+                    const watch = __quillRecorder.silence
+                    const frames = (ms - watch.quietMs) / 100
+                    for (let i = 0; i < frames; i++) watch.frame('mic', 0)
+                }""", ms)
+
+            advance_quiet_to(599_900)
             page.locator('#toasts').get_by_text('will stop').wait_for(timeout=5000)
-            page.evaluate("for (let i=0; i<2980; i++) __quillRecorder.silence.frame('mic', 0)")
+            advance_quiet_to(899_900)
             page.locator('#toasts').get_by_text('stopped recording after 15 minutes').wait_for(timeout=10000)
             assert page.url.endswith('#/meetings')
             assert wait_for(lambda: state.meetings.require(quiet_id)["status"] == "ready")
             assert not page.locator('#toasts').get_by_text('will stop').count()
+            page.locator('#toasts').get_by_role('link', name='Open meeting').click()
+            page.wait_for_url(f"{base}/#/meeting/{quiet_id}")
         finally:
             browser.close()
 

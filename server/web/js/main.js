@@ -160,6 +160,25 @@ function updateRecPills() {
 recorder.addEventListener('change', updateRecPills)
 setInterval(updateRecPills, 1000)
 
+// Keep warnings outside the current route. A user returning from a call may
+// have missed a timed toast, so keep the stop reason until they dismiss it.
+const toasts = document.getElementById('toasts')
+const soundWarning = h('div', { class: 'toast', hidden: true })
+toasts.append(soundWarning)
+recorder.addEventListener('change', () => {
+  const text = recorder.phase === 'recording' && !recorder.paused ? recorder.warning : ''
+  if (soundWarning.textContent !== text) soundWarning.textContent = text
+  soundWarning.hidden = !text
+})
+recorder.addEventListener('autostop', ({ detail }) => {
+  const dismiss = () => message.remove()
+  const message = h('div', { class: 'toast' }, detail.message,
+    h('div', { class: 'row' },
+      h('a', { class: 'btn sm', href: `#/meeting/${encodeURIComponent(detail.id)}`, onclick: dismiss }, 'Open meeting'),
+      h('button', { class: 'btn sm', type: 'button', onclick: dismiss }, 'Dismiss')))
+  toasts.append(message)
+})
+
 let redirecting = false
 onUnauthorized(() => {
   if (['#/signin', '#/s/'].some((p) => location.hash.startsWith(p)) || redirecting) return

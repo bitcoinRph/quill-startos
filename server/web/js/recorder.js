@@ -3,6 +3,7 @@
 // One shared instance survives navigation so a recording is never tied to a view.
 import { api, liveUrl } from './api.js'
 import { displayOptions, missingAudio } from './capture.js'
+import { SilenceWatch, stopMessage } from './silence.js'
 import { debounce, getPref } from './util.js'
 
 const MAX_QUEUE_BYTES = 1_500_000 // about 45 s of one track while the socket is down
@@ -27,6 +28,8 @@ class Recorder extends EventTarget {
     this.mode = 'mic'
     this.segments = []
     this.paused = false
+    this.silence = null
+    this.warning = ''
     this.levels = {}
     this.tracks = [] // {track_id, kind, speaker, label, sample_rate, active}
     this.conn = 'closed' // closed | connecting | open | reconnecting
@@ -103,6 +106,7 @@ class Recorder extends EventTarget {
         t.stream.getAudioTracks().forEach((mt) => mt.addEventListener('ended', () => this.onTrackEnded(t)))
       }
       this.startedAt = Date.now()
+      this.silence = new SilenceWatch(!!display)
       this.phase = 'recording'
       this.connect()
       this.acquireWake()
@@ -121,6 +125,8 @@ class Recorder extends EventTarget {
   onTrackEnded(t) {
     if (!t.active || this.phase !== 'recording') return
     t.active = false
+    this.silence.end(t.track_id)
+    this.warning = this.silence.warning
     this.sendJSON({ type: 'track_end', track_id: t.track_id })
     this.notice = t.kind === 'system'
       ? 'Sound sharing stopped. Quill now records only your microphone.'
@@ -140,6 +146,14 @@ class Recorder extends EventTarget {
     buf.set(idBytes, 1)
     buf.set(new Uint8Array(pcm), 1 + idBytes.length)
     this.sendBinary(buf)
+    if (this.phase !== 'recording' || !this.silence || this.silence.stopped) return
+    this.silence.frame(id, rms)
+    if (this.silence.stopped) {
+      this.stop()
+    } else if (this.warning !== this.silence.warning) {
+      this.warning = this.silence.warning
+      this.change()
+    }
   }
 
   sendBinary(buf) {
@@ -276,6 +290,7 @@ class Recorder extends EventTarget {
 
   async stop() {
     if (this.phase !== 'recording' && this.phase !== 'starting') return this.meetingId
+    const automatic = this.silence?.stopped
     this.stopping = true
     this.phase = 'stopping'
     this.change()
@@ -284,31 +299,35 @@ class Recorder extends EventTarget {
     await this.teardownCapture()
     const id = this.meetingId
     // The socket may be down; give it a moment to come back, otherwise use the REST stop.
-    let stopped = false
+    let stopStatus
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       for (const t of this.tracks) if (t.active) this.sendJSON({ type: 'track_end', track_id: t.track_id })
       if (this.notes) this.sendJSON({ type: 'note', markdown: this.notes })
       for (const b of this.queue) this.ws.send(b)
       this.queue = []
       this.sendJSON({ type: 'stop' })
-      stopped = await new Promise((resolve) => {
-        const done = () => { this.removeEventListener('status', onStatus); clearTimeout(timer); resolve(true) }
-        const onStatus = (e) => { if (['processing', 'ready', 'failed'].includes(e.detail.status)) done() }
-        const timer = setTimeout(() => { this.removeEventListener('status', onStatus); resolve(false) }, 5000)
+      stopStatus = await new Promise((resolve) => {
+        const done = (status) => { this.removeEventListener('status', onStatus); clearTimeout(timer); resolve(status) }
+        const onStatus = (e) => {
+          if (['processing', 'ready', 'failed'].includes(e.detail.status)) done(e.detail.status)
+        }
+        const timer = setTimeout(done, 5000)
         this.addEventListener('status', onStatus)
       })
     }
-    if (!stopped) {
+    if (!stopStatus) {
       try {
         await api.patch(`/meetings/${encodeURIComponent(id)}`, { user_notes_md: this.notes })
       } catch { /* notes are best effort here */ }
-      await api.post(`/meetings/${encodeURIComponent(id)}/stop`).catch(() => {})
+      const result = await api.post(`/meetings/${encodeURIComponent(id)}/stop`).catch(() => null)
+      stopStatus = result?.status
     }
     if (this.ws) { this.ws.onclose = null; try { this.ws.close() } catch { /* closed */ } }
     clearInterval(this.pingTimer)
     this.reset()
     this.meetingId = null
     this.change()
+    if (automatic) this.emit('autostop', { id, message: stopMessage(stopStatus) })
     return id
   }
 

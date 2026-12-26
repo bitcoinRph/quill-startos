@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SilenceWatch } from '../web/js/silence.js'
+import { SilenceWatch, stopMessage } from '../web/js/silence.js'
 
 const voice = 0.03
 const room = 0.002 // not digital zero
+
+test('do not promise a save when the server is processing, offline or failed', () => {
+  assert.match(stopMessage('ready'), /saved/i)
+  assert.match(stopMessage('processing'), /finishing/i)
+  for (const status of ['failed', undefined]) assert.match(stopMessage(status), /could not confirm/i)
+})
+
+test('a quiet mic does not trigger a missing-side warning or flash it mid-frame', () => {
+  const w = new SilenceWatch(true)
+  frames(w, 800, 0.009, room)
+  assert.equal(w.warning, '')
+  w.frame('mic', 0.01)
+  assert.equal(w.warning, '')
+  w.frame('system', voice)
+  assert.equal(w.warning, '')
+  frames(w, 1200, 0.01, room)
+  assert.match(w.warning, /other side/i)
+})
+
 function frames(watch, count, mic, system) {
   for (let i = 0; i < count; i++) {
     if (mic !== undefined) watch.frame('mic', mic)
