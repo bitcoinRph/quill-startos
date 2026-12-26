@@ -260,6 +260,12 @@ def get_draft(meeting_id: str, response: Response, state: AppState = Depends(get
     return {"draft": state.meetings.note_draft(meeting_id), "auto_notes": state.config.auto_notes and state.config.llm_enabled}
 
 
+@authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
+def edit_draft(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return state.meetings.edit_draft(meeting_id, body.version, body.markdown)
+
+
 @authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
 def discard_draft(meeting_id: str, version: str, state: AppState = Depends(get_state)) -> Response:
     state.meetings.discard_draft(meeting_id, version)

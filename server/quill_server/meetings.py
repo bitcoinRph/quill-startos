@@ -604,14 +604,14 @@ class MeetingService:
             return None
         return {**draft, "stale": bool(draft["stale"]), "status": "draft", "source": "llm"}
 
-    def notes_snapshot(self, meeting_id: str, version: str | None = None, *, publishing: bool = False) -> Row:
-        """None expects no draft. A stale draft may be replaced or discarded, never published."""
+    def notes_snapshot(self, meeting_id: str, version: str | None = None, *, require_fresh: bool = False) -> Row:
+        """None expects no draft. A stale draft may be replaced or discarded, not edited or published."""
         with self.db.transaction():
             row = self.require(meeting_id)
             draft = self.db.one("SELECT version, stale FROM note_drafts WHERE meeting_id=?", (row["id"],))
             if (draft["version"] if draft else None) != version:
                 raise conflict("Notes changed. Copy your edits before reloading the current draft.", "notes_conflict")
-            if publishing and draft and draft["stale"]:
+            if require_fresh and draft and draft["stale"]:
                 raise conflict("This draft is out of date. Replace or discard it.", "notes_conflict")
             return row
 
@@ -636,6 +636,13 @@ class MeetingService:
         except sqlite3.Error:
             raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
         return {"status": "draft", "source": "llm", "version": version, "markdown": markdown, "stale": False}
+
+    def edit_draft(self, meeting_id: str, version: str, markdown: str) -> Row:
+        # Check the version and rotate it under the same write lock. Like a
+        # replacement, an edit must also invalidate any model call in flight.
+        with self.db.transaction():
+            snapshot = self.notes_snapshot(meeting_id, version, require_fresh=True)
+            return self.store_draft(snapshot, markdown)
 
     def discard_draft(self, meeting_id: str, version: str) -> None:
         with self.db.transaction():
@@ -662,7 +669,7 @@ class MeetingService:
         mirrored = False
         try:
             with self.db.transaction():
-                row = self.notes_snapshot(meeting_id, version, publishing=True)
+                row = self.notes_snapshot(meeting_id, version, require_fresh=True)
                 first = not row["ai_notes_md"]
                 if version is not None:
                     self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))

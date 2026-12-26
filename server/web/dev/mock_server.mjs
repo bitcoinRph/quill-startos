@@ -249,7 +249,15 @@ export async function startMock({ port = 0, password = process.env.MOCK_PASSWORD
   })
   on('DELETE', '/meetings/:id', (c) => { const m = meetingOr404(c); if (!m) return; meetings.delete(m.id); send(c.res, 204) })
   on('POST', '/meetings/:id/stop', (c) => { const m = meetingOr404(c); if (!m) return; stopMeeting(m); send(c.res, 200, view(m)) })
-  on('POST', '/meetings/:id/retranscribe', (c) => { const m = meetingOr404(c); if (!m) return; setStatus(m, 'processing'); setTimeout(() => setStatus(m, 'ready'), 1500); send(c.res, 202, view(m)) })
+  on('POST', '/meetings/:id/retranscribe', (c) => {
+    const m = meetingOr404(c); if (!m) return
+    setStatus(m, 'processing')
+    setTimeout(() => {
+      if (drafts.has(m)) drafts.get(m).stale = true
+      setStatus(m, 'ready')
+    }, 1500)
+    send(c.res, 202, view(m))
+  })
   on('POST', '/meetings/:id/audio', async (c) => {
     const m = meetingOr404(c); if (!m) return
     const body = (await readBody(c.req)).toString('latin1')
@@ -312,13 +320,21 @@ export async function startMock({ port = 0, password = process.env.MOCK_PASSWORD
   const signIn = (c) => fail(c.res, 401, 'session_required', 'Sign in as admin.')
   const stage = (c, m, markdown) => {
     if (!markdown?.trim()) return fail(c.res, 400, 'bad_request', 'The draft cannot be empty.')
-    const draft = { markdown, version: newId('rev'), status: 'draft', source: 'llm' }
+    const draft = { markdown, version: newId('rev'), status: 'draft', source: 'llm', stale: false }
     drafts.set(m, draft)
     send(c.res, 200, draft, { 'Cache-Control': 'no-store' })
   }
   on('GET', '/meetings/:id/notes/draft', (c) => {
     const m = meetingOr404(c)
     if (m) send(c.res, 200, { draft: drafts.get(m) || null, auto_notes: false }, { 'Cache-Control': 'no-store' })
+  })
+  on('PATCH', '/meetings/:id/notes/draft', async (c) => {
+    const m = meetingOr404(c); if (!m) return
+    if (!admin(c)) return signIn(c)
+    const b = await c.body()
+    const draft = drafts.get(m)
+    if (!draft || draft.stale || draft.version !== b.version) return conflict(c)
+    stage(c, m, b.markdown)
   })
   on('DELETE', '/meetings/:id/notes/draft', (c) => {
     const m = meetingOr404(c); if (!m) return
@@ -341,7 +357,7 @@ export async function startMock({ port = 0, password = process.env.MOCK_PASSWORD
     const m = meetingOr404(c); if (!m) return
     if (!admin(c)) return signIn(c)
     const b = await c.body()
-    if (!b.version || b.version !== drafts.get(m)?.version) return conflict(c)
+    if (!b.version || b.version !== drafts.get(m)?.version || drafts.get(m).stale) return conflict(c)
     if (!b.markdown?.trim()) return fail(c.res, 400, 'bad_request', 'Enter notes before saving.')
     drafts.delete(m)
     m.ai_notes_md = b.markdown
