@@ -1,0 +1,111 @@
+"""Browser capture policy in Node, plus a real Chromium share through to Quill's WAVs."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from .bot.botkit import chromium_path
+from .conftest import ADMIN, TEST_WAV, requires_parakeet, wait_for
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+@pytest.mark.parametrize("script", ["qa_recorder_capture.mjs", "qa_recorder_silence.mjs"])
+def test_recorder_rules(script):
+    subprocess.run(["node", str(Path(__file__).with_name(script))], check=True, timeout=60)
+
+
+@requires_parakeet
+def test_real_shared_tab_and_stub_mic(live_server):
+    playwright = pytest.importorskip("playwright.sync_api")
+    base, state = live_server
+    with playwright.sync_playwright() as p:
+        exe = chromium_path() or p.chromium.executable_path
+        if not Path(exe).is_file():
+            pytest.skip("Chromium is not installed")
+        browser = p.chromium.launch(
+            executable_path=exe, headless=True, ignore_default_args=["--mute-audio"],
+            args=["--auto-select-tab-capture-source-by-title=QuillTestSpeaker", "--autoplay-policy=no-user-gesture-required"],
+        )
+        try:
+            ctx = browser.new_context(service_workers="block")
+            assert ctx.request.post(f"{base}/api/v1/auth/login", data={"password": ADMIN}).ok
+            speaker = ctx.new_page()
+            speaker.route(f"{base}/clip.wav", lambda r: r.fulfill(path=TEST_WAV, content_type="audio/wav"))
+            speaker.route(f"{base}/speaker", lambda r: r.fulfill(content_type="text/html", body=(
+                '<title>QuillTestSpeaker</title><audio loop src="/clip.wav"></audio>'
+            )))
+            speaker.goto(f"{base}/speaker")
+            speaker.evaluate("document.querySelector('audio').play()")
+
+            page = ctx.new_page()
+            # Expose the Windows choice on Linux. Do not stub the picker or shared audio.
+            page.add_init_script("""
+                Object.defineProperty(navigator, 'userAgentData', {value: {platform:'Windows'}})
+                navigator.mediaDevices.getUserMedia = async () => {
+                  const ctx = new AudioContext()
+                  const out = ctx.createMediaStreamDestination()
+                  const tone = ctx.createOscillator()
+                  tone.frequency.value = 730
+                  if (!window.silentMic) tone.connect(out)
+                  tone.start()
+                  await ctx.resume()
+                  return out.stream
+                }
+            """)
+            page.goto(f"{base}/#/new/recorder")
+            page.get_by_text("Start recording", exact=True).wait_for()
+            assert page.get_by_role("radio", name="Any meeting app").is_checked(timeout=3000)
+            page.get_by_text("Start recording", exact=True).click()
+            page.wait_for_function("__quillRecorder.conn === 'open' || !!document.querySelector('[role=alert]')", timeout=15000)
+            assert not page.locator('[role=alert]').count(), page.locator('[role=alert]').all_text_contents()
+            mid = page.evaluate("__quillRecorder.meetingId")
+            assert page.evaluate("__quillRecorder.streams[1].getVideoTracks().every(t => t.readyState === 'ended')")
+            page.wait_for_function("__quillRecorder.elapsedMs() > 6500")
+            page.get_by_text("Stop recording", exact=True).click()
+            assert wait_for(lambda: state.meetings.require(mid)["status"] == "ready")
+            page.wait_for_url("**/#/meeting/*")
+
+            # Leave the recorder and fast-forward just the silence clock. Real
+            # worklet frames must trigger both notices and the normal save path.
+            page.evaluate("window.silentMic = true; location.hash = '#/new/recorder'")
+            page.get_by_role("radio", name="Microphone only").check()
+            page.get_by_text("Start recording", exact=True).click()
+            page.wait_for_function("__quillRecorder.conn === 'open'")
+            quiet_id = page.evaluate("__quillRecorder.meetingId")
+            page.evaluate("location.hash = '#/meetings'")
+            page.locator('.rec-bar').wait_for(state="detached")
+            page.evaluate("for (let i=0; i<6000; i++) __quillRecorder.silence.frame('mic', 0)")
+            page.locator('#toasts').get_by_text('will stop').wait_for(timeout=5000)
+            page.evaluate("for (let i=0; i<2980; i++) __quillRecorder.silence.frame('mic', 0)")
+            page.locator('#toasts').get_by_text('15 minutes').wait_for(timeout=10000)
+            assert page.url.endswith('#/meetings')
+            assert wait_for(lambda: state.meetings.require(quiet_id)["status"] == "ready")
+            assert not page.locator('#toasts').get_by_text('will stop').count()
+        finally:
+            browser.close()
+
+    folder = state.meetings.session_path(state.meetings.require(mid))
+    mic, rate = sf.read(folder / "mic.wav")
+    system, shared_rate = sf.read(folder / "system.wav")
+    assert rate == shared_rate == 16000
+    assert len(mic) > 5 * rate and len(system) > 5 * rate
+    # The mic's test tone must not leak into the shared track.
+    for signal, is_mic in [(mic, True), (system, False)]:
+        spectrum = abs(np.fft.rfft(signal[rate:2 * rate]))
+        assert (abs(spectrum.argmax() - 730) < 3) == is_mic
+    # Match the repeating speech clip by its 10 ms energy envelope, at any phase.
+    def envelope(samples):
+        blocks = samples[:len(samples) // 160 * 160].reshape(-1, 160)
+        return np.sqrt(np.mean(blocks ** 2, axis=1))
+
+    clip, clip_rate = sf.read(TEST_WAV)
+    assert clip_rate == rate
+    reference = np.tile(envelope(clip), 2)
+    recorded = envelope(system[rate:4 * rate])
+    assert max(np.corrcoef(recorded, window)[0, 1]
+               for window in np.lib.stride_tricks.sliding_window_view(reference, len(recorded))) > 0.75
