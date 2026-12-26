@@ -16,7 +16,7 @@ from ..errors import ApiError, bad_request, conflict, not_found
 from ..state import AppState
 from ..storage import safe_child
 from ..util import slug
-from .deps import get_state, meeting_view, parse_include, require_auth, require_auth_or_internal, save_upload
+from .deps import get_state, meeting_view, parse_include, require_auth, require_auth_or_internal, require_session, save_upload
 
 _PREFIX = "/api/v1/meetings"
 authed = APIRouter(prefix=_PREFIX, tags=["meetings"], dependencies=[Depends(require_auth)])
@@ -44,9 +44,15 @@ class PatchMeeting(BaseModel):
 
 class GenerateNotes(BaseModel):
     template_id: str | None = None
+    version: str | None = None
 
 
-class SaveNotes(BaseModel):
+class ReviewNotes(BaseModel, extra="forbid"):
+    version: str
+    markdown: str
+
+
+class SaveNotes(BaseModel, extra="forbid"):
     markdown: str
     source: Literal["agent", "user", "llm"] = "user"
 
@@ -238,14 +244,45 @@ def _sse_segment(seg: dict[str, Any]) -> dict[str, str]:
 
 @authed.post("/{meeting_id}/notes/generate")
 async def generate_notes(
-    meeting_id: str, body: GenerateNotes | None = None, state: AppState = Depends(get_state)
+    meeting_id: str, request: Request, response: Response, body: GenerateNotes | None = None,
+    state: AppState = Depends(get_state),
 ) -> dict[str, Any]:
-    markdown = await state.notes.generate(meeting_id, body.template_id if body else None)
-    return {"markdown": markdown, "source": "llm"}
+    body = body or GenerateNotes()
+    if body.version is not None:
+        require_session(request)  # replacing a draft discards the prior one
+    response.headers["Cache-Control"] = "no-store"
+    return await state.notes.generate_draft(meeting_id, body.template_id, version=body.version)
+
+
+@authed.get("/{meeting_id}/notes/draft")
+def get_draft(meeting_id: str, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"draft": state.meetings.note_draft(meeting_id), "auto_notes": state.config.auto_notes and state.config.llm_enabled}
+
+
+@authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
+def edit_draft(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return state.meetings.edit_draft(meeting_id, body.version, body.markdown)
+
+
+@authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
+def discard_draft(meeting_id: str, version: str, state: AppState = Depends(get_state)) -> Response:
+    state.meetings.discard_draft(meeting_id, version)
+    return Response(status_code=204)
+
+
+@authed.post("/{meeting_id}/notes/draft/publish", dependencies=[Depends(require_session)])
+def publish_draft(meeting_id: str, body: ReviewNotes, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    state.meetings.publish_draft(meeting_id, body.version, body.markdown)
+    return meeting_view(state, state.meetings.require(meeting_id), ["notes"])
 
 
 @authed.put("/{meeting_id}/notes")
-def save_notes(meeting_id: str, body: SaveNotes, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def save_notes(meeting_id: str, body: SaveNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    if body.source == "llm":
+        response.headers["Cache-Control"] = "no-store"
+        return state.meetings.store_draft(state.meetings.notes_snapshot(meeting_id), body.markdown)
     state.meetings.save_notes(meeting_id, body.markdown, body.source)
     return meeting_view(state, state.meetings.require(meeting_id), ["notes"])
 

@@ -138,6 +138,24 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX jobs_status ON jobs(status);
     """,
+    """
+    -- Existing ai_notes_md (including source 'llm') stays published. This
+    -- revision protects in-flight generation, not a person's finished draft.
+    ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
+    CREATE TABLE note_drafts (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        version TEXT NOT NULL,
+        stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
+        markdown TEXT NOT NULL CHECK(length(trim(markdown)) > 0)
+    );
+    -- Even a writer outside the normal review path must invalidate a draft
+    -- based on a different publication. Reloading must not make it current.
+    CREATE TRIGGER published_notes_changed AFTER UPDATE OF ai_notes_md, ai_notes_source ON meetings
+    WHEN NEW.ai_notes_md IS NOT OLD.ai_notes_md OR NEW.ai_notes_source IS NOT OLD.ai_notes_source
+    BEGIN
+        UPDATE note_drafts SET stale=1 WHERE meeting_id=NEW.id;
+    END;
+    """,
 ]
 
 
@@ -196,11 +214,13 @@ class Database:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # COMMIT itself can fail and leave tentative writes visible on
+                # our shared connection. Some I/O errors already rolled back.
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

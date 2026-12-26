@@ -1,12 +1,12 @@
 // Meeting page: notes with citations, a windowed transcript, synced audio, speakers, Ask Quill and actions.
 import { api, listOf, eventsUrl, isMissing, isNoLlm } from '../api.js'
-import { h, icon, fmtDate, fmtDuration, fmtClock, toast, copyText, saveBlob, slug, confirmDialog, menu, notice, tabList, busy, getPref, fill, clear } from '../util.js'
+import { h, icon, fmtDate, fmtDuration, fmtClock, toast, copyText, saveBlob, slug, confirmDialog, menu, notice, tabList, getPref, fill, clear, debounce } from '../util.js'
 import { mdElement } from '../md.js'
 import { normalizeSegment } from '../components/transcriptList.js'
 import { createTranscriptPanel } from '../components/transcriptPanel.js'
 import { createPlayer } from '../components/player.js'
 import { createChat } from '../components/chat.js'
-import { createNotesBox } from '../components/notesBox.js'
+import { createNotesArea, createNotesBox } from '../components/notesBox.js'
 import { loadSegments } from '../segments.js'
 import { createSpeakersPanel } from '../components/speakersPanel.js'
 import { openShare, openFollowUp, openSend } from '../components/meetingDialogs.js'
@@ -39,6 +39,12 @@ export function render(root, route, app) {
   let highlights = []
   let follow = true
   let notesGenError = null
+  const draftPath = `/meetings/${enc}/notes/draft`
+  const editor = createNotesArea('AI draft')
+  let draft = null
+  let draftTimer = null
+  let notesBusy = false
+  let draftRequest = 0
   const seekTo0 = route.query.t !== undefined ? Number(route.query.t) : null
   const sel = { a: 'notes', b: 'transcript', n: 'notes' }
 
@@ -121,6 +127,7 @@ export function render(root, route, app) {
       lastStatus = m.status
       paintHeader()
       if (!keepNotes) notesBox.set(m.user_notes_md)
+      if (first || statusChanged) loadDraft()
       paintAi()
       if (first || statusChanged || transcript) { await loadTranscript(); paintAi() }
       paintSpeakers()
@@ -250,30 +257,170 @@ export function render(root, route, app) {
   }
 
   // ---------- notes
+  const saveState = h('div', { class: 'small muted', 'aria-live': 'polite' })
+  const save = h('button', { class: 'btn primary', type: 'button', onclick: () => changeDraft('publish') }, 'Save reviewed notes')
+  const autosave = debounce(flushDraft, 800)
+  let saving = null
+  let saveError = null
+  const dirty = () => draft && editor.value.trim() && editor.value !== draft.markdown
+
+  function updateSave() {
+    if (!draft) return
+    editor.readOnly = notesBusy || draft.stale
+    save.disabled = editor.readOnly || !editor.value.trim()
+    if (saveError) fill(saveState, saveError)
+    else if (!editor.value.trim()) saveState.textContent = 'Empty edit not saved. The last draft is kept.'
+    else if (saving) saveState.textContent = 'Saving private draft…'
+    else if (dirty()) saveState.textContent = 'Unsaved draft edits'
+    else saveState.textContent = 'Draft saved · not published'
+  }
+
+  function failedSave(e) {
+    const conflict = e.code === 'notes_conflict'
+    if (conflict) draft.stale = true
+    const help = conflict ? 'Then check the latest draft.' : e.status === 401 ? 'Sign in in another tab, then retry.' : 'Check your connection and retry.'
+    saveError = notice('error', `Your edits are not saved. Copy them somewhere private before you reload. ${help} `,
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { editor.focus(); editor.select() } }, 'Select my edits'),
+      !conflict && h('button', { class: 'btn sm', type: 'button', onclick: flushDraft }, 'Retry draft save'))
+  }
+
+  // Never write two versions at once. An acknowledgement advances the version,
+  // not the textarea: the reviewer may already have typed the next correction.
+  async function saveEdits() {
+    try {
+      while (dirty() && !notesBusy && !draft.stale) {
+        const body = { version: draft.version, markdown: editor.value }
+        draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+      }
+    } catch (e) {
+      autosave.cancel()
+      failedSave(e)
+    } finally {
+      saving = null
+      updateSave()
+    }
+  }
+
+  function flushDraft() {
+    autosave.cancel()
+    if (saving || notesBusy || !dirty() || draft.stale) return saving
+    saveError = null
+    saving = saveEdits()
+    updateSave()
+    return saving
+  }
+
+  editor.oninput = () => { saveError = null; updateSave(); autosave() }
+  app.beforeLeave = async () => {
+    if (saveError && dirty()) return confirmDialog({ title: 'Leave without saving?',
+      body: 'Your edits are not saved. Copy them somewhere private before you leave.', confirm: 'Leave without saving', danger: true })
+    await flushDraft()
+    if (!dirty()) return true
+    select('notes')
+    saveState.scrollIntoView({ block: 'nearest' })
+    return false
+  }
+  function saveWhenHidden() { if (document.hidden) flushDraft() }
+  function warnBeforeLosingEdits(event) {
+    if (!dirty() && !saving) return
+    flushDraft()
+    event.preventDefault()
+    event.returnValue = true
+  }
+  document.addEventListener('visibilitychange', saveWhenHidden)
+  window.addEventListener('pagehide', flushDraft)
+  window.addEventListener('beforeunload', warnBeforeLosingEdits)
+
+  async function loadDraft() {
+    if (draft || notesBusy || !alive) return
+    const request = ++draftRequest
+    try {
+      const res = await api.get(draftPath)
+      if (!alive || request !== draftRequest) return
+      if (res.draft) {
+        draft = res.draft
+        editor.value = draft.markdown
+        paintAi()
+      } else if (res.auto_notes && m.status === 'ready' && !m.ai_notes_md) {
+        // Auto generation can finish after transcript.ready. Drafts have no public events.
+        clearTimeout(draftTimer)
+        draftTimer = setTimeout(loadDraft, 10000)
+      }
+    } catch (e) {
+      if (alive && request === draftRequest) toast(`Could not load the draft: ${e.message}`, 'error')
+    }
+  }
+
   function paintAi() {
     const ready = m.status === 'ready'
     const hasNotes = !!(m.ai_notes_md && m.ai_notes_md.trim())
     const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' }, templates.map((t) => h('option', { value: t.id }, t.name)))
-    const btn = h('button', { class: `btn ${hasNotes ? '' : 'primary'}`, type: 'button', disabled: !ready || !templates.length || !tp.list.items.length, onclick: () => generate(sel2, btn) }, icon('sparkle'), hasNotes ? 'Regenerate' : 'Generate notes')
-    fill(aiHead, h('h2', null, 'Notes'), m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null, h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
+    const btn = h('button', { class: `btn ${hasNotes || draft ? '' : 'primary'}`, type: 'button',
+      disabled: notesBusy || !ready || !templates.length || !tp.list.items.length, onclick: () => changeDraft('generate', sel2.value) },
+    icon('sparkle'), notesBusy ? 'Working…' : draft ? 'Replace draft' : hasNotes ? 'Regenerate' : 'Generate notes')
+    fill(aiHead, h('h2', null, 'Notes'), h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
       hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
     fill(aiBody, notesGenError || '')
-    if (hasNotes) aiBody.append(mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
-    else if (!notesGenError) aiBody.append(empty(ready ? 'No notes yet' : 'Notes come after the transcript', ready ? 'Pick a template and generate notes, or let your agent write them over MCP with save_notes.' : 'Once the transcript is ready you can generate notes here.'))
+    if (draft) {
+      updateSave()
+      aiBody.append(h('section', { class: 'stack draft-review' },
+        h('h3', null, 'AI draft — check against the transcript'),
+        draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
+          : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'), editor, saveState,
+        h('span', { class: 'small' }, 'Save reviewed notes publishes the text above, updates Actions and sends it to active destinations. Existing share links will show it.'),
+        h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
+    }
+    if (hasNotes) aiBody.append(h('h3', null, 'Published notes ', m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null),
+      mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
+    else if (!draft && !notesGenError) aiBody.append(empty(ready ? 'No notes yet' : 'Notes come after the transcript', ready ? 'Pick a template to make an AI draft for review.' : 'Once the transcript is ready you can generate notes here.'))
   }
 
-  async function generate(sel2, btn) {
-    busy(btn, true, 'Generating')
+  async function changeDraft(action, template) {
+    if (notesBusy) return
+    if (draft && action !== 'publish') {
+      const label = action === 'discard' ? 'Discard draft' : 'Replace draft'
+      if (!await confirmDialog({ title: `${label}?`, body: 'You will lose the current draft and your edits. Published notes will not change.', confirm: label, danger: true })) return
+    }
+    autosave.cancel()
+    ++draftRequest
+    notesBusy = true
     notesGenError = null
+    paintAi()
     try {
-      await api.post(`/meetings/${enc}/notes/generate`, { template_id: sel2.value || undefined })
-      toast('Notes generated', 'ok', 2200)
-      await load({ keepNotes: true })
-      loadActions()
-      select('notes')
+      // Finish an earlier PATCH before using its new version. A queued edit
+      // needs no extra write: publish takes the text on screen directly.
+      if (saving) {
+        await saving
+        if (saveError) return
+      }
+      const version = draft?.version
+      if (action === 'generate') {
+        draft = await api.post(`/meetings/${enc}/notes/generate`, { template_id: template || undefined, version }, { quiet401: !!draft })
+        editor.value = draft.markdown
+        if (alive) select('notes')
+      } else {
+        if (action === 'publish') {
+          await api.post(`${draftPath}/publish`, { version, markdown: editor.value }, { quiet401: true })
+          if (alive) { toast('Reviewed notes published', 'ok'); await load({ keepNotes: true }); loadActions() }
+        } else await api.del(draftPath, { query: { version }, quiet401: true })
+        draft = null
+        editor.value = ''
+      }
+      saveError = null
     } catch (e) {
-      notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
-      paintAi()
+      if (draft && e.code === 'notes_conflict') {
+        failedSave(e)
+      } else {
+        notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
+        if (dirty()) autosave()
+      }
+    } finally {
+      notesBusy = false
+      if (alive) {
+        paintAi()
+        const error = saveError || notesGenError
+        error?.scrollIntoView({ block: 'nearest' })
+      }
     }
   }
 
@@ -342,8 +489,13 @@ export function render(root, route, app) {
 
   return () => {
     alive = false
+    autosave.cancel()
+    document.removeEventListener('visibilitychange', saveWhenHidden)
+    window.removeEventListener('pagehide', flushDraft)
+    window.removeEventListener('beforeunload', warnBeforeLosingEdits)
     closeEvents()
     clearInterval(botTimer); clearInterval(pollTimer)
+    clearTimeout(draftTimer)
     notesBox.flush()
     tp.destroy(); chat.destroy()
     if (player) player.destroy()

@@ -69,6 +69,9 @@
 .pane-body { padding: 4px 18px 20px; }
 .notes-area { flex: 1; min-height: 240px; width: 100%; border: 0; resize: none; padding: 4px 16px 16px; background: transparent; line-height: 1.6; font-size: 15.5px; }
 .notes-area:focus-visible { outline: 0; }
+.draft-review { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.draft-review .notes-area { border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 10px; font-size: 16px; resize: vertical; }
+.draft-review .notes-area:focus-visible { outline: 2px solid var(--accent); }
 .mcol > .tabs { padding: 0 8px; flex: none; }
 .strip-n { margin: 0 24px; flex: none; }
 .lbl { display: inline; }

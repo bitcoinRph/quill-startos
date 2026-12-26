@@ -11,13 +11,14 @@ import asyncio
 import base64
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
 from . import transcripts
 from .config import Config
 from .db import Database, fts_query
-from .errors import bad_request, not_found
+from .errors import ApiError, bad_request, conflict, not_found
 from .events import EventBus
 from .folders import Folders
 from .hooks import Hooks
@@ -142,6 +143,7 @@ class MeetingService:
             sets["title"] = title
         if fields.get("user_notes_md") is not None:
             sets["user_notes_md"] = str(fields["user_notes_md"])
+            sets["notes_revision"] = new_id("rev")
         if fields.get("attendees") is not None:
             sets["attendees_json"] = json.dumps(normalize_attendees(fields["attendees"]))
         if fields.get("calendar_url") is not None:
@@ -177,7 +179,7 @@ class MeetingService:
                     "label=CASE WHEN label=? THEN ? ELSE label END WHERE meeting_id=?",
                     (old, new, old, new, row["id"]),
                 )
-            self._set(row["id"], {})
+            self._set(row["id"], {"notes_revision": new_id("rev")})
         if row["status"] == "ready":
             self.write_files(row["id"])
         return self.require(row["id"])
@@ -463,6 +465,8 @@ class MeetingService:
         if self.hooks is not None and filter_text:
             ordered = [{**s, "text": self.hooks.filter("segment.text", s["text"], meeting_id)} for s in ordered]
         with self.db.transaction():
+            self._advance_revision(meeting_id)
+            self.db.execute("UPDATE note_drafts SET stale=1 WHERE meeting_id=?", (meeting_id,))
             self.db.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
             for seq, s in enumerate(ordered, start=1):
                 words = s.get("words")
@@ -571,20 +575,117 @@ class MeetingService:
             tracks=tracks,
         )
         if row["ai_notes_md"]:
-            atomic_write(directory / "notes.md", row["ai_notes_md"])
+            self._sync_published_file(row["id"])
         if row["user_notes_md"]:
             atomic_write(directory / "user-notes.md", row["user_notes_md"])
 
     # --- notes ---
 
-    def save_notes(self, meeting_id: str, markdown: str, source: str) -> bool:
-        """Store AI notes; returns True when these are the first notes (``note.generated``)."""
-        if source not in ("agent", "user", "llm"):
+    def _sync_published_file(self, meeting_id: str) -> None:
+        # A transcript rewrite can overlap a review. Re-read under the same
+        # lock as publication so an older snapshot can't overwrite the file.
+        with self.db.transaction():
+            row = self.row(meeting_id)
+            if row is None:
+                return
+            path = self.session_path(row) / "notes.md"
+            if row["ai_notes_md"]:
+                atomic_write(path, row["ai_notes_md"])
+            else:
+                path.unlink(missing_ok=True)
+
+    def _advance_revision(self, meeting_id: str) -> None:
+        self.db.execute("UPDATE meetings SET notes_revision=? WHERE id=?", (new_id("rev"), meeting_id))
+
+    def note_draft(self, meeting_id: str) -> Row | None:
+        mid = self.require(meeting_id)["id"]
+        draft = self.db.one("SELECT markdown, version, stale FROM note_drafts WHERE meeting_id=?", (mid,))
+        if draft is None:
+            return None
+        return {**draft, "stale": bool(draft["stale"]), "status": "draft", "source": "llm"}
+
+    def notes_snapshot(self, meeting_id: str, version: str | None = None, *, require_fresh: bool = False) -> Row:
+        """None expects no draft. A stale draft may be replaced or discarded, not edited or published."""
+        with self.db.transaction():
+            row = self.require(meeting_id)
+            draft = self.db.one("SELECT version, stale FROM note_drafts WHERE meeting_id=?", (row["id"],))
+            if (draft["version"] if draft else None) != version:
+                raise conflict("Notes changed. Copy your edits before reloading the current draft.", "notes_conflict")
+            if require_fresh and draft and draft["stale"]:
+                raise conflict("This draft is out of date. Replace or discard it.", "notes_conflict")
+            return row
+
+    def store_draft(self, snapshot: Row, markdown: str) -> Row:
+        """Compare after model I/O. Never put draft text in the session directory or event bus."""
+        if not markdown.strip():
+            raise bad_request("The draft cannot be empty.")
+        mid = snapshot["id"]
+        try:
+            with self.db.transaction():
+                current = self.require(mid)
+                inputs = ("notes_revision", "status", "ai_notes_md", "ai_notes_source")
+                if any(current[key] != snapshot[key] for key in inputs):
+                    raise conflict("Notes changed during generation. Reload and try again.", "notes_conflict")
+                version = new_id("drf")
+                self.db.execute(
+                    "INSERT INTO note_drafts(meeting_id, version, markdown) VALUES (?,?,?) "
+                    "ON CONFLICT(meeting_id) DO UPDATE SET version=excluded.version, markdown=excluded.markdown, stale=0",
+                    (mid, version, markdown),
+                )
+                self._advance_revision(mid)
+        except sqlite3.Error:
+            raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
+        return {"status": "draft", "source": "llm", "version": version, "markdown": markdown, "stale": False}
+
+    def edit_draft(self, meeting_id: str, version: str, markdown: str) -> Row:
+        # Check the version and rotate it under the same write lock. Like a
+        # replacement, an edit must also invalidate any model call in flight.
+        with self.db.transaction():
+            snapshot = self.notes_snapshot(meeting_id, version, require_fresh=True)
+            return self.store_draft(snapshot, markdown)
+
+    def discard_draft(self, meeting_id: str, version: str) -> None:
+        with self.db.transaction():
+            row = self.notes_snapshot(meeting_id, version)
+            self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
+            self._advance_revision(row["id"])
+
+    def save_notes(self, meeting_id: str, markdown: str, source: str, *, title: str = "") -> bool:
+        """Only independent user/agent writes can publish without a reviewed version."""
+        if source == "llm":
+            self.store_draft(self.notes_snapshot(meeting_id), markdown)
+            return False
+        if source not in ("agent", "user"):
             raise bad_request("source must be agent, user or llm")
-        row = self.require(meeting_id)
-        first = not row["ai_notes_md"]
-        self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source})
-        atomic_write(self.session_path(row) / "notes.md", markdown)
+        return self._publish_notes(meeting_id, markdown, source, title=title)
+
+    def publish_draft(self, meeting_id: str, version: str, markdown: str) -> None:
+        if not version or not markdown.strip():
+            raise bad_request("Review the current draft and enter notes before saving.")
+        self._publish_notes(meeting_id, markdown, "llm", version=version)
+
+    def _publish_notes(self, meeting_id: str, markdown: str, source: str, *, version: str | None = None,
+                       title: str = "") -> bool:
+        mirrored = False
+        try:
+            with self.db.transaction():
+                row = self.notes_snapshot(meeting_id, version, require_fresh=True)
+                first = not row["ai_notes_md"]
+                if version is not None:
+                    self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
+                if title:
+                    self.update(row["id"], title=title)
+                self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source, "notes_revision": new_id("rev")})
+                atomic_write(self.session_path(row) / "notes.md", markdown)
+                mirrored = True
+        except (OSError, sqlite3.Error):
+            if mirrored:  # SQLite failed to commit after the atomic rename.
+                try:
+                    self._sync_published_file(meeting_id)
+                except (OSError, sqlite3.Error):
+                    log.error("Could not restore the published notes file after a failed commit")
+            raise ApiError(500, "notes_save_failed", "Could not save notes. Check storage and try again.") from None
+        # Consuming the version and updating published notes committed together.
         self.bus.publish(row["id"], {"type": "notes", "source": source})
         self.emit("notes.ready", row["id"], source=source, first_notes=first)
         return first

@@ -30,6 +30,7 @@ let main = null
 let navEls = {}
 let recPills = []
 let token = 0
+let activeHash = location.hash
 
 export function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '')
@@ -44,10 +45,13 @@ const app = {
   setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
   go(hash) { location.hash = hash },
   setKeys: setPageKeys,
+  beforeLeave: null,
 }
 
 async function signOut() {
   if (recorder.active && !await confirmDialog({ title: 'Sign out?', body: 'A recording is running. Signing out stops it from being saved.', confirm: 'Sign out', danger: true })) return
+  if (app.beforeLeave && !await app.beforeLeave()) return
+  app.beforeLeave = null
   try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { /* cookie may already be gone */ }
   location.hash = '#/signin'
 }
@@ -171,6 +175,15 @@ onUnauthorized(() => {
 
 async function route() {
   const mine = ++token
+  // Hash navigation does not fire beforeunload. Keep the editor mounted until
+  // the server acknowledges the last edit, even on Back or a keyboard shortcut.
+  if (app.beforeLeave) {
+    const leave = await app.beforeLeave()
+    if (mine !== token) return
+    if (!leave) { history.replaceState(null, '', activeHash); return }
+    app.beforeLeave = null
+  }
+  activeHash = location.hash
   if (cleanup) { try { cleanup() } catch (e) { console.warn(e) } cleanup = null }
   setPageKeys(null)
   const r = parseHash()
