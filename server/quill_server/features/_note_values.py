@@ -15,7 +15,8 @@ _START = _SMALL.keys() | _TENS.keys() | {'a', 'half', 'dozen', 'oh'}
 _MONEY = re.compile(r'[$£€]|\b(?:usd|dollars?|bucks?|price|costs?|rent|fee|budget|deposit|paid|pay|a month|per month)\b', re.I)
 _QUANTITY = re.compile(r'\b(?:cents?|percent|each|per|hours?|days?|minutes?|weeks?|months?|years?|people|staff|'
                        r'calls?|copies|orders?|boxes|items?|units?|seats?|pallets?|square|dozen|deadline|by|due|within)\b|%', re.I)
-_TOKEN = re.compile(r'\d{1,2}:[0-5]\d\b|\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?|[^\W\d_]+|[^\w\s-]')
+_TOKEN = re.compile(r'\d{1,2}:[0-5]\d\b|\d+(?:/\d+)+|\d+(?:\.\d{3})+,\d+|'
+                    r'\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?|[^\W\d_]+|[^\w\s-]')
 
 
 class Number(NamedTuple):
@@ -118,7 +119,9 @@ def numbers(text: str) -> list[Number]:
                 i += 1
                 if not raw.isascii() or raw.endswith(('st', 'nd', 'rd', 'th')):
                     continue
-                key = raw.replace(',', '')
+                if '/' in raw and raw != '1/2' or '.' in raw and ',' in raw.partition('.')[2]:
+                    continue
+                key = '0.5' if raw == '1/2' else raw.replace(',', '')
                 if '.' in key:
                     key = key.rstrip('0').rstrip('.')
                 elif ':' in key:
@@ -133,13 +136,17 @@ def numbers(text: str) -> list[Number]:
         if words[i] in ('%', 'percent', 'dollars', 'usd'):
             b = matches[i].end()
         context = text[max(0, a - 30):b + 25]
-        money = (_MONEY.search(context) or (raw in _START and words[i - 1] == 'hundred' and
-                                             _MONEY.search(text[max(0, a - 65):a])))
+        # Prefer the adjacent unit over a nearby price ("3 seats at $100").
+        direct = text[a] in '€£$' or words[i] in ('dollar', 'dollars', 'usd', 'bucks')
+        quantity = _QUANTITY.fullmatch(words[i]) or words[i] == '%' or words[i].endswith('s')
+        money = direct or (not quantity and (_MONEY.search(context) or
+                           (words[i - 1] == 'hundred' and _MONEY.search(text[max(0, a - 65):a]))))
         display = ''
-        if money and words[i] not in ('%', 'percent', 'cents') and key.isdigit() and len(key) <= 9:
+        whole, dot, cents = key.partition('.')
+        if money and len(whole) <= 9 and whole.isdigit() and len(cents) <= 2:
             symbol = text[a] if text[a] in '€£' else '$'
-            display = f'{symbol}{int(key):,}'
-        elif (_QUANTITY.search(context) or (words[i].endswith('s') and len(words[i]) > 3)) and words[i] not in ('thing', 'hurts'):
+            display = f'{symbol}{int(whole):,}' + ('.' + cents.ljust(2, '0') if dot else '')
+        elif _QUANTITY.search(context) or (quantity and len(words[i]) > 3):
             display = key + ('%' if words[i] in ('%', 'percent') else '')
         out.append(Number(key, text[a:b], display))
     return out

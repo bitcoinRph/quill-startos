@@ -360,7 +360,7 @@ class Notes:
             except PromptTooLong:
                 shorter = True
             else:
-                text, warnings = repair(reply, times, marks, dates=dates, people=people)
+                text, warnings = repair(reply, times, marks, dates=dates, people=people, derive_due=True)
                 title = await self.suggest_title(row, lines)
                 return self.meetings.store_draft(row, text, warnings=warnings, title=title)
 
@@ -378,7 +378,7 @@ class Notes:
         offset = 0
         line_offset = 0
         for i, (group, reply) in enumerate(parts, 1):
-            text, issues = repair(reply, times, marks, dates=dates, people=people)
+            text, issues = repair(reply, times, marks, dates=dates, people=people, derive_due=True)
             if len(parts) > 1:
                 start, end = stamps[offset], stamps[offset + len(group) - 1]
                 text = f"# Part {i} ({_hour_minute(start)} to {_hour_minute(end)})\n\n{text}"

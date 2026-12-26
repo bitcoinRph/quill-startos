@@ -272,7 +272,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 warn('owner_unknown', owner or task[1], source)
 
         seen = set()
-        history = _HISTORY.search(body)
+        history = len(written.values) > 1 and _HISTORY.search(body)
         partial = set()
         if written.days:
             for j in near:
@@ -311,8 +311,14 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))
         if problem or len({d.words.lower() for d in exact_days if d.when}) > 1 and ' and ' in body.lower():
             warn('other_date_in_line', dates, segments[min(linked)], reason=problem or 'several')
-        elif due and add_dates and not _DUE.search(body) and not repaired[line]:
+        elif due and add_dates and not _DUE.search(body) and not repaired[line] - {'date_removed'}:
+            # An invitation's event date need not be the day to send it.
+            if 'invite' in written.terms and not any(_DEADLINE.search(segments[j]['text']) for j in linked):
+                continue
             lines[line - 1] = original + f' (due {due.isoformat()})'
+            if 'date_removed' in repaired[line]:
+                warnings = [w for w in warnings if not (w['line'] == line and w['kind'] == 'date_removed'
+                                                         and w['detail'] == due.isoformat())]
 
     left, more = ([], 0) if email else _omissions(segments, facts, used, mentioned, terms, digest)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

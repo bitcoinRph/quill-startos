@@ -33,10 +33,11 @@ def source_dates(*sources: str) -> set[str]:
     return {m[1] or m[2] for source in sources for m in _DATE.finditer(source)}
 
 
-def remove_unsupported_dates(text: str, dates: set[str], warn: Callable[[str, str], None] | None = None) -> str:
+def remove_unsupported_dates(text: str, dates: set[str], warn: Callable[[str, str], None] | None = None,
+                             *, derive_due: bool = False) -> str:
     def date(match):
         value = match[1] or match[2]
-        if value in dates:
+        if value in dates and not (derive_due and match[1]):
             return match[0]
         if warn:
             warn("date_removed", value)
@@ -46,7 +47,7 @@ def remove_unsupported_dates(text: str, dates: set[str], warn: Callable[[str, st
 
 
 def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, dates: set[str] | None = None,
-           people: Iterable[str] = ()
+           people: Iterable[str] = (), derive_due: bool = False
            ) -> tuple[str, list[dict[str, Any]]]:
     """Times are whole seconds, like the prompt. Keep duplicates: two speakers can start together."""
     starts = Counter(times)
@@ -80,7 +81,8 @@ def repair(reply: str, times: Iterable[int], marks: Iterable[int], *, dates: set
         return " ".join(fixed)
 
     for number, original in enumerate(reply.splitlines(), 1):
-        line = remove_unsupported_dates(_LINKS.sub(links, original), dates or set(), warn)
+        line = remove_unsupported_dates(_LINKS.sub(links, original), dates or set(), warn,
+                                        derive_due=derive_due and bool(_LINKS.search(original)))
         if line != original:
             line = re.sub(r"(?<=\S) +(?=[.,;!?])|(?<=\S) +(?= )", "", line).rstrip()
         indent = len(original) - len(original.lstrip())
