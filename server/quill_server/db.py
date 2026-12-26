@@ -205,11 +205,13 @@ class Database:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # COMMIT itself can fail and leave tentative writes visible on
+                # our shared connection. Some I/O errors already rolled back.
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

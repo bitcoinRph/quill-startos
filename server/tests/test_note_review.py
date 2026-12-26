@@ -353,3 +353,48 @@ def test_mcp_draft_cannot_be_resaved_as_agent(make_client):
     assert 'unverifiedtask' not in tools.get_meeting(mid)
     s.meetings.delete(mid)
     assert s.db.scalar('SELECT COUNT(*) FROM note_drafts') == 0
+
+
+def test_commit_failure_preserves_public_snapshot_and_review(make_client):
+    effects = Effects()
+    c = make_client(notes_client=FakeLlm(DRAFT).client(), webhook_client=effects.client, **LLM)
+    s = state_of(c)
+    mid = seed_meeting(c, WORDS)
+    path = f'/api/v1/meetings/{mid}/notes'
+    login(c)
+    assert c.put(path, json={'markdown': 'Previous'}).is_success
+    c.portal.call(s.hooks.drain)
+    effects.watch(s)
+    draft = c.post(path + '/generate', json={}).json()
+    # Fail COMMIT itself, after the session file was written. SQLite leaves the transaction open.
+    s.db.execute('CREATE TABLE late_error (id TEXT REFERENCES meetings(id) DEFERRABLE INITIALLY DEFERRED)')
+    s.db.execute("CREATE TRIGGER late_failure AFTER UPDATE OF ai_notes_md ON meetings "
+                 "BEGIN INSERT INTO late_error VALUES ('missing'); END")
+    try:
+        r = c.post(path + '/draft/publish', json={'version': draft['version'], 'markdown': REVIEWED})
+        assert r.status_code == 500
+        c.portal.call(s.hooks.drain)
+        effects.silent()
+        row = s.meetings.require(mid)
+        assert row['ai_notes_md'] == 'Previous'
+        assert (s.meetings.session_path(row) / 'notes.md').read_text() == 'Previous'
+        assert c.get(path + '/draft').json()['draft'] == draft
+        assert c.get('/api/v1/actions').json()['actions'] == []
+    finally:
+        if s.db._conn.in_transaction:
+            s.db.execute('ROLLBACK')
+
+
+def test_export_uses_committed_notes_even_if_session_mirror_is_ahead(make_client):
+    c = make_client(notes_client=FakeLlm(DRAFT).client(), **LLM)
+    s = state_of(c)
+    mid = seed_meeting(c, WORDS)
+    path = f'/api/v1/meetings/{mid}/notes'
+    assert c.put(path, json={'markdown': 'Previous'}).is_success
+    assert c.post(path + '/generate', json={}).is_success
+    # Simulate a crash between the file rename and SQLite commit.
+    directory = s.meetings.session_path(s.meetings.require(mid))
+    (directory / 'notes.md').write_text(DRAFT)
+    with ZipFile(BytesIO(c.get('/api/v1/export').content)) as archive:
+        notes = [archive.read(n) for n in archive.namelist() if n.endswith('/notes.md')]
+        assert notes == [b'Previous']

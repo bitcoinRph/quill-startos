@@ -574,11 +574,24 @@ class MeetingService:
             tracks=tracks,
         )
         if row["ai_notes_md"]:
-            atomic_write(directory / "notes.md", row["ai_notes_md"])
+            self._sync_published_file(row["id"])
         if row["user_notes_md"]:
             atomic_write(directory / "user-notes.md", row["user_notes_md"])
 
     # --- notes ---
+
+    def _sync_published_file(self, meeting_id: str) -> None:
+        # A transcript rewrite can overlap a review. Re-read under the same
+        # lock as publication so an older snapshot can't overwrite the file.
+        with self.db.transaction():
+            row = self.row(meeting_id)
+            if row is None:
+                return
+            path = self.session_path(row) / "notes.md"
+            if row["ai_notes_md"]:
+                atomic_write(path, row["ai_notes_md"])
+            else:
+                path.unlink(missing_ok=True)
 
     def _advance_revision(self, meeting_id: str) -> str:
         revision = new_id("rev")
@@ -642,6 +655,7 @@ class MeetingService:
 
     def _publish_notes(self, meeting_id: str, markdown: str, source: str, *, version: str | None = None,
                        title: str = "") -> bool:
+        mirrored = False
         try:
             with self.db.transaction():
                 row = self.notes_snapshot(meeting_id, version)
@@ -652,7 +666,13 @@ class MeetingService:
                     self.update(row["id"], title=title)
                 self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source, "notes_revision": new_id("rev")})
                 atomic_write(self.session_path(row) / "notes.md", markdown)
+                mirrored = True
         except (OSError, sqlite3.Error):
+            if mirrored:  # SQLite failed to commit after the atomic rename.
+                try:
+                    self._sync_published_file(meeting_id)
+                except (OSError, sqlite3.Error):
+                    log.error("Could not restore the published notes file after a failed commit")
             raise ApiError(500, "notes_save_failed", "Could not save notes. Check storage and try again.") from None
         # Consuming the version and updating published notes committed together.
         self.bus.publish(row["id"], {"type": "notes", "source": source})
