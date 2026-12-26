@@ -139,6 +139,7 @@ def test_phone_review_keeps_edits(tmp_path, conflict):
         page.set_default_timeout(6000)
         assert page.request.post(str(client.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
         page.goto(f'{client.base_url}/#/meetings/{mid}')
+        page.get_by_role('button', name='Edit as text').click()
         editor = page.get_by_role('textbox', name='AI draft')
         editor.fill(REVIEWED)
         if conflict:

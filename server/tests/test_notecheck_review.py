@@ -155,7 +155,8 @@ def test_real_editor_repaints_checks_without_resetting_selection(tmp_path):
         page = browser.new_page(service_workers='block')
         assert page.request.post(str(c.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
         page.goto(f'{c.base_url}/#/meetings/{mid}')
-        items = page.locator('.draft-review li')
+        page.get_by_role('button', name='Edit as text').click()
+        items = page.locator('.draft-review .draft-checks li')
         expect(items).to_have_count(2)
         expect(items.last).to_contain_text('<img src=x>')
         expect(items.locator('img')).to_have_count(0)

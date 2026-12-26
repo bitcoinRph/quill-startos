@@ -89,7 +89,8 @@ def test_warnings_are_text_above_editor_and_replacement_resets_evidence(tmp_path
         page = browser.new_page(service_workers="block")
         assert page.request.post(str(c.base_url) + "/api/v1/auth/login", data={"password": ADMIN}).ok
         page.goto(f"{c.base_url}/#/meetings/{mid}")
-        item = page.locator(".draft-review li")
+        page.get_by_role('button', name='Edit as text').click()
+        item = page.locator(".draft-review .draft-checks li")
         expect(item).to_contain_text("warningcanary <img src=x>")
         expect(item.locator("img")).to_have_count(0)
         assert item.bounding_box()["y"] < page.get_by_role("textbox", name="AI draft").bounding_box()["y"]

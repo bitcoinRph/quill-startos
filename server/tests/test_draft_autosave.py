@@ -81,6 +81,7 @@ def review_page(pending_review):
         page.set_default_timeout(5000)
         assert page.request.post(str(client.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
         page.goto(f'{client.base_url}/#/meetings/{mid}')
+        page.get_by_role('button', name='Edit as text').click()
         editor = page.get_by_role('textbox', name='AI draft')
         expect(editor).to_have_value(DRAFT)
         yield page, editor
@@ -94,10 +95,12 @@ def test_sidebar_click_inside_debounce_and_reload(review_page, pending_review):
     page.get_by_role('link', name='Meetings', exact=True).click()
     expect(editor).to_have_count(0)
     page.go_back()
+    page.get_by_role('button', name='Edit as text').click()
     expect(editor).to_have_value(REVIEWED)
     editor.fill('Last correction')
     expect(page.get_by_text('Draft saved · not published', exact=True)).to_be_visible()
     page.reload()
+    page.get_by_role('button', name='Edit as text').click()
     expect(editor).to_have_value('Last correction')
     editor.fill('   ')
     expect(page.get_by_text('Empty edit not saved. The last draft is kept.')).to_be_visible()
@@ -111,6 +114,7 @@ def test_reload_inside_debounce(review_page):
     editor.fill(REVIEWED)
     page.once('dialog', lambda dialog: dialog.accept())
     page.reload()
+    page.get_by_role('button', name='Edit as text').click()
     expect(editor).to_have_value(REVIEWED)
 
 
@@ -174,6 +178,7 @@ def test_two_tabs_and_stale_review(review_page, pending_review):
     c, s, mid, path, effects = pending_review
     other = page.context.new_page()
     other.goto(page.url)
+    other.get_by_role('button', name='Edit as text').click()
     second = other.get_by_role('textbox', name='AI draft')
     expect(second).to_have_value(DRAFT)
     editor.fill(REVIEWED)
@@ -185,6 +190,7 @@ def test_two_tabs_and_stale_review(review_page, pending_review):
     assert c.get(path).json()['draft']['markdown'] == REVIEWED
     replace_transcript(s, mid)
     page.reload()
+    page.get_by_role('button', name='Edit as text').click()
     expect(editor).to_have_value(REVIEWED)
     expect(editor).not_to_be_editable()
     editor.select_text()

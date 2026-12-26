@@ -246,6 +246,7 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
         assert page.request.post(str(c.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
         page.goto(f'{c.base_url}/#/meetings/{mid}')
         expect(page.get_by_text('AI draft — check against the transcript', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Edit as text').click()
         editor = page.get_by_role('textbox', name='AI draft')
         expect(editor).to_have_value(DRAFT)
         editor.fill(REVIEWED)
@@ -263,6 +264,7 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
         assert c.get(path + '?include=notes').json()['ai_notes_md'] == REVIEWED
         assert c.get('/api/v1/actions').json()['actions'][0]['text'] == 'Send the invite'
         page.get_by_role('button', name='Regenerate').click()
+        page.get_by_role('button', name='Edit as text').click()
         expect(editor).to_have_value(DRAFT)
         assert c.get(path + '?include=notes').json()['ai_notes_md'] == REVIEWED
         previous = c.get(draft).json()['draft']['version']
@@ -272,6 +274,7 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
             page.get_by_role('button', name=label).click()
             page.get_by_role('dialog').get_by_role('button', name=label).click()
             if label == 'Replace draft':
+                page.get_by_role('button', name='Edit as text').click()
                 expect(editor).to_have_value(DRAFT)
                 assert c.get(draft).json()['draft']['version'] != previous
         expect(editor).to_have_count(0)
