@@ -295,14 +295,13 @@ def _replacements(segments, facts):
     return retired, offers
 
 
-def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused, noted_days, lookup, obsolete):
+def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
     covered = set()
     by_time = {}
 
-    parts = list(claims.statements(rows, original, lookup))
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
     retired, offers = _replacements(segments, facts)
@@ -343,7 +342,7 @@ def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
-                if claims.unsafe(segment['text']):
+                if claims.unsafe(segment['text'], paired=bool(extra.get('earlier'))):
                     item['no_add'] = True
                 if said and (said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
@@ -402,16 +401,16 @@ def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused
     return top, len(seen) - len(top)
 
 
-def _obsolete(facts, segments, revisions):
+def _obsolete(parts, rows, revisions):
     """Index replaced values for both the checker and Add. Never retire a whole turn."""
     gone = defaultdict(dict)
     last = {}
     by_value = {}
-    for i, fact in enumerate(facts):
-        text = segments[i]['text']
-        if i and facts[i-1].numbers and claims.retracts(text):
-            prev = facts[i-1].numbers[-1]
-            gone[i-1].update(dict.fromkeys(set(prev.readings) - fact.values, i))
+    for pos, (i, segment, fact) in enumerate(parts):
+        text = segment['text']
+        if pos and parts[pos-1][2].numbers and claims.retracts(text):
+            j, _, prior = parts[pos-1]
+            gone[j].update(dict.fromkeys(set(prior.numbers[-1].readings) - fact.values, i))
         if not fact.values:
             continue
         denied = claims.denied(text, fact.numbers)
@@ -419,24 +418,26 @@ def _obsolete(facts, segments, revisions):
         denied.update(scaled_keys((n for n in fact.numbers if n.key in denied), fact.terms))
         for value in denied:
             gone[i][value] = i
-            j = by_value.get(value)
-            if (j is not None and i-j <= 2 and len(facts[j].numbers) == 1
-                    and (not claims.subject(fact) or claims.subject(fact) & claims.subject(facts[j])
+            if value not in by_value:
+                continue
+            j, prior = by_value[value]
+            if (i-j <= 2 and len(prior.numbers) == 1
+                    and (not claims.subject(fact) or claims.subject(fact) & claims.subject(prior)
                          or re.match(r'^no[,.!]', text, re.I))):
                 gone[j][value] = i
-        if claims.instructions(text):
+        if claims.instructions(rows[i]['text']):
             gone[i].update(dict.fromkeys(fact.values, i))
             continue
         topic = claims.subject(fact)
         current = fact.values - denied
-        by_value.update(dict.fromkeys(current, i))
+        by_value.update(dict.fromkeys(current, (i, fact)))
         for word in topic:
             if word in revisions and word in last and _REVISION.search(text):
-                j = last[word]
-                if len(facts[j].numbers) == 1 and current and facts[j].values.isdisjoint(current):
-                    gone[j].update(dict.fromkeys(facts[j].values, i))
+                j, prior = last[word]
+                if len(prior.numbers) == 1 and current and prior.values.isdisjoint(current):
+                    gone[j].update(dict.fromkeys(prior.values, i))
             if current:
-                last[word] = i
+                last[word] = i, fact
     return gone
 
 
@@ -579,7 +580,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     summaries, references = [], defaultdict(dict)
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
-    obsolete = _obsolete(facts, segments, revisions)
+    parts = list(claims.statements(segments, facts, lookup))
+    obsolete = _obsolete(parts, segments, revisions)
     old_days = _old_days(segments, facts)
     names = None
     for line, original in enumerate(lines, 1):
@@ -716,7 +718,12 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             warn('range_end', written.numbers[0].words)
         elif not past and not email and (task or written.values) and not missing:
             for i in linked:
-                if i in refused and (task or (written.values & facts[i].values) - facts[refused[i]].values):
+                if i not in refused:
+                    continue
+                previous = facts[i].numbers
+                j = refused[i]
+                accepted = facts[j].values - claims.denied(segments[j]['text'], facts[j].numbers)
+                if task or (previous and written.values.intersection(previous[-1].readings) - accepted):
                     warn('withdrawn', body, segments[refused[i]])
                     break
         if missing:
@@ -781,6 +788,6 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             item.update(related_line=other, related=lines[other-1][:200])
             if evidence:
                 item.update(_evidence(evidence))
-    left, more = ([], 0) if email else _omissions(segments, facts, used, mentioned, terms, digest,
-                                                 old_days, refused, noted_days, lookup, obsolete)
+    left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
+                                                 old_days, refused, noted_days, obsolete)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

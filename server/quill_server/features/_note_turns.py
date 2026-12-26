@@ -38,7 +38,8 @@ _HEDGE = re.compile(r"\b(?:if|unless|when|while|until|before|not|never|or|might|
                     r"last|was|were|had|already|yesterday|every|instead|but|for|during|since|then|"
                     r"regarding|about|scheduled|starting|won['’]t|can['’]t|away|out of town)\b", re.I)
 _BACK_OUT = re.compile(r"\b(?:no|not|out|away|unavailable|unable|can['’]t|cannot|won['’]t|instead|"
-                       r"scratch that|cancel|forget it|never mind|can you|could you)\b", re.I)
+                       r"scratch that|cancel|forget it|never mind|can you|could you|changed my mind|"
+                       r"decline|refuse|take that back|back out)\b", re.I)
 
 
 def commitment_sentences(name, linked, rows, facts, terms):
@@ -50,6 +51,15 @@ def commitment_sentences(name, linked, rows, facts, terms):
     pair = exchange(i, rows, facts, terms) if not own else None
     if not own and (pair != (i, i+1) or not matches(name, rows[i+1])):
         return
+    if not own:
+        answer = rows[i+1]['text'].strip()
+        if _HEDGE.search(answer) or _UNCLEAR.search(answer):
+            return
+        # A reply can start another promise using the very same verb.
+        rest = facts[i+1].terms - {w for d in facts[i+1].days for w in d.words.casefold().split()}
+        rest -= {'yes', 'sure', 'okay', 'fine', 'absolutely', 'agreed', 'course', 'will'}
+        if rest - terms or (rest and not terms <= rest and not re.search(r'\b(?:it|that|this|them)\b', answer, re.I)):
+            return
     end = i if own else i+1
     for j in range(i, min(len(rows), end+3)):
         if close(rows, end, j) and matches(name, rows[j]) and _BACK_OUT.search(rows[j]['text']):

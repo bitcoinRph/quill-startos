@@ -77,8 +77,9 @@ def statements(rows, facts, lookup):
             yield i, dict(row, text=part), local
 
 
-def unsafe(text):
-    return (instructions(text) or _CANCEL.search(text) or len(text) > 300 or '?' in text or
-            re.search(r'^(?:no[,.:]|maybe\b)|\b(?:could|can) (?:do|offer|include)\b', text, re.I) or
+def unsafe(text, *, paired=False):
+    return (instructions(text) or _CANCEL.search(text) or len(text) > 300 or
+            (not paired and ('?' in text or re.match(r'^maybe\b', text, re.I))) or
+            re.search(r'^no[,.:]|\b(?:could|can) (?:also )?(?:do|offer|include)\b', text, re.I) or
             re.search(r"\b(?:if|unless|not(?! more than)|no (?!more than|rush|problem)|never|won['’]t|"
                       r"sorry|correction|denied|isn['’]t|don['’]t|down from|up from)\b", text, re.I))

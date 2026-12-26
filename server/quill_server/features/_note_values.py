@@ -371,8 +371,11 @@ def join_numbers(segments):
         for n in numbers(joined):
             start = joined.find(n.words)
             if start < boundary and start + len(n.words) > boundary+1:
-                rows[i-1] = dict(left, text=a + ' ' + b)
-                rows[i] = dict(right, text='')
+                # Only carry the continuation sentence back to the first
+                # timestamp, never the speaker's next question or promise.
+                first, *rest = re.split(r'(?<=[.!?;])\s+', b, maxsplit=1)
+                rows[i-1] = dict(left, text=a + ' ' + first)
+                rows[i] = dict(right, text=rest[0] if rest else '')
                 break
     return rows
 
