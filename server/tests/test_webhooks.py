@@ -11,7 +11,7 @@ import httpx
 from quill_server.db import Database
 from quill_server.webhooks import RETRY_BACKOFF, Webhooks, new_secret, sign, verify
 
-from .conftest import seed_meeting, state_of, wait_for
+from .conftest import publish_agent, seed_meeting, state_of, wait_for
 
 
 def test_signature_is_standard_webhooks():
@@ -116,7 +116,7 @@ def test_events_are_delivered_to_native_endpoints(make_client):
     ep = client.post("/api/v1/webhooks", json={"url": "http://h/x", "events": ["notes.ready", "transcript.ready"]}).json()
     other = client.post("/api/v1/webhooks", json={"url": "http://h/y", "events": ["meeting.started"]}).json()
     mid = seed_meeting(client, [("me", 0, 1000, "hello")])
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "# Notes", "source": "agent"})
+    publish_agent(client, mid, "# Notes")
     assert wait_for(lambda: len(got) >= 2)
     types = sorted(b["type"] for _, b in got)
     assert types == ["notes.ready", "transcript.ready"]

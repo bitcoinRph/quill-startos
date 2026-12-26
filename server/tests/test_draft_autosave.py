@@ -10,7 +10,7 @@ from quill_server.errors import ApiError
 from quill_server.features.ask.context import ContextBuilder
 
 from .bot.botkit import chromium_path
-from .conftest import ADMIN
+from .conftest import ADMIN, use_key
 from .test_draft_versions import replace_transcript
 from .test_note_review import DRAFT, REVIEWED, WORDS, Effects, login, running
 
@@ -23,6 +23,7 @@ def pending_review(tmp_path):
         state.meetings.replace_segments(mid, [{'speaker': 'Jo', 'start_ms': 0, 'end_ms': 900, 'text': WORDS[0][-1]}])
         state.meetings.complete(mid, engine='fake', model='fixture')
         path = f'/api/v1/meetings/{mid}'
+        login(client)
         assert client.put(path + '/notes', json={'markdown': 'Published'}).is_success
         effects.watch(state)
         assert client.post(path + '/notes/generate', json={}).is_success
@@ -34,6 +35,7 @@ def test_edit_only_the_current_private_draft(pending_review):
     initial = c.get(path).json()['draft']
     snapshot = s.meetings.notes_snapshot(mid, initial['version'])
     body = {'version': initial['version'], 'markdown': REVIEWED + ' privateedit'}
+    use_key(c)
     assert c.patch(path, json=body).status_code == 401
     login(c)
     assert c.patch(path, json={**body, 'markdown': ' \n'}).status_code == 400

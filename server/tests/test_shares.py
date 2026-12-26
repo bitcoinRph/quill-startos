@@ -10,7 +10,7 @@ import pytest
 from quill_server.features import shares as shares_module
 from quill_server.util import iso
 
-from .conftest import seed_meeting, state_of
+from .conftest import publish_agent, seed_meeting, state_of, use_key
 
 PUBLIC = "/api/v1/public/shares/"
 ANON = {"Authorization": ""}
@@ -23,7 +23,8 @@ def shared(client):
     state.meetings.update(
         mid, user_notes_md="PRIVATE user note about Carl", attendees=[{"name": "Carl", "email": "carl@secret.example"}]
     )
-    state.meetings.save_notes(mid, "## Summary\nBudget approved.", "agent")
+    publish_agent(client, mid, "## Summary\nBudget approved.")
+    use_key(client)
     return client, mid
 
 

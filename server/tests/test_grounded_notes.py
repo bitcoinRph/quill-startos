@@ -9,11 +9,12 @@ import pytest
 from quill_server.notes import estimate_tokens
 from quill_server.transcripts import compact_line
 
-from .conftest import review_draft, seed_meeting, state_of, wait_for
+from .conftest import publish_agent, review_draft, seed_meeting, sign_in, state_of, wait_for
 from .llm_fake import LLM, FakeLlm
 
 
 def generate(client, mid, template="general"):
+    sign_in(client)
     return client.post(f"/api/v1/meetings/{mid}/notes/generate", json={"template_id": template})
 
 
@@ -41,6 +42,7 @@ def test_whole_requests_fit_and_each_part_reaches_the_write_up_in_order(make_cli
     mid = seed_meeting(client, segments)
     state = state_of(client)
     client.put("/api/v1/settings/ai.agent_brief", json={"value": "Brief " + "é" * 50})
+    sign_in(client)
     client.patch(f"/api/v1/meetings/{mid}", json={"attendees": ["Léa"], "user_notes_md": "Outline"})
     state.notes.extra_context.append(lambda _: "Marked item")
     assert generate(client, mid, "sales").status_code == 200
@@ -62,6 +64,7 @@ def test_short_call_cites_only_transcript_facts(make_client):
     fake = FakeLlm("- Quote tomorrow [0:00:03]\n- Private reminder")
     client = make_client(notes_client=fake.client(), **LLM)
     mid = seed_meeting(client, [("Bea", 3000, 63000, "Quote tomorrow, not Wednesday. " * 20)])
+    sign_in(client)
     client.patch(f"/api/v1/meetings/{mid}", json={"user_notes_md": "Private reminder"})
     assert generate(client, mid).status_code == 200
     body, = fake.requests
@@ -133,7 +136,7 @@ def test_failure_does_not_leak_or_replace_previous_notes(make_client, error, cap
 
     client = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), **LLM)
     mid = seed_meeting(client, [("A", 0, 60000, "private " * 80)])
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "keep", "source": "agent"})
+    publish_agent(client, mid, "keep")
     response = generate(client, mid)
     assert "private" not in caplog.text
     if error == "citation":
@@ -180,7 +183,7 @@ def test_failed_notes_file_write_rolls_back_database(make_client, monkeypatch):
     client = make_client(notes_client=fake.client(), **LLM)
     mid = seed_meeting(client, [("A", 0, 500, "hello " * 50)])
     meetings = state_of(client).meetings
-    meetings.save_notes(mid, "Original", "agent")
+    publish_agent(client, mid, "Original")
 
     def full_disk(path, data):
         raise OSError("private")

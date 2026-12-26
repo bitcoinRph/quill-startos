@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import threading
 
@@ -15,7 +16,8 @@ from quill_server.errors import ApiError
 from quill_server.features.llm import LlmService
 from quill_server.notes import BUILTIN_TEMPLATES, SYSTEM_PROMPT, clean_title
 
-from .conftest import seed_meeting, state_of, wait_for
+from .conftest import review_draft, seed_meeting, state_of, wait_for
+from .test_qa_import_paths import meta_naming
 from .llm_fake import LLM, FakeLlm, sse_body
 
 DEFAULT_TITLE = "Meeting 2026-12-19 10:00"
@@ -179,6 +181,12 @@ def titled(make_client, fake, **kw):
 
 def settle(client):
     client.portal.call(state_of(client).hooks.drain)
+    client.portal.call(state_of(client).meetings.drain_background)
+
+
+def accept(client, mid):
+    draft = state_of(client).meetings.note_draft(mid)
+    assert draft and review_draft(client, mid, draft).is_success
 
 
 def title_of(client, mid):
@@ -187,11 +195,13 @@ def title_of(client, mid):
 
 def test_a_default_title_becomes_an_ai_title_of_at_most_eight_words(make_client):
     fake = FakeLlm('"Acme renewal pricing and the contract end date for next year."\n')
-    client = titled(make_client, fake)
-    mid = seed_meeting(client, [("Ann", 0, 1000, "Let's talk about the Acme renewal.")], DEFAULT_TITLE)
+    client = titled(make_client, fake, auto_notes=True)
+    mid = seed_meeting(client, [("Ann", 0, 1000, "Let's talk about the Acme renewal. " * 10)], None)
     settle(client)
+    assert title_of(client, mid).startswith('Meeting ')
+    accept(client, mid)
     assert title_of(client, mid) == "Acme renewal pricing and the contract end date"
-    request = fake.requests[0]
+    request = fake.requests[-1]
     assert "Acme renewal" in FakeLlm.user_of(request) and "at most 8 words" in FakeLlm.system_of(request)
     state = state_of(client)
     assert "Acme renewal pricing" in (state.meetings.session_path(state.meetings.require(mid)) / "transcript.md").read_text()
@@ -210,6 +220,8 @@ def test_the_auto_title_never_overwrites_a_title_somebody_set(make_client):
     from quill_server.mcp_server import QuillTools
 
     QuillTools(state_of(client)).save_notes(created, "## Summary\nx", title="Agent chosen")
+    assert title_of(client, created).startswith('Meeting ')
+    accept(client, created)
     state = state_of(client)
     state.meetings.replace_segments(created, [{"track_id": "", "speaker": "Ann", "start_ms": 0, "end_ms": 900, "text": "hi"}])
     state.meetings.complete(created, engine="fake", model="m")
@@ -235,7 +247,7 @@ def test_a_rename_during_the_llm_call_wins(make_client):
         return row["id"]
 
     mid = state_box["mid"] = client.portal.call(make)
-    client.portal.call(state.notes.auto_title, mid)
+    client.portal.call(state.notes.suggest_title, state.meetings.require(mid), ['hi'])
     assert title_of(client, mid) == "My own name"
 
 
@@ -244,18 +256,31 @@ def test_no_title_without_an_llm_or_with_a_failing_one(client, make_client):
     settle(client)
     assert title_of(client, mid) == DEFAULT_TITLE
 
-    fake = FakeLlm()
-    fake.status = 500
-    broken = titled(make_client, fake)
-    mid2 = seed_meeting(broken, [("Ann", 0, 1000, "hello")], DEFAULT_TITLE)
+    def fail_title(body):
+        if FakeLlm.system_of(body).startswith('You title'):
+            raise RuntimeError('title unavailable')
+        return 'ok'
+
+    fake = FakeLlm(fail_title)
+    broken = titled(make_client, fake, auto_notes=True)
+    mid2 = seed_meeting(broken, [("Ann", 0, 1000, "hello " * 50)], None)
+    original = title_of(broken, mid2)
     settle(broken)  # the failure is logged, never raised
-    assert title_of(broken, mid2) == DEFAULT_TITLE
+    assert len(fake.requests) == 2
+    accept(broken, mid2)
+    assert title_of(broken, mid2) == original
 
 
 def test_imported_default_titles_count_as_default(make_client):
-    client = titled(make_client, FakeLlm("Imported Call About Pricing"))
-    mid = seed_meeting(client, [("Ann", 0, 1000, "pricing")], "Imported session 2026-12-01 09:00")
+    client = titled(make_client, FakeLlm("Imported Call About Pricing"), auto_notes=True)
+    transcript = {'segments': [dict(speaker='Ann', start_ms=0, end_ms=1000, text='pricing ' * 50)]}
+    mid = client.post('/api/v1/imports/quill', files=[
+        ('file', ('meta.json', json.dumps(meta_naming('mic.wav')))),
+        ('file', ('transcript.json', json.dumps(transcript))),
+    ]).json()['id']
     settle(client)
+    assert title_of(client, mid).startswith('Imported session')
+    accept(client, mid)
     assert title_of(client, mid) == "Imported Call About Pricing"
 
 
@@ -278,8 +303,14 @@ def test_mcp_save_notes_title_is_optional_and_validated(client):
 
     tools = QuillTools(state_of(client))
     mid = seed_meeting(client, [("Ann", 0, 1000, "hello")], "Old")
-    assert tools.save_notes(mid, "## Summary\none") == "ok" and title_of(client, mid) == "Old"
-    assert tools.save_notes(mid, "## Summary\ntwo", title="  New title  ") == "ok" and title_of(client, mid) == "New title"
+    assert 'review in Quill' in tools.save_notes(mid, "## Summary\none")
+    accept(client, mid)
+    assert title_of(client, mid) == 'Old'
+    mid = seed_meeting(client, [("Ann", 0, 1000, "hello")], None)
+    assert 'review in Quill' in tools.save_notes(mid, "## Summary\ntwo", title="  New title  ")
+    assert title_of(client, mid).startswith('Meeting ')
+    accept(client, mid)
+    assert title_of(client, mid) == 'New title'
     with pytest.raises(ToolError, match="title cannot be empty"):
         tools.save_notes(mid, "## Summary\nthree", title="  ")
     assert client.get(f"/api/v1/meetings/{mid}?include=notes").json()["ai_notes_md"] == "## Summary\ntwo"

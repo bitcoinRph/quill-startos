@@ -9,7 +9,7 @@ from quill_server.db import MIGRATIONS
 from quill_server.errors import ApiError
 
 from .bot.botkit import chromium_path
-from .conftest import ADMIN, seed_meeting, state_of
+from .conftest import ADMIN, seed_meeting, state_of, use_key
 from .llm_fake import LLM, FakeLlm
 from .test_note_review import DRAFT, REVIEWED, WORDS, Effects, login, running
 
@@ -20,6 +20,7 @@ def pending(make_client):
     client = make_client(notes_client=fake.client(), **LLM)
     mid = seed_meeting(client, WORDS)
     path = f'/api/v1/meetings/{mid}'
+    login(client)
     result = client.post(path + '/notes/generate', json={})
     assert result.status_code == 200
     return client, mid, path, result.json(), fake
@@ -28,9 +29,11 @@ def pending(make_client):
 def test_key_cannot_replace_a_draft_even_with_its_version(pending):
     client, _, path, draft, fake = pending
     fake.reply = 'Replacement by API key'
+    use_key(client)
     response = client.post(path + '/notes/generate', json={'version': draft['version']})
     assert response.status_code == 401 and response.json()['error']['code'] == 'session_required'
     assert len(fake.requests) == 1
+    login(client)
     assert client.get(path + '/notes/draft').json()['draft'] == draft
 
 

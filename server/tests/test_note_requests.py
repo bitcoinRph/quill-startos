@@ -10,7 +10,7 @@ from quill_server.note_parts import Budget, estimate_tokens
 from quill_server.notes import DIGEST_HEADER
 from quill_server.transcripts import compact_line
 
-from .conftest import review_draft, seed_meeting, state_of
+from .conftest import review_draft, seed_meeting, sign_in, state_of
 from .llm_fake import LLM, FakeLlm
 
 
@@ -21,6 +21,7 @@ def call(minutes=5):
 
 
 def request(client, mid):
+    sign_in(client)
     return client.post(f"/api/v1/meetings/{mid}/notes/generate", json={"template_id": "sales"})
 
 
@@ -243,7 +244,7 @@ def test_sentence_breaks_keep_the_time_and_all_multilingual_text(make_client):
     assert " ".join(s.removeprefix("[0:00:05] Ana: ") for s in source) == " ".join(sentences)
 
 
-def test_mcp_generation_returns_only_the_repaired_text(make_client):
+def test_mcp_generation_keeps_even_the_repaired_text_private(make_client):
     from quill_server.mcp_server import QuillTools
 
     fake = FakeLlm(lambda b: "Send quote [9:50:00]" if DIGEST_HEADER in FakeLlm.user_of(b) else "privatedigest")
@@ -251,7 +252,8 @@ def test_mcp_generation_returns_only_the_repaired_text(make_client):
     mid = seed_meeting(c, call(30))
     s = state_of(c)
     result = c.portal.call(QuillTools(s).generate_notes, mid)
-    assert "Send quote" in result and "9:50:00" not in result and "privatedigest" not in result
+    assert "review in Quill" in result and "Send quote" not in result and "9:50:00" not in result and "privatedigest" not in result
     draft = s.meetings.note_draft(mid)
+    assert draft and 'Send quote' in draft['markdown'] and '9:50:00' not in draft['markdown']
     assert draft and draft["warnings"][0]["detail"] == "9:50:00"
     assert "privatedigest" in s.db.scalar("SELECT digest_md FROM note_drafts WHERE meeting_id=?", (mid,))

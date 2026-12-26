@@ -11,7 +11,7 @@ import pytest
 
 from quill_server.features import export
 
-from .conftest import seed_meeting, state_of
+from .conftest import publish_agent, seed_meeting, state_of, use_key
 
 FILES = {"notes.md", "transcript.md", "transcript.json", "meta.json"}
 
@@ -44,8 +44,9 @@ def library(client):
     set_start(client, a, "2026-12-01T10:00:00Z")
     set_start(client, b, "2026-12-10T10:00:00Z")
     set_start(client, c, "2026-12-15T10:00:00Z")
-    client.put(f"/api/v1/meetings/{a}/notes", json={"markdown": "## Summary\nBudget approved.", "source": "agent"})
-    client.put(f"/api/v1/meetings/{b}/notes", json={"markdown": "## Summary\nHire two.", "source": "agent"})
+    publish_agent(client, a, "## Summary\nBudget approved.")
+    publish_agent(client, b, "## Summary\nHire two.")
+    use_key(client)
     state.meetings.update(a, user_notes_md="my own scribbles", attendees=[{"name": "Ann", "email": "ann@example.org"}])
     live = client.post("/api/v1/meetings", json={"title": "Still going"}).json()["id"]  # scheduled: not finished
     return client, {"a": a, "b": b, "c": c, "live": live}

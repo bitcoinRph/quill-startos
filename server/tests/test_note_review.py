@@ -20,7 +20,7 @@ from quill_server.db import MIGRATIONS
 from quill_server.features.ask.context import ContextBuilder
 from quill_server.state import AppState
 
-from .conftest import ADMIN, API_KEY, FakeEngine, make_config, seed_meeting, state_of, wait_for
+from .conftest import ADMIN, API_KEY, FakeEngine, make_config, seed_meeting, state_of, use_key, wait_for
 from .llm_fake import LLM, FakeLlm
 
 DRAFT = '## Action items\n- [ ] **Pat**: unverifiedtask [0:00:00]'
@@ -55,6 +55,7 @@ class Effects:
 
 
 def login(c):
+    c.headers.pop('Authorization', None)
     assert c.post('/api/v1/auth/login', json={'password': ADMIN}).status_code == 200
 
 
@@ -73,6 +74,7 @@ def test_automatic_notes_never_publish(make_client, answer):
     assert not s.meetings.require(mid)['ai_notes_md']
     assert c.get('/api/v1/actions').json()['actions'] == []
     path = f'/api/v1/meetings/{mid}/notes/draft'
+    login(c)
     draft = c.get(path).json()['draft']
     assert (draft['markdown'] if draft else '') == answer
     if draft:
@@ -87,6 +89,7 @@ def test_review_guard_replacement_discard_and_write_failure(make_client, monkeyp
     s = state_of(c)
     mid = seed_meeting(c, WORDS)
     path = f'/api/v1/meetings/{mid}/notes'
+    login(c)
     assert c.put(path, json={'markdown': 'Original'}).json()['ai_notes_source'] == 'user'
     c.portal.call(s.hooks.drain)
     effects.watch(s)
@@ -96,6 +99,7 @@ def test_review_guard_replacement_discard_and_write_failure(make_client, monkeyp
     publish = draft + '/publish'
     first = c.get(draft).json()['draft']
     review = {'version': first['version'], 'markdown': REVIEWED}
+    use_key(c)
     assert c.post(publish, json=review).status_code == 401  # bearer alone is not a human session
     assert c.delete(draft, params={'version': first['version']}).status_code == 401
     login(c)
@@ -144,6 +148,7 @@ def test_in_flight_generation_loses_to_newer_notes(make_client, winner):
     c = make_client(notes_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow)), **LLM)
     mid = seed_meeting(c, WORDS)
     path = f'/api/v1/meetings/{mid}'
+    login(c)
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(c.post, path + '/notes/generate', json={})
         try:
@@ -204,6 +209,7 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
         s.meetings.complete(mid, engine='fake', model='fixture')
         assert c.get(draft, headers={'Authorization': ''}).status_code == 401
         token = c.post(path + '/shares', json={}).json()['token']
+        login(c)
         response = c.post(path + '/notes/generate', json={})
         assert response.is_success
         effects.silent()
@@ -231,6 +237,7 @@ def test_upgrade_snapshot_browser_review_and_effects(tmp_path):
     shutil.copytree(cfg.data_dir, make_config(restored).data_dir)
     with running(restored, effects) as (c, s), sync_playwright() as p:
         effects.watch(s, configure=False)
+        login(c)
         assert c.get(draft).json()['draft'] == first
         browser = p.chromium.launch(args=list(CHROMIUM_ARGS), executable_path=chromium_path())
         page = browser.new_page(viewport={'width': 375, 'height': 760}, service_workers='block')
@@ -294,6 +301,7 @@ def test_auto_in_flight_cannot_replace_a_human_save(make_client):
     path = f'/api/v1/meetings/{mid}/notes'
     try:
         assert started.wait(5)
+        login(c)
         assert c.put(path, json={'markdown': 'Written by hand'}).is_success
     finally:
         release.set()
@@ -390,6 +398,7 @@ def test_export_uses_committed_notes_even_if_session_mirror_is_ahead(make_client
     s = state_of(c)
     mid = seed_meeting(c, WORDS)
     path = f'/api/v1/meetings/{mid}/notes'
+    login(c)
     assert c.put(path, json={'markdown': 'Previous'}).is_success
     assert c.post(path + '/generate', json={}).is_success
     # Simulate a crash between the file rename and SQLite commit.

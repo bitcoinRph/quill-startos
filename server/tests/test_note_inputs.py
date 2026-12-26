@@ -4,12 +4,12 @@ import httpx
 import pytest
 
 from quill_server.features.actions import parse_action_items, parse_item
-from .conftest import ADMIN, seed_meeting, state_of
+from .conftest import seed_meeting, sign_in, state_of
 from .llm_fake import LLM, FakeLlm
 
 
 def generate(c, text, title="Memo"):
-    assert c.post('/api/v1/auth/login', json={'password': ADMIN}).is_success
+    sign_in(c)
     mid = seed_meeting(c, [("Dana Li", 0, 50000, text)], title)
     return c.post(f"/api/v1/meetings/{mid}/notes/generate")
 
@@ -30,7 +30,7 @@ def test_repair_uses_the_call_not_the_clock_or_a_guess(make_client):
     c = make_client(notes_client=fake.client(), **LLM)
     mid = seed_meeting(c, [('Dana Li', 0, 50000, '2026-03-04 and 2026 ' * 20)], 'Plan 2026-03-01')
     path = f'/api/v1/meetings/{mid}'
-    assert c.post('/api/v1/auth/login', json={'password': ADMIN}).is_success
+    sign_in(c)
     assert c.patch(path, json={'attendees': ['Jo Ng'], 'user_notes_md': '2026-03-02'}).is_success
     assert c.post(path + '/highlights', json={'at_ms': 10, 'text': '2026-03-03'}).is_success
     draft = c.post(path + '/notes/generate').json()

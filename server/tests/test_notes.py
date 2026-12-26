@@ -6,7 +6,7 @@ import httpx
 
 from quill_server.notes import BUILTIN_TEMPLATES
 
-from .conftest import review_draft, seed_meeting, state_of, wait_for
+from .conftest import review_draft, seed_meeting, sign_in, state_of, wait_for
 
 LLM = dict(llm_base_url="http://llm.test/v1", llm_api_key="sk-test", llm_model="tiny")
 
@@ -46,6 +46,7 @@ def test_generate_prompt_uses_user_notes_as_skeleton_and_never_invents(make_clie
     calls = []
     client = make_client(notes_client=llm_client(calls), **LLM)
     mid = seed_meeting(client, [("Ann", 0, 1000, "We ship Friday."), ("Bob", 2000, 3000, "I will write the docs. " * 10)], "Launch sync")
+    sign_in(client)
     client.patch(f"/api/v1/meetings/{mid}", json={"user_notes_md": "- ship date\n- docs owner", "attendees": ["Ann", "Bob"]})
     r = client.post(f"/api/v1/meetings/{mid}/notes/generate", json={"template_id": "standup"})
     assert r.status_code == 200 and r.json()["markdown"] == "## Summary\nMocked."
@@ -95,6 +96,7 @@ def test_auto_notes_after_ready(make_client):
     client = make_client(notes_client=llm_client(calls), auto_notes=True, **LLM)
     mid = seed_meeting(client, [("A", 0, 500, "auto please " * 25)])
     client.portal.call(state_of(client).meetings.drain_background)
+    sign_in(client)
     draft = client.get(f"/api/v1/meetings/{mid}/notes/draft").json()["draft"]
     assert review_draft(client, mid, draft).is_success
     assert wait_for(lambda: client.get(f"/api/v1/meetings/{mid}").json()["has_ai_notes"])
@@ -104,5 +106,9 @@ def test_auto_notes_after_ready(make_client):
 def test_put_notes_sources(client):
     mid = seed_meeting(client, [("A", 0, 500, "x")])
     r = client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "mine", "source": "agent"}).json()
+    assert 'review in Quill' in r['message'] and 'mine' not in str(r)
+    sign_in(client)
+    draft = client.get(f'/api/v1/meetings/{mid}/notes/draft').json()['draft']
+    r = review_draft(client, mid, draft).json()
     assert r["ai_notes_md"] == "mine" and r["ai_notes_source"] == "agent"
     assert client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "x", "source": "bogus"}).status_code == 422
