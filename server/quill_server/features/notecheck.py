@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from . import _note_claims as claims
 from ._note_repair import split_owner
-from ._note_turns import action_text, chatter, commitment_sentences, low_priority, matches, owner_evidence, rejected, settled
+from ._note_turns import action_text, chatter, close, commitment_sentences, low_priority, matches, owner_evidence, rejected, settled
 from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
@@ -34,7 +34,8 @@ _NONE = re.compile(r'^(?:[^:]{1,60}:\s*)?(?:none\b|nothing (?:was )?(?:stated|no
                    r'(?:there (?:are|were) )?no (?:open |new |further )?(?:questions|tasks|actions|action items|decisions|issues|updates|next steps)\b)|'
                    r'\b(?:not (?:stated|mentioned|recorded)|do not exist)\.?$', re.I)
 _TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
-_AGREED = re.compile(r'\b(?:it is|agreed|settled|final|confirmed|deal|go with)\b', re.I)
+_AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|works$|sounds good)\b|'
+                     r'^(?:yes|ok(?:ay)?|fine|sure|great|perfect)\b', re.I)
 _WORD = re.compile(r'\w+')
 _ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
 
@@ -267,35 +268,75 @@ def _old_days(segments, facts):
     return retired
 
 
-def _replacements(segments, facts):
+def _agreement(text):
+    return (_AGREED.search(text.strip(' .!')) and not _TENTATIVE.search(text)
+            and not re.search(r"\b(?:no|not|never|if|unless|but|\w+n['’]t)\b", text, re.I))
+
+
+def _offer_topic(fact):
+    return claims.subject(fact) - {'try', 'better', 'maybe', 'perhaps', 'let', 'use', 'need', 'order', 'want',
+                                  'prefer', 'suggest', 'propose', 'less', 'fewer', 'keep', 'raise', 'lower',
+                                  'rather', 'work', 'might', 'easier', 'sounds', 'just', 'stick',
+                                  'confirmed', 'final', 'settled', 'deal', 'correction', 'great', 'perfect'}
+
+
+class Offer(NamedTuple):
+    number: Number
+    earlier: dict | None = None
+    mixed: bool = False
+    confirmed: bool = False
+
+
+class Replacements(NamedTuple):
+    retired: set[int]
+    offers: dict[int, Offer]
+    targeted: set[int]
+
+
+def _replacements(parts, gone):
     """Pair a counteroffer with its source, not every number in the vicinity."""
-    retired, offers = set(), {}
+    segments = [s for _, s, _ in parts]
+    facts = [f for _, _, f in parts]
+    retired, offers, targeted = set(), {}, set()
     for j, later in enumerate(facts):
-        if not j or not later.numbers:
+        if not j or not later.numbers or j in offers:
             continue
         text = segments[j]['text']
-        correction = _CORRECTION.search(text) or _REVISION.search(text) or _AGREED.search(text)
+        denied = claims.denied(text, later.numbers)
+        active = [n for n in later.numbers if n.key not in denied]
+        if len(active) != 1:
+            continue  # a repeat with an additional figure isn't a revision
+        new, = active
+        topic = _offer_topic(later)
+        correction = _CORRECTION.search(text) or _REVISION.search(text) or _agreement(text)
         uncertain = _TENTATIVE.search(text)
-        if not correction and not uncertain:
+        confirmed = False
+        if close(segments, j, j+1) and _agreement(segments[j+1]['text']):
+            reply = facts[j+1]
+            if reply.numbers:
+                confirmed = len(reply.numbers) == 1 and new.key in reply.values
+            else:
+                reply_topic = _offer_topic(reply)
+                confirmed = not reply_topic or bool(reply_topic & topic)
+        if not (correction or uncertain or confirmed):
             continue
         for i in range(j - 1, max(-1, j - 4), -1):
             old = facts[i]
             if not old.numbers:
                 continue
-            if i in retired or len(old.numbers) != 1:
+            if i in retired or len(old.numbers) != 1 or not close(segments, i, j):
                 break
             prior = old.numbers[0]
-            if not prior.display and i not in offers:
+            if prior.key in new.readings:
                 break
-            shared = claims.subject(old) & claims.subject(later)
-            if not shared and claims.subject(old) and claims.subject(later) and prior.key in later.values:
-                break  # the same value for a different subject isn't a replacement
-            if not shared and not ((correction or uncertain) and i == j - 1 or prior.key in later.values):
+            prior_topic = _offer_topic(old)
+            shared = prior_topic & topic
+            if not shared and topic and prior_topic and prior.key not in later.values:
+                continue  # a nearer price for a different subject
+            if not shared and i != j-1 and prior.key not in later.values:
                 continue
-            fresh = [n for n in later.numbers if n.key != prior.key]
-            if len(fresh) != 1:
-                break
-            new = fresh[0]
+            if denied and prior.key not in denied:
+                continue
             # A scheduling question can follow a settled count in the very
             # next turn. “At nine?” is not a counteroffer of nine calls.
             if any(':' in k for k in new.keys(source=True)) != any(':' in k for k in prior.keys(source=True)):
@@ -303,22 +344,26 @@ def _replacements(segments, facts):
             if prior.currency and new.currency and prior.currency != new.currency:
                 break
             # Don't retire an unrelated topic on the strength of a bare 'actually'.
-            confirmed = j + 1 < len(facts) and new.key in facts[j + 1].values and _AGREED.search(segments[j + 1]['text'])
-            if not (shared or confirmed or prior.key in later.values or not claims.subject(later)
+            if not (prior.display or i in offers or confirmed or shared):
+                break
+            if not (shared or confirmed or prior.key in later.values or not topic
                     or re.match(r"^(?:let['’]s say|make (?:it|that)|correction|no[,.:])", text, re.I)):
                 break
             retired.add(i)
-            if confirmed and len(facts[j + 1].numbers) == 1:
+            if confirmed or not uncertain:
+                gone[parts[i][0]].update(dict.fromkeys(prior.readings, parts[j][0]))
+                targeted.add(parts[j][0])
+            if confirmed and facts[j+1].numbers:
                 retired.add(j)
-                offers[j + 1] = (facts[j + 1].numbers[0], None, False)
+                offers[j+1] = Offer(facts[j+1].numbers[0], confirmed=True)
             else:
                 earlier = _evidence(segments[i]) if uncertain and not confirmed else None
-                offers[j] = (new, earlier, prior.key in later.values)
+                offers[j] = Offer(new, earlier, prior.key in later.values, confirmed)
             break
-    return retired, offers
+    return Replacements(retired, offers, targeted)
 
 
-def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete):
+def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete, replacements):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
@@ -327,7 +372,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
 
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
-    retired, offers = _replacements(segments, facts)
+    retired, offers, targeted = replacements
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
     # value can disambiguate earlier propositions at the same timestamp.
@@ -344,7 +389,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         if (chatter(text) or social and not claims.duty(text) or claims.discarded(text)
                 or claims.instructions(whole)
                 or (k in old_days and f.days and len(ordinals(text)) < 2)
-                or i in rejected_parts or (k in refused and text == whole)):
+                or (i in rejected_parts and parts[rejected_parts[i]][0] not in targeted)
+                or (k in refused and text == whole and refused[k] not in targeted)):
             retired.add(i)
         withdrawn = f.values if i in retired else denied[i]
         if withdrawn:
@@ -358,13 +404,13 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         return any(not topic or not noted or topic & noted for key in n.keys(source=True)
                    for noted in mentioned.get(key, ()))
 
-    def add(rank, key, segment, kind, detail, said='', **extra):
+    def add(rank, key, segment, kind, detail, said='', *, confirmed=False, **extra):
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
-                if claims.unsafe(segment['text'], paired=bool(extra.get('earlier'))):
+                if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))):
                     item['no_add'] = True
                 if said and (said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
@@ -379,11 +425,12 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         if i in retired or i in offers:
             covered.add(stamp)  # no second Add via a commitment or a digest
             if i not in retired:
-                n, earlier, mixed = offers[i]
+                n, earlier, mixed, confirmed = offers[i]
+                topic = _offer_topic(f)
                 known = present(n, topic)
                 if (not known or earlier) and n.key not in denied[i]:
                     add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
-                        earlier=earlier, no_add=bool(known or mixed))
+                        earlier=earlier, no_add=bool(known or mixed), confirmed=confirmed)
             continue
         text = segment['text']
         if not text or denied[i]:
@@ -608,6 +655,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     refused = rejected(segments, facts)
     parts = list(claims.statements(segments, facts, lookup))
     obsolete = _obsolete(parts, segments, revisions)
+    replacements = _replacements(parts, obsolete)
     old_days = _old_days(segments, facts)
     names = None
     for line, original in enumerate(lines, 1):
@@ -749,7 +797,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 previous = facts[i].numbers
                 j = refused[i]
                 accepted = facts[j].values - claims.denied(segments[j]['text'], facts[j].numbers)
-                if task or (previous and written.values.intersection(previous[-1].readings) - accepted):
+                if task or (j not in replacements.targeted and previous
+                            and written.values.intersection(previous[-1].readings) - accepted):
                     warn('withdrawn', body, segments[refused[i]])
                     break
         if missing:
@@ -815,5 +864,5 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if evidence:
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
-                                                 old_days, refused, noted_days, obsolete)
+                                                 old_days, refused, noted_days, obsolete, replacements)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)
