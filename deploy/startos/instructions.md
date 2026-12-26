@@ -43,7 +43,27 @@ Only add hosts you control. The bot opens the meeting page in a browser on this 
 
 ### 2. The browser recorder
 
-In **New meeting** choose the browser recorder. It records your microphone, and with a Chrome or Edge window it can also record the audio of a shared tab, so the other side of a call is captured too. Other browsers can record the microphone only. Choose the tab in the browser's share dialog and tick **Share tab audio**. You need an HTTPS address for the web app.
+Open Quill over HTTPS. Go to **New meeting > Browser recorder**. Quill does not join the call, so no one else sees it. You must tell everyone you’re recording.
+
+Choose what to record, then click **Start recording**:
+
+- **Microphone only:** Record what your mic hears.
+- **Microphone + tab audio:** Open the call in a tab in Chrome or Edge. Pick that tab and turn on **Share tab audio**.
+- **Any meeting app:** Pick **Entire screen**, not a window. Turn on **Share system audio**. This records your mic and everything your computer plays, even alerts. Quill drops the picture right away. If you share a tab with sound instead, you get just that tab and your mic.
+
+Quill picks **Any meeting app** first in Chrome or Edge on Windows and ChromeOS. On a Mac, you need recent versions of macOS and Chrome. If you can’t share computer sound, try the call in a tab with tab audio. You won’t see **Any meeting app** on Linux, in Firefox or in Safari.
+
+Use headphones so the other side is not recorded twice. Check both sound bars when the call starts. If Quill hears your mic but not the call, it warns you. The warning clears when the sound comes back.
+
+If all tracks stay quiet, Quill warns you after 10 minutes. At 15 minutes, it stops and saves the meeting. Look for **Open meeting** on any page in Quill. Time on pause does not count.
+
+**Warnings outside Quill.** Check the title of the Quill tab for either warning. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
+
+Quill asks for one silent alert when a warning starts and one when it stops on its own. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
+
+**What we tested:** We checked shared tab sound in Chromium on Linux with a test mic. We haven’t tested whole-computer sound, desktop meeting apps, or this mode on Windows, ChromeOS or macOS. Try a short call and play it back first.
+
+In a Linux test without a desktop, Chromium reported both the quiet alert and the stop alert. We tested the stop link with a simulated click. We did not check a real desktop alert or a switch from another app.
 
 ### 3. Upload
 
@@ -56,7 +76,7 @@ During a bot meeting or a browser recording the transcript appears while people 
 ## Speakers and voices
 
 - In a bot meeting each person has a separate track, so names come from Jitsi.
-- In an upload, or in the shared-tab audio of a browser recording, several people share one track. Quill separates them by voice and names them **Speaker 1**, **Speaker 2** and so on. Rename a speaker in the meeting's **Speakers** panel.
+- In an upload, or in the shared sound of a browser recording, several people share one track. Quill separates them by voice and names them **Speaker 1**, **Speaker 2** and so on. Rename a speaker in the meeting's **Speakers** panel.
 - Press **Remember this voice** for a speaker with the right name. Quill stores a voice print for that name and uses it to name the same person in later meetings. Quill never stores a voice print unless you ask. Delete voice prints under **Settings > Voices**.
 - Voice separation is not exact. Short remarks, crosstalk and similar voices cause mistakes, and a person who says very little can be missed. Check the names in important transcripts.
 - Turn speaker recognition off under **Settings > Voices** if you do not want it.
@@ -131,7 +151,7 @@ Backups include the `main` volume: the database, every meeting's audio, transcri
 
 - **Speech Model stays on loading.** The server cannot reach GitHub or the disk is full. Check the logs; a half-downloaded file is discarded and retried on the next start.
 - **The service will not start and asks for the admin password.** Run **Set Admin Password**.
-- **The browser recorder cannot capture a tab or the microphone.** Open the web app on an HTTPS address and use Chrome or Edge for tab audio.
+- **The browser recorder gets no sound.** Use HTTPS and allow mic access. For a tab, turn on **Share tab audio**. For a desktop call, pick **Entire screen** and turn on **Share system audio**. If there is no such switch, try the call in a browser tab.
 - **The bot says the host is not allowed.** Add the host to **Configure Jitsi Bot**. The match is exact and only `https` links work.
 - **The Speech Model check reports an integrity (SHA-256) error.** Neither download source served a model file that Quill accepts. Update Quill: each release lists the files it accepts.
 - **The first words after a quiet period arrive about 3 seconds late.** Quill unloads the speech model after 10 minutes without work, which frees about 1 GB of RAM. The next speech loads it again.

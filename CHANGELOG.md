@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Added **Any meeting app** to the browser recorder. It asks for computer sound
+  and keeps it separate from your mic. If there’s no audio track, Quill tells
+  you how to try again. We tested a shared tab in Chromium on Linux with a test
+  mic, not whole-computer sound or a desktop meeting app.
+- Quill warns if it hears your mic but not the call. If all tracks stay quiet,
+  it warns after 10 minutes and stops and saves after 15. Pauses don’t count.
+  You can open the meeting from the stop notice on any page.
+- Recorder warnings now appear in the tab title. Turn on **Desktop alerts**
+  to get an alert for each new warning and automatic stop. Alerts leave out
+  meeting titles, names and transcript text. We checked the browser events in
+  Chromium on Linux, not the desktop banners or a switch from another app.
+
 ## 0.1.3 - 2026-08-04
 
 - Fixed macOS route changes silently truncating capture: both tracks now have

@@ -375,7 +375,7 @@ build step, no CDN (everything vendored or hand-written). Views:
   user notes editor, AI notes (markdown rendered), generate/regenerate notes
   with a template, copy/export (md, txt, srt, vtt), rename speakers, delete.
 - New meeting: (a) send the Jitsi bot to a URL, (b) browser recorder:
-  mic-only, or mic + shared tab audio (`getDisplayMedia({audio: true})`),
+  mic only, mic + tab audio, or mic + computer sound (**Any meeting app**),
   live transcript and a notes editor side by side, (c) upload audio files.
 - Settings: API keys (create shows the secret once), webhooks, templates,
   status (engine, model download state, queue), MCP and agent setup snippets.
@@ -388,9 +388,73 @@ from this server and the hosts in `QUILL_JITSI_DOMAINS` only, no inline
 script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
 `Referrer-Policy: no-referrer`. API, MCP and bot-page responses do not.
 
-The recorder uses an AudioWorklet to produce 16 kHz PCM16 and the protocol in
-section 6. Capture needs a secure context (HTTPS). It works in Chromium-based
-browsers for tab audio, and in all current browsers for mic-only.
+### Browser recorder
+
+Use HTTPS or localhost. Quill does not join the call or tell others about the
+recording. The person who records must tell them. The recorder uses the same
+AudioWorklet and protocol as before (section 6). It sends 16 kHz mono PCM16 on
+`mic` (`me`) and, when shared, `system` (`them`). It never mixes the tracks.
+
+- On desktop Chromium with `getDisplayMedia`, Quill offers tab audio. It also
+  offers **Any meeting app** by default on Windows and ChromeOS. On a Mac it
+  offers that choice but starts with mic only. Try recent macOS and Chrome, or
+  use tab audio. Quill hides the computer sound choice on Linux, Firefox and Safari.
+- These are picker hints, not proof of support. For computer sound Quill asks
+  for `displaySurface: 'monitor'` and `systemAudio: 'include'`. For tab audio it
+  asks for `browser` and excludes system audio. It asks to exclude its own tab
+  and window audio. It requests no echo control, noise filter, gain control or
+  local playback mute on shared sound. A screen share can pick up **all** sound
+  from the computer. Use headphones to avoid recording the other side twice.
+- Quill reads the chosen surface, stops the video track at once and accepts a
+  tab with audio in either mode. If there is no audio track, it explains how to
+  retry for that surface and does not create a meeting. A silent audio track is
+  different: the recorder can start, then warn if it hears nothing.
+
+The recorder counts 100 ms worklet frames per live track, not wall time. It
+waits for both tracks when both are live. A pause adds no time. A frame counts
+as sound at RMS 0.005 (0.5% of full scale) or above. This lets faint room noise
+and mic hiss count as quiet without requiring digital zero. It is a level check,
+not speech detection: loud noise counts and very soft voices can be missed.
+
+- To avoid warning a listener about a faint mic signal, Quill looks for a
+  stronger mic frame (RMS 0.01) since the last shared sound. If the shared track
+  has never had sound, warn at 45 seconds. Otherwise warn after 2 minutes with
+  no shared sound. Clear the warning when that sound returns.
+- After 10 minutes of quiet on **all** tracks, warn across the app. Sound on
+  either track cancels the pending stop. At 15 minutes, use the normal stop
+  and save path once. Show the reason and a link to the meeting on any page.
+
+Both warnings replace the tab title while active. Keep the latest page title
+so it returns when the warning clears, even after a page change. A pause hides
+the warning. Resuming does not send the same alert again.
+
+**Desktop alerts** are off by default. Only turning on the switch in the
+recorder can ask for permission. **Start recording** keeps its click for the
+share picker. Store the choice in `quill.recorderAlerts` in this browser.
+Both the opt-in and browser permission are required. Send one alert per new
+warning and one on automatic stop. A cleared warning can alert again later.
+
+Use page notifications, not push or service worker notifications. Request
+silent alerts so a chime does not reset the quiet timer. Use fixed text only:
+no meeting title, names, transcript or meeting ID. Clicking asks the browser
+to focus Quill. The stop alert also opens the meeting using the ID held by
+the page. The tab and page warnings still work if an alert fails.
+
+**Test scope:** Node tests cover browser choices, requests, errors and timing.
+On Linux, Chromium build 1228 shared a real tab playing a speech clip. The test
+set a Windows platform hint to show the new mode and used a test tone for the
+mic. It checked each saved WAV on the test server. It also advanced the silence
+clock to check warning and stop on another page. This was not a test of a real
+mic, speech recognition, whole-computer sound, a desktop meeting app, or a real
+Windows, ChromeOS or macOS device. Check screen sound on a Windows PC before
+claiming support.
+
+For alerts, headless Chromium on Linux reported `show` for the quiet warning
+and automatic stop with Quill's security headers and service worker active.
+Playwright granted permission for that check. Tests also covered a denied
+request, a missing API, a constructor that throws and a simulated click on the
+stop alert. We did not test a real permission prompt, desktop banner, mouse
+click on a banner or window focus over another app.
 
 ## 10. StartOS package
 
