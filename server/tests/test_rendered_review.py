@@ -175,7 +175,7 @@ def test_play_and_add_exact_quoted_speech_even_when_reading_is_ambiguous(screen)
     btn(left, 'Add').click()
     saved(page)
     draft = state.meetings.note_draft(mid)
-    assert '- “The deposit costs two fifty.” [0:13]' in draft['markdown']
+    assert '- Lin: "The deposit costs two fifty." [0:00:13]' in draft['markdown']
     expect(left).to_have_count(0)
     page.get_by_role('button', name='Save reviewed notes').click()
     expect(page.locator('.draft-review')).to_have_count(0)

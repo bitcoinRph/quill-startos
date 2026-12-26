@@ -167,8 +167,11 @@ def test_failed_save_keeps_editor_and_allows_retry(review_page, pending_review, 
     page.unroute('**/notes/draft')
     if failure == 'signed out':
         assert page.request.post(str(c.base_url) + '/api/v1/auth/login', data={'password': ADMIN}).ok
-    page.get_by_role('button', name='Retry draft save').click()
+    retry = page.get_by_role('button', name='Retry draft save')
+    if failure != 'offline':
+        retry.click()
     expect(page.get_by_text('Draft saved · not published', exact=True)).to_be_visible()
+    expect(retry).to_have_count(0)
     assert c.get(path).json()['draft']['markdown'] == REVIEWED
     effects.silent()
 

@@ -179,9 +179,9 @@ def test_record_to_review(process, width):
         text('Waiting for the transcript and speaker names.').wait_for()
         shot(page, 'waiting')
         picker = page.get_by_label('Notes template')
-        picker.focus()
-        text('Writing notes, part 1 of 1', exact=True).wait_for()
-        assert picker.evaluate('el => el === document.activeElement')
+        assert picker.count() == 0
+        text('Writing notes', exact=True).wait_for()
+        assert picker.count() == 0
         for name in ['Share', 'Follow-up', 'Send']:
             assert page.get_by_role('button', name=name, exact=True).is_visible()
         shot(page, 'writing')
@@ -250,9 +250,10 @@ def check_retry_paths(page, process):
     open_call('Long meeting')
     template = page.get_by_label('Notes template')
     chosen = template.select_option(index=1)
+    assert template.input_value() == chosen[0]
     generate.click()
     text(re.compile(r'Writing notes, part 3 of \d+, about')).wait_for()
-    assert template.input_value() == chosen[0]
+    assert template.count() == 0
     print(page.locator('.notes-body').inner_text()[:75])
     shot(page, 'progress')
 
