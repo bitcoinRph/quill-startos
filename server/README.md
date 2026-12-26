@@ -183,26 +183,40 @@ It cannot catch every silent cut, especially if the server sends no counts.
 If the whole call fits, Quill sends it once. For a longer call, Quill asks for facts from
 each part. The next part starts with two lines of context. Quill sends each line of facts
 to one write-up, with no extra round of shortening. Long notes may have several parts.
-Quill keeps those fact lists and any warnings with the private draft, not the published note.
-Editing keeps them. Replacing the draft replaces them too.
+Quill keeps those fact lists with the private draft. It checks the draft again on each save,
+including autosave. The checks don't call the model. Only a signed-in reader can see the lists.
+They don't go into the published notes or the export.
 
 - **413:** There isn't enough room. Shorten the template, notes or background.
 - **502:** Check the named part and the model settings. Quill retries a timeout, empty answer
   or cut reply once. If the model says the input is too long, Quill tries smaller parts once.
   A failed run leaves prior notes and drafts alone.
 
-Warnings above the draft explain changes. Quill moves a time link only if there's one clear
-match within two seconds. It removes other unknown links. It keeps full ISO dates only
-if the same date appears in the transcript, title, your notes or a marked moment. Follow-up
-email uses the same check and also accepts dates from published notes. Check any `[check date]`
-before you send the email.
+### Check the draft
+
+Read the list above the draft. A warning means Quill couldn't match a claim to its source,
+or found a possible change later in the call. It doesn't mean the claim is false. Use the
+line number and time to check the words. Numbers in the title, **My notes** and marked
+moments count as sources too. The checks don't change your edits or stop you from saving.
+
+Quill also lists up to 12 things you may have left out, with a count of the rest. Look for
+prices, counts, deadlines and promises. For long calls it checks the fact lists too. This
+list is a help, not a complete record. It can miss a promise or show one you put in other
+words. It can't tell for sure whether someone accepted an offer.
+
+On a new draft, Quill moves a time link only if there's one clear match within two seconds.
+It removes other unknown links. It checks full dates against the sources. For a linked task,
+Quill reads the date from the linked words, not a date tag supplied by the model. It uses
+the meeting day in `QUILL_TIMEZONE` (UTC by default). It adds `(due YYYY-MM-DD)` only for a
+clear date that hasn't passed. If “next Friday” could mean two days, check it yourself.
 Tasks start unchecked. A plain `Name:` counts if it matches a speaker or attendee by
 first or full name. Work with no named owner goes under **Open questions** with its details.
 
-Review the result. The model can still miss a fact, link to the wrong line or guess a date.
-Check prices, limits, exclusions, owners and deadlines against the recording. Quill asks for exact
-`[h:mm:ss]` links for spoken facts and none for facts only in your notes. It asks the model to keep
-dates like “Wednesday” as spoken. Only a full date belongs in `(due YYYY-MM-DD)`.
+When Quill writes a follow-up email, it checks numbers and dates in the subject and message.
+It also uses published notes as a source. Read the warnings above the email and check any
+`[check date]` before you send it. Check prices, limits, owners and deadlines against the
+recording even if you see no warnings. The checks read English and can miss errors in speech
+or in the transcript.
 
 From `server/`, run `python -m pytest tests/test_note_review.py` to check the gate with a fake
 model and local test server. The `tests.check_grounded_notes` probe publishes the draft in a
