@@ -47,6 +47,7 @@ function lineEditor(row) {
   const value = owner ? plain.replace(`**${owner}**:`, `${owner}:`) : plain
   function format(line) {
     if (line === value) return row.raw
+    if (!line.trim()) return ''
     if (task && !marker.test(line)) line = line.replace(/^(\p{L}[^*:\n]*):(?=\s|$)/u, '**$1**:')
     if (line.trim() && links.length && !line.match(clock)) line += ' ' + links.join(' ')
     return marker.test(line) ? line : row.prefix + line
@@ -323,14 +324,23 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     }
     input.onkeydown = e => {
       if (readOnly || e.isComposing || !['Escape', 'Enter'].includes(e.key)) return
+      if (e.key === 'Enter' && e.shiftKey) return
       e.preventDefault()
       finish(e.key === 'Escape')
+    }
+    function addBelow() {
+      const end = input.value.indexOf('\n', input.selectionEnd)
+      const at = end < 0 ? input.value.length : end
+      input.setRangeText('\n', at, at, 'end')
+      input.dispatchEvent(new Event('input'))
+      input.focus()
     }
     row.main.hidden = true
     row.form = h('div', { class: 'review-form' }, input,
       row.times.length ? h('div', { class: 'small muted' }, `Source: ${row.times.map(fmtClock).join(', ')}`) : null,
       h('div', { class: 'row' },
-      button('Save line', () => finish(false)), button('Cancel', () => finish(true), 'ghost'),
+      button('Save line', () => finish(false)), button('Add a line below', addBelow),
+      button('Cancel', () => finish(true), 'ghost'),
       button('Delete line', () => remove(row), 'ghost danger')))
     row.el.prepend(row.form)
     input.focus()

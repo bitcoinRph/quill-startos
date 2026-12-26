@@ -41,6 +41,7 @@ export function render(root, route, app) {
   let highlights = []
   let follow = true
   let notesGenError = null
+  let connectionNotice = null
   const draftPath = `/meetings/${enc}/notes/draft`
   const editor = createNotesArea('AI draft')
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
@@ -299,6 +300,7 @@ export function render(root, route, app) {
   const autosave = debounce(flushDraft, 800)
   let saving = null
   let saveError = null
+  let retryOnline = false
   const dirty = () => draft && editor.value.trim() && (review.dirty || editor.value !== draft.markdown || suggestion.value !== (draft.title || ''))
   const reviewBody = () => ({ version: draft.version, markdown: editor.value, title: suggestion.value })
 
@@ -316,6 +318,7 @@ export function render(root, route, app) {
   }
 
   function failedSave(e) {
+    retryOnline = e.code === 'network'
     const conflict = e.code === 'notes_conflict'
     if (conflict) draft.stale = true
     const help = conflict ? 'Then check the latest draft.' : e.status === 401 ? 'Sign in in another tab, then retry.' : 'Check your connection and retry.'
@@ -332,6 +335,11 @@ export function render(root, route, app) {
         const body = { ...reviewBody(), checked: review.checked }
         draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
         review.saved(draft, body.checked)
+        retryOnline = false
+        if (connectionNotice && connectionNotice === notesGenError) {
+          connectionNotice.remove()
+          notesGenError = connectionNotice = null
+        }
       }
     } catch (e) {
       autosave.cancel()
@@ -351,6 +359,13 @@ export function render(root, route, app) {
     return saving
   }
 
+  // Retry private edits only, never a failed publish or discard. The PATCH
+  // still carries the version the reviewer saw before going offline.
+  async function backOnline() {
+    if (saving) await saving
+    if (alive && (!saveError || retryOnline)) flushDraft()
+  }
+  window.addEventListener('online', backOnline)
   suggestion.oninput = editor.oninput = () => { saveError = null; updateSave(); autosave() }
   app.beforeLeave = async () => {
     if (saveError && dirty()) return confirmDialog({ title: 'Leave without saving?',
@@ -378,7 +393,8 @@ export function render(root, route, app) {
     if (job.state === 'writing') {
       const seconds = job.remaining_seconds
       const eta = seconds > 0 ? `, about ${seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`} left` : ''
-      return `Writing notes, part ${job.part} of ${job.parts}${eta}`
+      const part = job.parts > 1 ? `, part ${job.part} of ${job.parts}` : ''
+      return `Writing notes${part}${eta}`
     }
     if (job.state === 'failed') {
       if (job.reason === 'interrupted') return 'Writing notes was interrupted. Try again.'
@@ -409,8 +425,7 @@ export function render(root, route, app) {
         suggestion.value = draft.title || ''
         paintAi()
       } else {
-        // Never reload the transcript, select a tab or rebuild a focused
-        // template picker just because the next part started.
+        // Starting the next part only changes the status line.
         if (last === res.state || generating || (last === 'waiting' && res.state === 'writing')) progress.textContent = statusText()
         else paintAi()
         if (generating || ['waiting', 'writing'].includes(res.state)) pollDraft()
@@ -430,11 +445,16 @@ export function render(root, route, app) {
     const btn = h('button', { class: `btn ${hasNotes || draft ? '' : 'primary'}`, type: 'button',
       disabled: notesBusy || !ready || !templates.length || !tp.list.items.length, onclick: () => changeDraft('generate', sel2.value) },
     icon('sparkle'), notesBusy ? 'Working…' : draft ? 'Replace draft' : job?.state === 'failed' ? 'Try again' : hasNotes ? 'Regenerate' : 'Generate notes')
-    fill(aiHead, h('h2', null, 'Notes'), h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
-      hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
+    const statusOnly = !ready || generating || (!draft && (!job || ['waiting', 'writing', 'too_short'].includes(job.state)))
+    fill(aiHead, h('h2', null, 'Notes'), h('span', { class: 'grow' }))
+    if (!statusOnly) {
+      if (templates.length) aiHead.append(sel2)
+      aiHead.append(btn)
+      if (hasNotes) aiHead.append(h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')))
+    }
     fill(aiBody, notesGenError || '')
-    progress.textContent = statusText()
-    if (ready && !notesGenError && (generating || !draft || job?.state === 'failed')) aiBody.append(progress)
+    progress.textContent = !ready && job?.state !== 'waiting' ? 'Notes come after the transcript.' : statusText()
+    if (!notesGenError && (generating || !draft || job?.state === 'failed')) aiBody.append(progress)
     if (!draft) banner.prepend(capture)
     if (draft) {
       updateSave()
@@ -452,8 +472,8 @@ export function render(root, route, app) {
     arrangeReview()
     if (hasNotes) aiBody.append(h('h3', null, 'Published notes ', m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null),
       mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
-    else if (!draft && !notesGenError && !generating && (!ready || job?.state === 'none')) {
-      aiBody.append(empty(ready ? 'Make a private draft' : 'Notes come after the transcript', ready ? 'Pick a template and choose Generate notes.' : 'This page updates by itself.'))
+    else if (!draft && !notesGenError && !statusOnly && job?.state === 'none') {
+      aiBody.append(empty('Make a private draft', 'Pick a template and choose Generate notes.'))
     }
   }
 
@@ -505,6 +525,7 @@ export function render(root, route, app) {
         pollDraft(100)
       } else {
         notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
+        connectionNotice = e.code === 'network' ? notesGenError : null
         if (dirty()) autosave()
       }
     } finally {
@@ -589,6 +610,7 @@ export function render(root, route, app) {
     autosave.cancel()
     document.removeEventListener('visibilitychange', saveWhenHidden)
     window.removeEventListener('pagehide', flushDraft)
+    window.removeEventListener('online', backOnline)
     window.removeEventListener('beforeunload', warnBeforeLosingEdits)
     closeEvents()
     clearInterval(botTimer); clearInterval(pollTimer)
