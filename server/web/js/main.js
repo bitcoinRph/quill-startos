@@ -2,6 +2,7 @@
 import { api, onUnauthorized } from './api.js'
 import { h, icon, clear, debounce, modal, THEMES, currentTheme, applyTheme, fmtClock, confirmDialog, fill } from './util.js'
 import { recorder } from './recorder.js'
+import { watchRecorderAlerts } from './recorderAlerts.js'
 import { newMeetingRoom } from './flows.js'
 import { NAV, commands } from './components/commands.js'
 import { installShortcuts, setPageKeys, showShortcutHelp } from './components/shortcuts.js'
@@ -41,7 +42,7 @@ export function parseHash() {
 }
 
 const app = {
-  setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
+  setTitle: watchRecorderAlerts(recorder),
   go(hash) { location.hash = hash },
   setKeys: setPageKeys,
 }

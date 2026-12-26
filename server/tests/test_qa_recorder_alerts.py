@@ -1,7 +1,7 @@
 """Recorder alerts with Quill's own headers and a controlling service worker."""
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +37,8 @@ def recorder_page(chromium, live_server):
     page.on('pageerror', lambda err: errors.append(str(err)))
     page.add_init_script('''
         window.requests = 0
+        window.violations = []
+        document.addEventListener('securitypolicyviolation', event => violations.push(event.violatedDirective))
         if (window.Notification) Notification.requestPermission = async () => { requests++; return 'denied' }
         navigator.mediaDevices.getUserMedia = async () => {
           const ctx = new AudioContext()
@@ -52,7 +54,9 @@ def recorder_page(chromium, live_server):
     page.get_by_text('Start recording', exact=True).wait_for()
     assert page.evaluate('requests') == 0
     yield page
+    violations = page.evaluate('violations')
     ctx.close()
+    assert not violations
     assert not errors
 
 
@@ -104,7 +108,10 @@ def test_alerts_during_real_recording(recorder_page, throws):
           const entry = {args}
           alerts.push(entry)
           if (throws) throw Error('no desktop')
-          return entry.notification = Reflect.construct(target, args)
+          const notification = Reflect.construct(target, args)
+          entry.notification = notification
+          for (const type of ['show', 'error']) notification.addEventListener(type, () => { entry.event = type })
+          return notification
         }})
     }''', throws)
     page.get_by_role('radio', name='Microphone only').check()
@@ -138,6 +145,10 @@ def test_alerts_during_real_recording(recorder_page, throws):
     assert 'PrivateTitle' not in page.evaluate('JSON.stringify(alerts.map(a => a.args))')
     if not throws:
         assert page.evaluate('alerts.every(a => !!a.notification)')
+        # A headless browser can accept the request without an OS tray. Report
+        # the events separately from the browser API and click handler checks.
+        wait_for(lambda: page.evaluate('alerts.every(a => !!a.event)'), 2)
+        print('Notification events:', page.evaluate('alerts.map(a => a.event)'))
         page.evaluate("alerts[1].notification.dispatchEvent(new Event('click'))")
         assert page.evaluate('focusCalls') == 1
         assert page.url.endswith(f'#/meeting/{mid}')

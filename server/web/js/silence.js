@@ -7,6 +7,12 @@ const FRAME_MS = 100
 const MISSING = 'Quill hears your mic but not the other side. Check that you’re sharing sound from the call.'
 const QUIET = 'No sound for 10 minutes. Quill will stop and save at 15 minutes unless it hears sound.'
 
+export function warningTitle(warning) {
+  if (warning === MISSING) return 'No sound from the other side'
+  if (warning === QUIET) return 'Recording will stop'
+  return ''
+}
+
 export function stopMessage(status) {
   const why = 'Quill stopped recording after 15 minutes of silence.'
   if (status === 'ready') return `${why} Quill saved the recording.`

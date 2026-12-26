@@ -1,8 +1,9 @@
 import { api, listOf, upload } from '../api.js'
-import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill } from '../util.js'
+import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill, switchEl } from '../util.js'
 import { parseJitsiUrl, roomHash, rememberRoom, newMeetingRoom } from '../flows.js'
 import { recorder } from '../recorder.js'
 import { captureChoices, captureError } from '../capture.js'
+import { alertPermission, alertsEnabled, setAlertsEnabled } from '../recorderAlerts.js'
 import { createTranscriptList } from '../components/transcriptList.js'
 
 const TABS = [{ id: 'bot', label: 'Jitsi bot' }, { id: 'recorder', label: 'Browser recorder' }, { id: 'upload', label: 'Upload' }]
@@ -91,6 +92,27 @@ function botPanel(panel) {
 }
 
 // ---------------------------------------------------------------- Browser recorder
+function desktopAlerts() {
+  const hint = h('div', { class: 'hint', 'aria-live': 'polite' })
+  const toggle = switchEl('Desktop alerts', alertsEnabled(), async (on, input) => {
+    input.disabled = true
+    await setAlertsEnabled(on)
+    input.checked = alertsEnabled()
+    input.disabled = false
+    explain(on && !input.checked)
+  })
+  function explain(failed) {
+    const permission = alertPermission()
+    toggle.hidden = permission === 'unsupported' || permission === 'denied'
+    if (permission === 'unsupported') hint.textContent = 'This browser does not support desktop alerts.'
+    else if (permission === 'denied') hint.textContent = 'Your browser blocked desktop alerts for Quill.'
+    else if (failed) hint.textContent = 'Desktop alerts are off. You can still see warnings in this tab.'
+    else hint.textContent = 'Get an alert if sound is missing or Quill stops on its own. Alerts can show on a shared screen.'
+  }
+  explain(false)
+  return h('div', { class: 'field' }, toggle, hint)
+}
+
 function recorderPanel(panel) {
   const secure = window.isSecureContext
   const choices = captureChoices(navigator)
@@ -134,7 +156,7 @@ function recorderPanel(panel) {
         radio('mic', 'Microphone only', 'Just what your microphone hears.', false),
         radio('tab', 'Microphone + tab audio', choices.tab ? 'Your voice and sound from one tab.' : 'Try Chrome or Edge on a computer.', !choices.tab),
         choices.system && radio('system', 'Any meeting app', 'Your microphone and all sound from this computer.', false)),
-      help, field('Title', title), err, start)
+      help, field('Title', title), desktopAlerts(), err, start)
   }
 
   function liveUI() {
