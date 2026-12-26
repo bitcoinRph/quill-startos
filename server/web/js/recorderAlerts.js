@@ -42,8 +42,9 @@ export function watchRecorderAlerts(recorder) {
   let pageTitle = ''
   let warning = ''
   let current
+  const notices = new Map()
   function paintTitle() {
-    const title = (!recorder.paused && warning) || pageTitle
+    const title = (!recorder.paused && warning) || [...notices.values()].at(-1) || pageTitle
     const text = title ? `${title} · Quill` : 'Quill'
     if (document.title !== text) document.title = text
   }
@@ -59,8 +60,16 @@ export function watchRecorderAlerts(recorder) {
     // A pause hides the warning without starting a second alert on resume.
     if (changed && warning && !recorder.paused) current = notify(recorder.warning)
   })
-  recorder.addEventListener('autostop', ({ detail }) => {
-    notify('Recording stopped after 15 minutes of silence. Click to open the meeting.', detail.id)
+  function keep(detail, title) {
+    notices.set(detail, title)
+    paintTitle()
+    notify(detail.id ? 'Recording stopped. Click to open the meeting.' : title, detail.id)
+  }
+  recorder.addEventListener('autostop', ({ detail }) => keep(detail, 'Recording stopped'))
+  recorder.addEventListener('incident', ({ detail }) => keep(detail, detail.title))
+  recorder.addEventListener('dismiss', ({ detail }) => {
+    notices.delete(detail)
+    paintTitle()
   })
   return (title) => { pageTitle = title; paintTitle() }
 }

@@ -30,7 +30,7 @@ export function render(root, route, app) {
 
   async function loadLive() {
     const slots = []
-    if (recorder.active) slots.push(banner('Recording in this browser', recorder.title || 'Recording', '#/new/recorder', 'Open recorder'))
+    if (recorder.active) slots.push(banner(recorder.label, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     try {
       for (const m of listOf(await api.get('/meetings', { query: { status: 'live', limit: 5 } }), 'meetings')) {
         let room = ''
