@@ -305,10 +305,33 @@ Server to client:
 - `{"type": "error", "code": "...", "message": "..."}`
 - `{"type": "pong"}`
 
-Server behavior: one monotonic session clock per meeting. Each track's
-offset is the session clock when its first frame arrives; gaps between frames
-are not filled. Each track writes a WAV segment (header fixed up every 5 s,
-crash-safe). Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
+Without a WebSocket subprotocol, the format above stays unchanged. The bot
+uses this path. Track offsets use the server clock at first arrival. The
+server refreshes WAV headers every five seconds.
+
+The browser offers `quill.pcm.v2`. When the server accepts it:
+
+- Send `track` for each input on each connection. Add `elapsed_ms` from
+  the meeting's monotonic clock. On resume, send `track` again.
+- After the usual length and track ID, put the first sample number (uint64)
+  and its meeting time in ms (uint32), both big-endian. PCM stays little-endian.
+  Each track starts at sample zero. A pause or lost input advances time but
+  not the sample number. A jump in time opens a new WAV segment.
+- `{"type":"ack","track_id":"mic","samples":1600}` confirms all samples
+  before 1600. The server flushes the WAV and header to the OS before it
+  confirms. It skips any overlap and won't append beyond a hole. This protects
+  against a process crash, not a disk failure or a power cut.
+- Replay unconfirmed frames in order after a drop. Send `gap` with `track_id`
+  and `at_ms` for a known loss. On Stop, drain each track, wait for confirmation,
+  then send `track_end` for each and `stop` once.
+- A dropped browser meeting has 11 minutes to rejoin. After a restart, repair
+  lengths from the WAV files, allow the same grace period and transcribe the
+  saved files on Stop. Other sources keep the five-minute disconnect timer.
+  Closing status or `meeting_closed` includes `stored` sample counts and
+  `reason`. A manual stop (`stopped`) ends capture; after `expired`, send
+  only the unconfirmed tail to a new meeting marked `(continued)`.
+
+Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
 0.5 s, max speech 20 s) cuts speech; each cut goes to one shared recognizer
 worker queue (one thread, `QUILL_ASR_THREADS`). Results are stored, numbered
 with a per-meeting `seq`, and fanned out to WebSocket and SSE listeners.
@@ -391,8 +414,8 @@ script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
 ### Browser recorder
 
 Use HTTPS or localhost. Quill does not join the call or tell others about the
-recording. The person who records must tell them. The recorder uses the same
-AudioWorklet and protocol as before (section 6). It sends 16 kHz mono PCM16 on
+recording. The person who records must tell them. The recorder uses an
+AudioWorklet and `quill.pcm.v2` (section 6). It sends 16 kHz mono PCM16 on
 `mic` (`me`) and, when shared, `system` (`them`). It never mixes the tracks.
 
 - On desktop Chromium with `getDisplayMedia`, Quill offers tab audio. It also
@@ -410,21 +433,30 @@ AudioWorklet and protocol as before (section 6). It sends 16 kHz mono PCM16 on
   retry for that surface and does not create a meeting. A silent audio track is
   different: the recorder can start, then warn if it hears nothing.
 
+Show **Recording** only with recent input and server confirmations. Retry on
+`online` or after ten seconds without progress. Keep up to ten minutes of sound
+per track in memory. When full, warn when loss starts and keep the older sound.
+If Stop can't finish, keep the tab open. Retry, download a WAV, or choose to
+discard it. A reload or a browser crash can lose any sound not yet saved.
+Sign out stops and saves first. If a mic ends, try to reopen it. If no frames
+arrive for three seconds, try to resume audio and warn about the gap.
+
 The recorder counts 100 ms worklet frames per live track, not wall time. It
 waits for both tracks when both are live. A pause adds no time. A frame counts
 as sound at RMS 0.005 (0.5% of full scale) or above. This lets faint room noise
-and mic hiss count as quiet without requiring digital zero. It is a level check,
-not speech detection: loud noise counts and very soft voices can be missed.
+and mic hiss count as quiet. Each partial or final speech result also resets
+the quiet clock, even if every frame was below the level threshold.
 
 - To avoid warning a listener about a faint mic signal, Quill looks for a
   stronger mic frame (RMS 0.01) since the last shared sound. If the shared track
   has never had sound, warn at 45 seconds. Otherwise warn after 2 minutes with
   no shared sound. Clear the warning when that sound returns.
-- After 10 minutes of quiet on **all** tracks, warn across the app. Sound on
-  either track cancels the pending stop. At 15 minutes, use the normal stop
-  and save path once. Show the reason and a link to the meeting on any page.
+- Warn when Quill hears the call but not the microphone.
+- After 15 minutes of quiet on **all** tracks, warn across the app. Sound on
+  either track cancels the pending stop. At 45 minutes, use the normal stop
+  and save path once. Keep the reason and a link until dismissed.
 
-Both warnings replace the tab title while active. Keep the latest page title
+Warnings replace the tab title while active. Keep the latest page title
 so it returns when the warning clears, even after a page change. A pause hides
 the warning. Resuming does not send the same alert again.
 

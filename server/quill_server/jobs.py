@@ -1,8 +1,8 @@
 """Filesystem-backed transcription queue.
 
 The ``jobs`` table plus the session directories are the queue: after a crash,
-:meth:`JobRunner.recover` re-queues whatever was running and finalizes meetings
-that were still ``live`` from the audio already on disk. Jobs run one at a time;
+:meth:`JobRunner.recover` re-queues interrupted work and repairs live meetings.
+Browser recorders get time to rejoin before finalization. Jobs run one at a time;
 the recognizer thread is the real bottleneck anyway.
 """
 
@@ -161,7 +161,7 @@ class JobRunner:
     # --- crash recovery ---
 
     def recover(self) -> None:
-        """Re-queue interrupted work and finalize meetings left `live` by a crash."""
+        """Re-queue interrupted work and recover meetings left `live` by a crash."""
         self.db.execute("UPDATE jobs SET status='queued' WHERE status='running'")
         for row in self.db.query("SELECT id FROM meetings WHERE status='live'"):
             meeting = self.meetings.require(row["id"])

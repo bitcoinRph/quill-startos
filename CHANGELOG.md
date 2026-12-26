@@ -6,9 +6,13 @@
   and keeps it separate from your mic. If there’s no audio track, Quill tells
   you how to try again. We tested a shared tab in Chromium on Linux with a test
   mic, not whole-computer sound or a desktop meeting app.
-- Quill warns if it hears your mic but not the call. If all tracks stay quiet,
-  it warns after 10 minutes and stops and saves after 15. Pauses don’t count.
-  You can open the meeting from the stop notice on any page.
+- Quill checks what the server saved. During a drop it holds up to 10 minutes
+  per track in the tab and sends the rest when it can. Keep the tab open.
+  If Stop can’t finish, you can try again or download the unsaved sound.
+  The meeting and list flag gaps even when the transcript is ready.
+- Quill warns if it hears only one side. After 15 quiet minutes it warns you
+  but keeps going. After 45 it stops and saves. Pauses don’t count. Sound or
+  recognized words reset the timer. The stop notice stays until you dismiss it.
 - Recorder warnings now appear in the tab title. Turn on **Desktop alerts**
   to get an alert for each new warning and automatic stop. Alerts leave out
   meeting titles, names and transcript text. We checked the browser events in
