@@ -36,11 +36,20 @@ def test_real_shared_tab_and_stub_mic(live_server):
             assert ctx.request.post(f"{base}/api/v1/auth/login", data={"password": ADMIN}).ok
             speaker = ctx.new_page()
             speaker.route(f"{base}/clip.wav", lambda r: r.fulfill(path=TEST_WAV, content_type="audio/wav"))
-            speaker.route(f"{base}/speaker", lambda r: r.fulfill(content_type="text/html", body=(
-                '<title>QuillTestSpeaker</title><audio loop src="/clip.wav"></audio>'
-            )))
+            speaker.route(f"{base}/speaker", lambda r: r.fulfill(
+                content_type="text/html", body="<title>QuillTestSpeaker</title>"))
             speaker.goto(f"{base}/speaker")
-            speaker.evaluate("document.querySelector('audio').play()")
+            # Loop a decoded buffer. An HTML audio element can insert a gap on
+            # each seek, shifting the speech relative to the reference below.
+            speaker.evaluate("""async () => {
+                const ctx = new AudioContext()
+                const source = ctx.createBufferSource()
+                source.buffer = await ctx.decodeAudioData(await (await fetch('/clip.wav')).arrayBuffer())
+                source.loop = true
+                source.connect(ctx.destination)
+                source.start()
+                await ctx.resume()
+            }""")
 
             page = ctx.new_page()
             # Expose the Windows choice on Linux. Do not stub the picker or shared audio.
@@ -61,11 +70,13 @@ def test_real_shared_tab_and_stub_mic(live_server):
             page.get_by_text("Start recording", exact=True).wait_for()
             assert page.get_by_role("radio", name="Any meeting app").is_checked(timeout=3000)
             page.get_by_text("Start recording", exact=True).click()
-            page.wait_for_function("__quillRecorder.conn === 'open' || !!document.querySelector('[role=alert]')", timeout=15000)
+            # Playwright's wait_for_function uses eval, blocked by Quill's CSP.
+            assert wait_for(lambda: page.evaluate("__quillRecorder.conn === 'open'")
+                            or page.locator('[role=alert]').count(), 15)
             assert not page.locator('[role=alert]').count(), page.locator('[role=alert]').all_text_contents()
             mid = page.evaluate("__quillRecorder.meetingId")
             assert page.evaluate("__quillRecorder.streams[1].getVideoTracks().every(t => t.readyState === 'ended')")
-            page.wait_for_function("__quillRecorder.elapsedMs() > 6500")
+            assert wait_for(lambda: page.evaluate("__quillRecorder.elapsedMs() > 6500"), 15)
             page.get_by_text("Stop recording", exact=True).click()
             assert wait_for(lambda: state.meetings.require(mid)["status"] == "ready")
             page.wait_for_url("**/#/meeting/*")
@@ -75,14 +86,14 @@ def test_real_shared_tab_and_stub_mic(live_server):
             page.evaluate("window.silentMic = true; location.hash = '#/new/recorder'")
             page.get_by_role("radio", name="Microphone only").check()
             page.get_by_text("Start recording", exact=True).click()
-            page.wait_for_function("__quillRecorder.conn === 'open'")
+            assert wait_for(lambda: page.evaluate("__quillRecorder.conn === 'open'"), 15)
             quiet_id = page.evaluate("__quillRecorder.meetingId")
             page.evaluate("location.hash = '#/meetings'")
             page.locator('.rec-bar').wait_for(state="detached")
             page.evaluate("for (let i=0; i<6000; i++) __quillRecorder.silence.frame('mic', 0)")
             page.locator('#toasts').get_by_text('will stop').wait_for(timeout=5000)
             page.evaluate("for (let i=0; i<2980; i++) __quillRecorder.silence.frame('mic', 0)")
-            page.locator('#toasts').get_by_text('15 minutes').wait_for(timeout=10000)
+            page.locator('#toasts').get_by_text('stopped recording after 15 minutes').wait_for(timeout=10000)
             assert page.url.endswith('#/meetings')
             assert wait_for(lambda: state.meetings.require(quiet_id)["status"] == "ready")
             assert not page.locator('#toasts').get_by_text('will stop').count()
