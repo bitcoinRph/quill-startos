@@ -42,8 +42,12 @@ _HEDGE = re.compile(r"\b(?:if|unless|when|while|until|before|not|never|or|might|
                     r"regarding|about|scheduled|starting|won['’]t|can['’]t|away|out of town)\b", re.I)
 _BACK_OUT = re.compile(r"\b(?:no(?! later than)|not|out|away|unavailable|unable|can['’]t|cannot|won['’]t|instead|"
                        r"scratch that|cancel|forget|scrap|never mind|can you|could you|changed my mind|"
-                       r"decline|refuse|take that back|back out)\b", re.I)
+                       r"decline|refuse|take that back|back out|lied|kidding|joking|don['’]t)\b", re.I)
 _MOVE = re.compile(r'\b(?:move|push|change|postpone|delay|reschedule|make (?:it|that)|instead|scratch|cancel|scrap|forget)\b', re.I)
+_DELEGATE = re.compile(r"\b(?:(?:he|she|they|we)(?: will| can|['’]ll)|"
+                       r"(?:have|get|ask|let) (?:him|her|them|someone|somebody))\b", re.I)
+_CONDITION = re.compile(r'^(?:only |but )?(?:if|unless|assuming|provided)\b', re.I)
+_RESCHEDULE = re.compile(r'^(?:actually|correction|sorry|wait|rather|on|by|how about)\b', re.I)
 
 
 def _answer_body(answer):
@@ -58,6 +62,10 @@ def action_text(sentence):
     return _UPPER.sub('by', body)
 
 
+def delivery(sentence):
+    return re.match(_DELIVERY + r'\b', sentence, re.I)
+
+
 def commitment_sentences(name, linked, rows, facts, terms, solo):
     """Return the request and answer together, even if only one is dated."""
     i = min(linked)
@@ -70,11 +78,15 @@ def commitment_sentences(name, linked, rows, facts, terms, solo):
         i -= 1
     if linked - {i, end} or len(linked) > 1 and rows[i]['start_ms'] // 1000 == rows[end]['start_ms'] // 1000:
         return
-    for j in range(i, min(len(rows), end+3)):
-        text = rows[j]['text']
+    if _BACK_OUT.search(rows[end]['text']):
+        return
+    for j in range(end+1, min(len(rows), end+3)):
+        text = rows[j]['text'].strip()
         if not close(rows, end, j):
             continue
-        if (matches(name, rows[j]) and _BACK_OUT.search(text)) or (j > end and _MOVE.search(text)):
+        if _MOVE.search(text) or _UNCLEAR.search(text) or _BACK_OUT.search(text) or _CONDITION.search(text):
+            return
+        if facts[j].days and (terms & facts[j].terms or _RESCHEDULE.match(text)):
             return
     request = ''
     if i != end:
@@ -86,16 +98,19 @@ def commitment_sentences(name, linked, rows, facts, terms, solo):
             return
         request = request[cue.start():]
     speech = rows[end]['text'].strip()
-    if (_HEDGE.search(_UPPER.sub('by', speech)) or _UNCLEAR.search(speech) or '?' in speech
+    if (_HEDGE.search(_UPPER.sub('by', speech)) or _UNCLEAR.search(speech) or '?' in speech or _DELEGATE.search(speech)
             or re.search(r'\b(?:could|would|i may|should|weekly|usually|sometimes)\b', speech, re.I)):
         return
     if request:
         # Check all the answer's words, not just an opening assent.
         answer = _answer_body(speech)
-        if _PROMISE.match(answer) or _YES.match(speech):
+        if not re.search(r'[.!?;]\s+', answer) and (_PROMISE.match(answer) or _YES.match(speech)):
             yield request, answer, False
         return
-    for sentence in re.split(r'(?<=[.!?;])\s+', speech):
+    sentences = re.split(r'(?<=[.!?;])\s+', speech)
+    if sum(bool(_PROMISE.match(_answer_body(s))) for s in sentences) > 1:
+        return
+    for sentence in sentences:
         body = _answer_body(sentence)
         if _PROMISE.match(body):
             yield '', body, False

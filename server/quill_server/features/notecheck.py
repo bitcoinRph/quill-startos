@@ -10,7 +10,8 @@ from typing import NamedTuple
 
 from . import _note_claims as claims
 from ._note_repair import split_owner
-from ._note_turns import action_text, chatter, close, commitment_sentences, low_priority, matches, owner_evidence, rejected, settled
+from ._note_turns import (action_text, chatter, close, commitment_sentences, delivery, low_priority,
+                          matches, owner_evidence, rejected, settled)
 from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
@@ -176,8 +177,13 @@ def _promised(owner, linked, segments, facts, written, due, base, lookup, solo):
                 dated = True
             subject = _action_words(part)
             pronoun = re.search(r'\b(?:it|them|this|that|those)\b', sentence, re.I)
-            if reply and pronoun:
-                subject -= {'ready'}
+            if reply and re.match(r'have\b', action, re.I) and 'ready' in subject:
+                subject.remove('ready')
+                if subject and subject == task - {verb}:
+                    continue
+            if delivery(words) and subject and subject == task - {verb}:
+                if reply or verb in {'send', 'mail', 'email', 'deliver', 'provide', 'share', 'return'}:
+                    continue
             # An assent may omit the whole task. A pronoun can stand in for
             # the object, but a different verb or object is a new promise.
             if (reply and not subject) or (pronoun and subject == {verb}):
