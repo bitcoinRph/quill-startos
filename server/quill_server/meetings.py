@@ -631,12 +631,18 @@ class MeetingService:
 
     def note_draft(self, meeting_id: str) -> Row | None:
         row = self.require(meeting_id)
-        draft = self.db.one("SELECT markdown, version, stale, warnings_json, omissions_json, source, title "
+        draft = self.db.one("SELECT markdown, version, stale, warnings_json, checked_json, omissions_json, source, title "
                             "FROM note_drafts WHERE meeting_id=?", (row['id'],))
         if draft is None:
             return None
         draft["warnings"] = json.loads(draft.pop("warnings_json"))
         draft.update(json.loads(draft.pop('omissions_json')))
+        checked = json.loads(draft.pop('checked_json'))
+        if checked:
+            # A speaker or transcript can change without an edit to the notes.
+            draft['review_keys'] = notecheck.review_keys(draft['markdown'], draft['warnings'],
+                                                         self.segments(row['id'], with_words=False))
+        draft['checked'] = [] if draft['stale'] else sorted(set(checked).intersection(draft['review_keys'].values()))
         if draft['title']:
             draft['keep_title'] = not row['default_title']
         return {**draft, "stale": bool(draft["stale"]), "status": "draft"}
@@ -669,6 +675,7 @@ class MeetingService:
         markdown, result, scanned = notecheck.preview(markdown, segments, day, people, own, digest=digest,
                                                       repairs=repairs, add_dates=fresh, previous=previous)
         self._scanned, self._scan_key = scanned, (mid, day)
+        result['review_keys'] = notecheck.review_keys(markdown, result['warnings'], segments)
         return markdown, json.dumps(result.pop('warnings')), json.dumps(result)
 
     def store_draft(self, snapshot: Row, markdown: str, *, warnings: list[Row] | None = None, digest: str = "",
@@ -689,7 +696,7 @@ class MeetingService:
                     "INSERT INTO note_drafts(meeting_id, version, markdown, warnings_json, omissions_json, digest_md, source, title) "
                     "VALUES (?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(meeting_id) DO UPDATE SET version=excluded.version, markdown=excluded.markdown, stale=0, "
-                    "omissions_json=excluded.omissions_json, "
+                    "omissions_json=excluded.omissions_json, checked_json='[]', "
                     "warnings_json=excluded.warnings_json, digest_md=excluded.digest_md, source=excluded.source, title=excluded.title",
                     (mid, version, markdown, issues, omitted, digest, source, title.strip()[:200]),
                 )
@@ -700,7 +707,8 @@ class MeetingService:
         except sqlite3.Error:
             raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
 
-    def edit_draft(self, meeting_id: str, version: str, markdown: str, title: str | None = None) -> Row:
+    def edit_draft(self, meeting_id: str, version: str, markdown: str, title: str | None = None,
+                   checked: list[str] | None = None) -> Row:
         # Check the version and rotate it under the same write lock. Like a
         # replacement, an edit must also invalidate any model call in flight.
         if not markdown.strip():
@@ -709,13 +717,15 @@ class MeetingService:
             with self.db.transaction():
                 row = self.notes_snapshot(meeting_id, version, require_fresh=True)
                 mid = row['id']
-                old = self.db.one('SELECT markdown, warnings_json, digest_md FROM note_drafts WHERE meeting_id=?', (mid,))
+                old = self.db.one('SELECT markdown, warnings_json, checked_json, digest_md FROM note_drafts WHERE meeting_id=?', (mid,))
                 assert old is not None
                 repairs = remaining_repairs(old['markdown'], markdown, json.loads(old['warnings_json']))
                 _, issues, omitted = self._check_draft(row, markdown, repairs, old['digest_md'], fresh=False)
+                requested = checked if checked is not None else json.loads(old['checked_json'])
+                kept = sorted(set(requested).intersection(json.loads(omitted)['review_keys'].values()))
                 self.db.execute('UPDATE note_drafts SET version=?, markdown=?, title=COALESCE(?,title), '
-                                'warnings_json=?, omissions_json=? WHERE meeting_id=?',
-                                (new_id('drf'), markdown, title, issues, omitted, mid))
+                                'warnings_json=?, omissions_json=?, checked_json=? WHERE meeting_id=?',
+                                (new_id('drf'), markdown, title, issues, omitted, json.dumps(kept), mid))
                 self._review_changed(mid)
                 draft = self.note_draft(mid)
                 assert draft is not None

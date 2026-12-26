@@ -157,6 +157,7 @@ MIGRATIONS: list[str] = [
         version TEXT NOT NULL,
         stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
         warnings_json TEXT NOT NULL DEFAULT '[]',
+        checked_json TEXT NOT NULL DEFAULT '[]',
         omissions_json TEXT NOT NULL DEFAULT '{}',
         digest_md TEXT NOT NULL DEFAULT '',
         markdown TEXT NOT NULL CHECK(length(trim(markdown)) > 0)

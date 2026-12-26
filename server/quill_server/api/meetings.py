@@ -54,6 +54,10 @@ class ReviewNotes(BaseModel, extra="forbid"):
     title: str | None = None
 
 
+class EditDraft(ReviewNotes):
+    checked: list[str] | None = None
+
+
 class SaveNotes(BaseModel, extra="forbid"):
     markdown: str
     title: str | None = None
@@ -278,9 +282,9 @@ def get_draft(meeting_id: str, request: Request, response: Response, state: AppS
 
 
 @authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
-def edit_draft(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def edit_draft(meeting_id: str, body: EditDraft, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return state.meetings.edit_draft(meeting_id, body.version, body.markdown, body.title)
+    return state.meetings.edit_draft(meeting_id, body.version, body.markdown, body.title, body.checked)
 
 
 @authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])

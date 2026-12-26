@@ -1,6 +1,8 @@
 """Private review hints from text alone. No model calls, storage or cross-call cache."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from datetime import date
@@ -31,6 +33,32 @@ def _links(line):
         times.extend(parse_clock(t) for t in match[1].split(','))
         return ' '
     return _LINK.sub(collect, line).strip(), list(dict.fromkeys(times))
+
+
+def review_keys(markdown, warnings, segments):
+    """Identify the exact claim, warning and speech shown together, not a mutable line number."""
+    by_time = defaultdict(list)
+    for i, segment in enumerate(segments):
+        by_time[segment['start_ms'] // 1000 * 1000].append(i)
+    issues = defaultdict(list)
+    for warning in warnings:
+        if 'line' in warning:
+            issues[warning['line']].append({k: v for k, v in warning.items() if k != 'line'})
+    lines = markdown.split('\n')
+    counts = Counter(lines)
+    keys = {}
+    for line, group in issues.items():
+        if not 1 <= line <= len(lines):
+            continue
+        words = lines[line - 1]
+        _, times = _links(words)
+        times.extend(w['at_ms'] // 1000 * 1000 for w in group if 'at_ms' in w)
+        indices = {j for t in times for i in by_time[t] for j in range(i, min(i + 3, len(segments)))}
+        evidence = [(s['speaker'], s['start_ms'], s['text']) for i in sorted(indices) for s in [segments[i]]]
+        # Don't silently transfer a check to a duplicate if one copy disappears.
+        identity = [words, line if counts[words] > 1 else None, group, evidence]
+        keys[str(line)] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return keys
 
 
 def _terms(text):
