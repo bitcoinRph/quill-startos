@@ -9,7 +9,8 @@ from datetime import date
 from typing import NamedTuple
 
 from ._note_repair import split_owner
-from ._note_values import Day, Number, ordinals, read
+from ._note_turns import chatter, low_priority, matches, owner_evidence, rejected, settled
+from ._note_values import Day, Number, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
 _LINK = re.compile(rf'\[({CLOCK_PATTERN}(?:\s*,\s*{CLOCK_PATTERN})*)\]')
@@ -17,12 +18,19 @@ _TASK = re.compile(r'^[-*+]\s+\[[ xX]\]\s+(.+)$')
 _DUE = re.compile(r'\(\s*due:?\s*(\d{4}-\d\d-\d\d)\s*\)', re.I)
 _COMMIT = re.compile(r"\b(?:(?:i|we)(?: will|['’]ll)|we agreed|can you)\b", re.I)
 _SELF = re.compile(r"\bi(?: will|['’]ll| can['’]t| cannot)\b", re.I)
-_REVISION = re.compile(r'\b(?:move[sd]?|change[sd]?|cut|raised?|reduced?) to\b', re.I)
+_REVISION = re.compile(r'\b(?:move[sd]?|change[sd]?|cut|raised?|reduced?|push(?:ed)?) (?:it )?to\b', re.I)
 _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)|correction|correct that|sorry|"
                          r"was wrong|insists? on|^no[,.:]|now[,.:])", re.I)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
 _DEADLINE = re.compile(r'\b(?:by|due|until|deadline|tomorrow|tonight)\b', re.I)
-_LOWER_BOUND = re.compile(r"\b(?:(?<!day )after|(?:not|never|no|\w+n['’]t)\s+(?:before|until|(?:earlier|sooner)\s+than))\b", re.I)
+_LOWER_BOUND = re.compile(r"\b(?:(?<!day )after|(?:once .{0,35}|when .{0,35})past|"
+                          r"(?:cannot|can not|not|never|no|\w+n['’]t)(?:\s+\w+){0,6}\s+"
+                          r"(?:before|until|(?:earlier|sooner)\s+than))\b", re.I)
+_PAST = re.compile(r'\b(?:old|first(?! of)|initial|earlier|original(?:ly)?|propos(?:al|ed)|declined|refused|'
+                   r'ruled out|rejected|previous(?:ly)?|instead of|was not|not approved|against|no signing)\b', re.I)
+_NONE = re.compile(r'^(?:[^:]{1,60}:\s*)?(?:none\b|nothing (?:was )?(?:stated|noted|assigned)|'
+                   r'(?:there (?:are|were) )?no (?:open |new |further )?(?:questions|tasks|actions|action items|decisions|issues|updates|next steps)\b)|'
+                   r'\b(?:not (?:stated|mentioned|recorded)|do not exist)\.?$', re.I)
 _TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
 _AGREED = re.compile(r'\b(?:it is|agreed|settled|final|confirmed|deal|go with)\b', re.I)
 _WORD = re.compile(r'\w+')
@@ -113,19 +121,16 @@ def _deadline(days, base):
     return (None, 'past') if when < base else (when, '')
 
 
-def _owner_issue(owner, roster, initials, linked, segments, speech):
+def _owner_issue(owner, roster, initials, linked, segments, speech, facts, terms):
     if not owner:
         return True, None
     name = _ROLE.sub('', owner.casefold())
     if initials[name] > 1:
         return True, None
     source = segments[next(iter(linked))] if len(linked) == 1 else None
-    if source and _SELF.search(source['text']):
-        speaker = source['speaker'].casefold()
-        refusal = re.search(r"\bi (?:can['’]t|cannot)\b", source['text'], re.I)
-        is_speaker = name in (speaker, speaker.partition(' ')[0])
-        if is_speaker == bool(refusal):
-            return True, source
+    issue, i = owner_evidence(name, linked, segments, facts, terms)
+    if issue is not None:
+        return issue, segments[i]
     if name in roster or initials[name] == 1:
         return False, None
     # In a solo dictation one first-name label isn't a participant list.
@@ -135,7 +140,7 @@ def _owner_issue(owner, roster, initials, linked, segments, speech):
     return ' ' + ' '.join(_WORD.findall(name)) + ' ' not in speech, None
 
 
-def _missing_date(written, said, partial):
+def _missing_date(written, said, partial, months=()):
     names = {d.words.casefold() for d in said}
     actual = _dates(said)
     weekdays = {d.weekday() for d in actual}
@@ -147,7 +152,11 @@ def _missing_date(written, said, partial):
             continue
         if day.when in actual:
             continue
-        if day.when and day.when.day in partial and not any(d.month == day.when.month for d in actual):
+        if (day.when and day.when.day in partial and len(months) == 1 and day.when.month not in months
+                and not re.fullmatch(r'\d{4}-\d\d-\d\d', day.words)):
+            return day.words
+        if day.when and day.when.day in partial and (any(d.ordinal == day.when.day for d in said)
+                                                    or not any(d.month == day.when.month for d in actual)):
             continue
         if not day.when and not day.problem and any(name.startswith(day.words.casefold() + ' ') for name in names):
             continue
@@ -157,6 +166,31 @@ def _missing_date(written, said, partial):
 
 def _evidence(segment):
     return dict(at_ms=segment['start_ms'], speaker=segment['speaker'], quote=segment['text'][:300])
+
+
+def _old_days(segments, facts):
+    """Index explicit replacements, including a later denial of the old day number."""
+    retired = {}
+    previous = defaultdict(list)
+    for i, f in enumerate(facts):
+        if not f.days:
+            continue
+        text = segments[i]['text']
+        change = _REVISION.search(text) or _CORRECTION.search(text)
+        if change and i and facts[i-1].days and _dates(f.days) - _dates(facts[i-1].days):
+            retired[i-1] = i
+        for day in f.days:
+            key = day.ordinal or (day.when and day.when.day)
+            if not key:
+                continue
+            before = text[:text.find(day.words)].rstrip().lower()
+            if before.endswith(('not', 'instead of', 'rather than')):
+                for j in previous.pop(key, []):
+                    if i != j and (change or i-j <= 3):
+                        retired[j] = i
+            else:
+                previous[key].append(i)
+    return retired
 
 
 def _replacements(segments, facts):
@@ -208,14 +242,29 @@ def _replacements(segments, facts):
     return retired, offers
 
 
-def _omissions(segments, facts, used, mentioned, terms, digest):
+_TAKEN_BACK = re.compile(r"\b(?:not|never|no (?!rush|problem)|scratch that|cancel that|withdrawn|denied|rejected|"
+                         r"joking|kidding|was wrong|old (?:price|plan|figure)|instead of|rather than|"
+                         r"would have been|isn['’]t|don['’]t (?:pay|add|send|use)|won['’]t)\b", re.I)
+
+
+def _omissions(segments, facts, used, mentioned, terms, digest, blocked):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
-    buckets = [[], [], [], []]
+    buckets = [[], [], [], [], []]
     seen = set()
     covered = set()
     by_time = {}
 
     retired, offers = _replacements(segments, facts)
+    retired.update(blocked)
+    # Add copies a sentence, not just the highlighted token. Never copy a
+    # mixed correction (even from a digest or as a second commitment).
+    for i, (segment, f) in enumerate(zip(segments, facts)):
+        text = segment['text']
+        if not (f.numbers or f.days or _COMMIT.search(text) or digest):
+            continue
+        if (chatter(text) or _TAKEN_BACK.search(text) or
+                len(f.numbers) + len(f.days) > 1 and (_CORRECTION.search(text) or _REVISION.search(text))):
+            retired.add(i)
 
     def add(rank, key, segment, kind, detail, said='', **extra):
         if key not in seen:
@@ -238,25 +287,28 @@ def _omissions(segments, facts, used, mentioned, terms, digest):
                 n, earlier, mixed = offers[i]
                 present = not mentioned.isdisjoint(n.keys(source=True))
                 if not present or earlier:
-                    add(0, ('revision', i), segment, 'number', n.display or n.key, n.words,
+                    add(0, ('revision', n.key), segment, 'number', n.display or n.key, n.words,
                         earlier=earlier, no_add=bool(present or mixed))
             continue
         by_time[stamp] = segment
         text = segment['text']
         folded = text.casefold()
+        low = low_priority(text)
         missing = [n for n in f.numbers if n.display and mentioned.isdisjoint(n.keys(source=True))]
         for n in missing:
             rank = 0 if n.display[0] in '$£€' or n.currency or n.alternatives else 2
-            add(rank, (n.display, folded), segment, 'number', n.display, n.words)
+            subject = f.terms - {'yes', 'okay', 'agreed', 'costs', 'cost', 'right', 'price', 'correct'}
+            subject = subject - _terms(n.words)
+            add(4 if low else rank, (n.display, frozenset(subject)), segment, 'number', n.display, n.words)
         if stamp in used or missing:
             continue
         commitment = _COMMIT.search(text)
         if commitment:
             content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
             if content and len(content & terms) * 2 < len(content):
-                add(1, ('commitment', folded), segment, 'commitment', text)
+                add(4 if low else 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
         elif f.days and _DEADLINE.search(text) and not f.terms <= terms:
-            add(1, ('deadline', text.casefold()), segment, 'deadline', ', '.join(d.words for d in f.days))
+            add(4 if low else 1, ('deadline', folded), segment, 'deadline', ', '.join(d.words for d in f.days))
     for line in digest.splitlines():
         body, times = _links(line)
         if not body or not times or used.intersection(times) or _terms(body) <= terms:
@@ -279,7 +331,8 @@ def _changed(linked, written, facts, segments, corrections, revisions):
             continue
         # A bare correction must be close. Farther away require a repeated
         # subject and an explicit change like "the budget was cut to ...".
-        subjects = written.terms & source.terms
+        numeric = {w for n in source.numbers for w in _WORD.findall(n.words.casefold())}
+        subjects = written.terms & source.terms - numeric
         candidates = set(range(i + 1, min(len(facts), i + 4))) & corrections
         for word in subjects:
             if word in revisions:
@@ -289,9 +342,46 @@ def _changed(linked, written, facts, segments, corrections, revisions):
             if j > i + 1 and not (subjects & later.terms or old & later.values):
                 continue
             if old and later.values - written.values and (later.values - source.values or old - later.values):
+                if not (old & later.values or subjects & later.terms or _REVISION.search(segments[j]['text'])
+                        or re.search(r'\b(?:make (?:it|that)|correction|instead|now)\b', segments[j]['text'], re.I)):
+                    continue
                 return segments[j]
             if days and _dates(later.days) - _dates(written.days):
                 return segments[j]
+    return None
+
+
+def _summary_name(body, known):
+    # A capital at a sentence boundary alone is weak evidence. Look for a
+    # name pair, a speaker-like subject, or a named recipient instead.
+    words = re.findall(r'\w+|[.!?]', body)
+    for i, word in enumerate(words):
+        if not word.istitle() or word.casefold() in known or word.casefold() in STOPWORDS:
+            continue
+        prev = words[i-1] if i else ''
+        following = words[i+1] if i+1 < len(words) else ''
+        if (following.lower() in {'will', 'agreed', 'asked', 'accepted', 'approved', 'owns', 'promised', 'said'}
+                or prev.lower() in {'to', 'by', 'with', 'from'}
+                or prev.istitle() and prev.lower() not in STOPWORDS):
+            return word
+    return ''
+
+
+def _conflicts(claim, references):
+    # Compare a single subject and a single reading. Multi-topic paragraphs
+    # need real language understanding, not a bag of all their numbers.
+    def parts(f):
+        values = f.values | _dates(f.days)
+        tokens = {w for n in [*f.numbers, *f.days] for w in _WORD.findall(n.words.casefold())}
+        return f.terms - tokens, values
+
+    subject, values = parts(claim)
+    if not subject or len(values) != 1:
+        return None
+    for line, ref, source in references:
+        other, readings = parts(ref)
+        if subject == other and len(readings) == 1 and readings.isdisjoint(values):
+            return line, source
     return None
 
 
@@ -362,12 +452,26 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     for w in warnings:
         repaired[w['line']].add(w['kind'])
     lines = markdown.split('\n')
+    section = ''
+    ignored = set()
+    tasks = defaultdict(list)
+    summaries, references = [], []
+    refused = rejected(segments, facts)
+    old_days = _old_days(segments, facts)
+    names = None
     for line, original in enumerate(lines, 1):
         raw = original.strip()
-        if not raw or (not email and raw.startswith('#')):
+        if not raw:
             continue
         body, times = _links(raw)
+        plain = body.strip('#*+ -_').strip()
+        if not email and (raw.startswith('#') or plain.endswith(':') or _NONE.search(plain)):
+            if raw.startswith('#') or plain.lower().rstrip(':') in ('summary', 'open questions'):
+                section = plain.lower().rstrip(':')
+            ignored.add(line)
+            continue
         task = _TASK.match(body)
+        summary = not email and not task and section in ('summary', 'overview', 'recap') and not times
         owner = None
         if task:
             owner, body = split_owner(task[1])
@@ -380,6 +484,9 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         near = {j for i in linked for j in range(max(0, i - 2), min(len(facts), i + 3))
                 if abs(j - i) <= 1 or abs(segments[j]['start_ms'] - segments[i]['start_ms']) <= 8000}
         nearby = {k for j in near for n in facts[j].numbers for k in n.keys(source=True)}
+        if written.numbers and linked:
+            scale_words = {word for j in near for word in facts[j].terms}
+            nearby.update(scaled_keys((n for j in linked for n in facts[j].numbers), scale_words))
         exact_days = [d for i in sorted(linked) for d in facts[i].days]
 
         def warn(kind, words, source=None, **extra):
@@ -388,14 +495,30 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             evidence = _evidence(source) if source else {}
             warnings.append(dict(kind=kind, line=line, detail=words[:200], times=times, **evidence, **extra))
 
-        if not email and not linked and not set(times).intersection(marks) and 'unknown_time' not in repaired[line]:
+        if summary:
+            summaries.append((line, written))
+            if names is None:
+                names = set(speech.split()) | set(own.spoken.split()) | set(' '.join(roster).split())
+            if name := _summary_name(body, names):
+                warn('name_not_said', name)
+        elif not email and not linked and not set(times).intersection(marks) and 'unknown_time' not in repaired[line]:
             claim = body.lstrip('-*+ ').strip()
             if (task or written.values or len(claim.split()) > 1) and claim and claim not in own_text:
                 warn('no_source', claim)
+        if linked and not email:
+            references.append((line, written, segments[min(linked)]))
+            if section == 'open questions' and (answer := settled(linked, segments, facts, written.terms)):
+                warn('settled_question', body, answer)
         if task:
-            unknown, source = _owner_issue(owner, roster, initials, linked, segments, speech)
+            unknown, source = _owner_issue(owner, roster, initials, linked, segments, speech, facts, written.terms)
             if unknown:
                 warn('owner_unknown', owner or task[1], source)
+            elif source and not exact_days:
+                exact_days = lookup(source['text']).days
+            if owner:
+                key = tuple(w for w in _WORD.findall(_DUE.sub('', body).casefold()) if w not in STOPWORDS)
+                if key:
+                    tasks[key].append((line, owner, times, source))
 
         seen = set()
         history = len(written.numbers) > 1 and _HISTORY.search(body)
@@ -416,7 +539,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                     continue
             if n.key in calendar and n.words.isdigit():
                 continue
-            if not times and not email and n.words[0].isalpha():
+            if not times and not email and not summary and n.words[0].isalpha():
                 continue  # an unlinked prose summary is already flagged as such
             found = next((locations[k] for k in keys if k in locations), None)
             if found is None:
@@ -432,20 +555,52 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                           not any(p.endswith(' ' + d.words.casefold()) and p in body.casefold() for p in roster)]
         if email and re.fullmatch(r'(?:thanks|thank you) for today[.!]?', body, re.I):
             dates_to_check = []
-        missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial) if dates_to_check else ''
-        later = _changed(linked, written, facts, segments, corrections, revisions)
+        if task:
+            # A bare month can describe the material, not a deadline.
+            dates_to_check = [d for d in dates_to_check if d.when or d.ordinal or d.problem or d not in known_days]
+        months = nearby_months(d for j in near for d in facts[j].days) if partial else set()
+        missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial, months) if dates_to_check else ''
+        past = history or _PAST.search(body)
+        later = None if past else _changed(linked, written, facts, segments, corrections, revisions)
+        if not past and written.days and not later:
+            for i in linked:
+                if i in old_days and not _missing_date(written.days, facts[i].days, set()):
+                    later = segments[old_days[i]]
+                    break
         if later:
             warn('changed_after', body, later)
+        elif not past and not email and (task or written.values) and not missing:
+            for i in linked:
+                if i in refused and (task or written.values & facts[i].values):
+                    warn('withdrawn', body, segments[refused[i]])
+                    break
         if missing:
             warn('date_not_in_line', missing)
-        if not task or not exact_days or missing or later:
+        if not task or not exact_days or missing or later or unknown:
             continue
         due, problem = _deadline(exact_days, base)
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))
-        if problem or len({d.words.lower() for d in exact_days if d.when}) > 1 and ' and ' in body.lower():
-            warn('other_date_in_line', dates, segments[min(linked)], reason=problem or 'several')
+        distinct = {d.words.lower() for d in exact_days if d.when}
+        multiple = len(distinct) > 1 and ' and ' in body.lower()
+        if (problem == 'several' or multiple) and distinct <= {d.words.lower() for d in written.days}:
+            continue
+        if problem in ('several', 'disagree') and len(linked) == 1:
+            # A first-person promise followed by a separate deadline for the listener.
+            first, _, rest = segments[min(linked)]['text'].partition('.')
+            if _SELF.search(first) and re.search(r'\byour\b', rest, re.I):
+                promised = lookup(first).days
+                if distinct <= {d.words.lower() for d in written.days}:
+                    continue
+                if ' and ' not in body.lower() and _dates(promised) & _dates(written.days):
+                    due, problem = _deadline(promised, base)
+                else:
+                    problem = 'several'
+        if problem or multiple:
+            evidence = next((segments[i] for i in sorted(linked) if facts[i].days), source)
+            warn('other_date_in_line', dates, evidence, reason=problem or 'several')
         elif due and add_dates and not _DUE.search(body) and not repaired[line] - {'date_removed'}:
-            if _LOWER_BOUND.search(body) or any(_LOWER_BOUND.search(segments[j]['text']) for j in linked):
+            if (_LOWER_BOUND.search(body) or any(_LOWER_BOUND.search(segments[j]['text']) for j in linked)
+                    or source and _LOWER_BOUND.search(source['text'])):
                 continue
             # An invitation's event date need not be the day to send it.
             if 'invite' in written.terms and not any(_DEADLINE.search(segments[j]['text']) for j in linked):
@@ -455,5 +610,31 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 warnings = [w for w in warnings if not (w['line'] == line and w['kind'] == 'date_removed'
                                                          and w['detail'] == due.isoformat())]
 
-    left, more = ([], 0) if email else _omissions(segments, facts, used, mentioned, terms, digest)
+    warnings = [w for w in warnings if w['line'] not in ignored]
+    for line, claim in summaries:
+        if conflict := _conflicts(claim, references):
+            other, evidence = conflict
+            warnings.append(dict(kind='summary_conflict', line=line, related_line=other,
+                                 detail=lines[other-1][:200], times=[], **_evidence(evidence)))
+    for group in tasks.values():
+        if len(group) != 2:
+            continue
+        (a, first, _, sa), (b, second, _, sb) = group
+        if first.casefold() == second.casefold():
+            continue
+        evidence = sb or sa
+        for num, owner, times, _ in group:
+            if evidence and matches(owner.casefold(), evidence) and not any(
+                    w['line'] == num and w['kind'] == 'owner_unknown' for w in warnings):
+                continue
+            other = b if num == a else a
+            item = next((w for w in warnings if w['line'] == num and w['kind'] == 'owner_unknown'), None)
+            if item is None:
+                item = dict(kind='owner_unknown', line=num, detail=owner, times=times)
+                warnings.append(item)
+            item.update(related_line=other, related=lines[other-1][:200])
+            if evidence:
+                item.update(_evidence(evidence))
+    left, more = ([], 0) if email else _omissions(segments, facts, used, mentioned, terms, digest,
+                                                 set(old_days) | set(refused))
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

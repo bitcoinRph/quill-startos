@@ -345,6 +345,22 @@ def ordinals(text):
     return {int(t[:-2]) if t[0].isdecimal() else _ORD[t.lower().replace('-', ' ')] for t in _ORDINAL.findall(text)}
 
 
+def nearby_months(days):
+    return {_MONTHS[w] for d in days for w in d.words.lower().split() if w in _MONTHS}
+
+
+def scaled_keys(numbers, words):
+    """Support shorthand only in the presence of one unambiguous local scale."""
+    scales = {_MULT[w.rstrip('s')] for w in words if w.rstrip('s') in _MULT}
+    if len(scales) != 1:
+        return
+    power, = scales
+    for n in numbers:
+        if (not n.currency and n.key.isdigit() and 0 < len(n.key) <= 3 and not n.alternatives
+                and not n.words.endswith(('%', 'percent'))):
+            yield from n._replace(key=n.key + '0'*power).keys(source=True)
+
+
 _DATE = re.compile(
     rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?P<weeks>a|{"|".join(_SMALL)}|\d{{1,3}}) +weeks? +from +(?P<anchor>today|tomorrow|now)|'
     rf'(?P<rel>{"|".join(_REL)})|'
