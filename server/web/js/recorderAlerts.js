@@ -46,7 +46,8 @@ export function watchRecorderAlerts(recorder) {
   function paintTitle() {
     const reconnecting = recorder.phase === 'recording' && recorder.conn === 'reconnecting'
     const title = (!recorder.paused && warning) || [...notices.values()].at(-1) || (reconnecting ? '' : pageTitle)
-    const prefix = reconnecting ? 'Reconnecting · ' : ''
+    const waiting = recorder.phase === 'recording' && recorder.label?.startsWith('Waiting for the server')
+    const prefix = reconnecting ? 'Reconnecting · ' : waiting ? 'Waiting for the server to save audio · ' : ''
     const text = prefix + (title ? `${title} · Quill` : 'Quill')
     if (document.title !== text) document.title = text
   }

@@ -1,8 +1,7 @@
 """Live ingest (spec section 6): tracks, VAD, recognizer queue, fan-out.
 
-One :class:`LiveMeeting` per meeting that is receiving audio. Everything here
-runs on the event loop; the only cross-thread hop is the recognizer result,
-which is marshalled back with ``call_soon_threadsafe``.
+One :class:`LiveMeeting` per meeting. Recognition and per-track browser
+checkpoints run off the event loop.
 """
 
 from __future__ import annotations
@@ -143,6 +142,7 @@ class LiveTrack:
         self.cutter = cutter
         self.owner = owner
         self.offset_ms: int | None = None  # set by the first frame
+        self.first: int | None = None  # logical sample number, including any lost prefix
         self.partial: Partial | None = None
         self.epoch = 0  # counts VAD cuts: a partial decoded for an older epoch is stale
         self.next_partial_at = 0  # stream sample when the next partial may be queued
@@ -169,6 +169,7 @@ class LiveMeeting:
         self.browser = hub.meetings.require(meeting_id)["source"] == "browser"
         self.recovered = False
         self.stored = stored_samples(hub.meetings, meeting_id)
+        self.writes: dict[str, TrackWrites] = {}
 
     # --- clock and tracks ---
 
@@ -178,7 +179,7 @@ class LiveMeeting:
     def register_track(self, msg: dict[str, Any], owner: "LiveConnection | None") -> None:
         """Register (or re-describe) a track; raises :class:`LiveError` on bad input."""
         hub = self.hub
-        if self.stopping:
+        if self.stopping and str(msg.get('track_id')) not in self.writes:
             # The meeting was stopped while this client's socket stayed open. A track opened now would
             # set the finished meeting back to `live`, and nothing is left that would end it.
             raise LiveError("meeting_closed", "the meeting has been stopped and no longer accepts audio")
@@ -223,7 +224,7 @@ class LiveMeeting:
             hub.meetings.emit("meeting.started", self.id)
         self.active[track_id] = track
 
-    def on_frame(self, track_id: str, pcm: bytes, at_ms: int | None = None) -> None:
+    async def on_frame(self, track_id: str, pcm: bytes, at_ms: int | None = None) -> None:
         track = self.active.get(track_id)
         if track is None:
             raise LiveError("unknown_track", f"track {track_id!r} is not registered")
@@ -243,10 +244,8 @@ class LiveMeeting:
         if at_ms is None:
             track.wav.write(usable)
         else:
-            # Make the samples visible outside Python before advancing the
-            # cursor. Crash recovery reconstructs it from actual WAV lengths.
-            track.wav.checkpoint(usable)
-            self.stored[track_id] = self.stored.get(track_id, 0) + len(usable) // 2
+            await asyncio.to_thread(track.wav.checkpoint, usable, self.hub.config.db_path)
+            self.stored[track_id] = (track.first or 0) + track.wav.frames
         self._submit(track, track.cutter.feed(np.frombuffer(usable, dtype=np.int16)))
         self._maybe_partial(track)
 
@@ -265,6 +264,7 @@ class LiveMeeting:
         start = track.offset_ms or 0
         return {
             "file": track.file,
+            **({"first_sample": track.first} if track.first is not None else {}),
             "start_offset_ms": start,
             "end_offset_ms": start + track.wav.frames * 1000 // SAMPLE_RATE,
             "frames_written": track.wav.frames,
@@ -278,7 +278,7 @@ class LiveMeeting:
         if row is None:
             return
         info = self._segment_info(track)
-        files = [s for s in row["segments"] if s["file"] != track.file] + [info]
+        files = [info if s['file'] == track.file else s for s in row['segments']]
         self.hub.meetings.save_track_segments(
             self.id, track.id, files, "complete" if closed else "live", info["end_offset_ms"]
         )
@@ -497,7 +497,11 @@ class LiveMeeting:
         while True:
             await asyncio.sleep(MAINTENANCE_S)
             for track in list(self.active.values()):
-                track.wav.update_header()
+                if track.first is not None:
+                    if track.id in self.writes:
+                        continue  # worker owns this writer until checkpoint completes
+                else:
+                    track.wav.update_header()
                 try:
                     self._persist(track)
                 except ApiError:
@@ -538,6 +542,13 @@ class LiveMeeting:
 
     # --- stop ---
 
+    async def drain(self, tid: str | None = None) -> None:
+        writes = [w for key, w in self.writes.items() if tid is None or key == tid]
+        for w in writes:
+            w.flush.set()
+        for w in writes:
+            await asyncio.shield(w.task)
+
     async def stop(self, *, expired: bool = False) -> None:
         if self.stopping or (expired and self.connections):
             return
@@ -547,6 +558,7 @@ class LiveMeeting:
             self._grace = None
         meetings = self.hub.meetings
         try:
+            await self.drain()
             if meetings.require(self.id)["status"] == "live":
                 meetings.emit("meeting.ended", self.id)
             with meetings.db.transaction():
@@ -618,15 +630,78 @@ class LiveError(Exception):
 
 
 def stored_samples(meetings: MeetingService, meeting_id: str) -> dict[str, int]:
-    return {t["id"]: sum(s["frames_written"] for s in t["segments"]) for t in meetings.tracks(meeting_id)}
+    result = {}
+    for t in meetings.tracks(meeting_id):
+        cursor = 0
+        for piece in t['segments']:
+            if piece['frames_written']:
+                cursor = max(cursor, piece.get('first_sample', cursor) + piece['frames_written'])
+        result[t['id']] = cursor
+    return result
+
+
+class TrackWrites:
+    """One ordered lane per track, independent of the lifetime of a socket."""
+
+    def __init__(self, meeting: LiveMeeting, tid: str):
+        self.meeting, self.tid = meeting, tid
+        self.flush = asyncio.Event()
+        self.pending = deque()
+        self.size = 0
+        self.task = asyncio.create_task(self.run())
+
+    def add(self, conn: 'LiveConnection', first: int, at: int, pcm: bytes) -> None:
+        if self.size > 4 * MAX_FRAME_BYTES or len(self.pending) >= 128:
+            raise LiveError('busy', 'The disk is slow. Reconnect and try again.')
+        self.pending.append((conn, first, at, pcm))
+        self.size += len(pcm)
+        if self.size >= SAMPLE_RATE * 2:
+            self.flush.set()
+
+    async def run(self) -> None:
+        m, tid = self.meeting, self.tid
+        try:
+            while self.pending:
+                try:
+                    await asyncio.wait_for(self.flush.wait(), 1)
+                except TimeoutError:
+                    pass
+                self.flush.clear()
+                conn, first, at, pcm = self.pending.popleft()
+                chunks = [pcm]
+                size = len(pcm)
+                while self.pending:
+                    owner, index, ms, data = self.pending[0]
+                    if owner is not conn or index != first + size // 2 or ms != at + size // 32:
+                        break
+                    self.pending.popleft()
+                    chunks.append(data)
+                    size += len(data)
+                self.size -= size
+                if self.pending or m.stopping:
+                    self.flush.set()
+                try:
+                    await conn.append(tid, first, at, b''.join(chunks))
+                except Exception:
+                    # Never bridge a failed write with the following batch.
+                    # The tab still owns the entire unconfirmed suffix.
+                    log.exception('audio checkpoint failed')
+                    for client in list(m.connections):
+                        if client.replay:
+                            m.detach(client)
+                            await client.error('write_failed', 'Could not save audio. Trying again.')
+                    return
+        finally:
+            m.writes.pop(tid, None)
 
 
 class LiveConnection:
     """One WebSocket client's protocol state; transport-agnostic for testing."""
 
-    def __init__(self, meeting: LiveMeeting, send: SendJson, *, replay: bool = False) -> None:
+    def __init__(self, meeting: LiveMeeting, send: SendJson, *, replay: bool = False, batch: bool = False) -> None:
         self.meeting = meeting
         self.replay = replay
+        self.batch = batch
         self.descriptions: dict[str, dict[str, Any]] = {}
         self._send = send
         self._reported: set[str] = set()
@@ -671,6 +746,9 @@ class LiveConnection:
                 m.register_track(msg, self)
             elif kind == "track_end":
                 tid = str(msg.get("track_id") or "")
+                await m.drain(tid)
+                if self not in m.connections:
+                    return
                 self.descriptions.pop(tid, None)
                 m.end_track(tid)
             elif kind == "note":
@@ -701,7 +779,7 @@ class LiveConnection:
             if self.replay:
                 await self._replay_frame(track_id, data[1 + n :])
             else:
-                self.meeting.on_frame(track_id, data[1 + n :])
+                await self.meeting.on_frame(track_id, data[1 + n :])
         except LiveError as exc:
             if track_id not in self._reported:  # one report per track, not one per 100 ms frame
                 self._reported.add(track_id)
@@ -715,19 +793,39 @@ class LiveConnection:
         if tid not in self.descriptions or len(body) <= 12 or len(body) % 2:
             raise LiveError("bad_frame", "expected a registered track, sample index, time and PCM16")
         first, at_ms = struct.unpack_from(">QI", body)
+        if first > 2**53 - MAX_FRAME_BYTES:
+            raise LiveError('bad_frame', 'invalid sample index')
+        if self.batch:
+            if tid not in m.writes:
+                m.writes[tid] = TrackWrites(m, tid)
+            m.writes[tid].add(self, first, at_ms, body[12:])
+        else:
+            await self.append(tid, first, at_ms, body[12:])
+
+    async def append(self, tid: str, first: int, at_ms: int, pcm: bytes) -> None:
+        m = self.meeting
         cursor = m.stored.get(tid, 0)
-        # A crash can leave even a fraction of the last write. Trim that
-        # prefix. Never append past a hole: send the expected cursor instead.
-        skip = cursor - first
-        if 0 <= skip < (len(body) - 12) // 2:
+        skip = max(0, cursor - first)
+        if skip < len(pcm) // 2:
             at_ms += skip * 1000 // SAMPLE_RATE
             track = m.active.get(tid)
-            if track and at_ms != m._segment_info(track)["end_offset_ms"]:
+            if first > cursor:
+                gap = {'track': tid, 'at_ms': max(0, at_ms - (first // 16 - cursor // 16))}
+                m.hub.meetings.db.execute(
+                    "UPDATE meetings SET capture_gap=COALESCE(capture_gap,?),capture_status='incomplete' WHERE id=?",
+                    (json.dumps(gap), m.id),
+                )
+            if track and (first > cursor or at_ms != m._segment_info(track)["end_offset_ms"]):
                 m.end_track(tid)  # pause or input gap, including during a drop
             if tid not in m.active:
                 m.register_track(self.descriptions[tid], self)
-            m.on_frame(tid, body[12 + 2 * skip :], at_ms)
-        await self._send({"type": "ack", "track_id": tid, "samples": m.stored.get(tid, 0)})
+                m.active[tid].first = first + skip
+            await m.on_frame(tid, pcm[2 * skip :], at_ms)
+        if self in m.connections:
+            try:
+                await self._send({"type": "ack", "track_id": tid, "samples": m.stored.get(tid, 0)})
+            except (OSError, RuntimeError):
+                self.close()
 
     def close(self) -> None:
         self.meeting.detach(self)
@@ -809,5 +907,6 @@ class LiveHub:
 
     async def shutdown(self) -> None:
         for session in list(self.sessions.values()):
+            await session.drain()
             session.abandon()
         self.sessions.clear()

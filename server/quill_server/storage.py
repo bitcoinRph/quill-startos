@@ -8,8 +8,12 @@ emits schema v2; the reader also understands v1, exactly like
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sqlite3
 import struct
+import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -99,7 +103,7 @@ class WavWriter:
         self._fh.seek(end)
         self._fh.flush()
 
-    def checkpoint(self, pcm: bytes) -> None:
+    def checkpoint(self, pcm: bytes, database: Path) -> None:
         """Append one replayable frame or leave the confirmed prefix intact.
 
         Even a failed flush can have written bytes. Never advance the next
@@ -113,7 +117,26 @@ class WavWriter:
             self._fh.seek(WAV_HEADER_BYTES + before)
             self.write(pcm)
             self.update_header()
-        except OSError:
+            os.fsync(self._fh.fileno())
+            if not before:
+                # A durable file is useless if its name or the track-to-file
+                # mapping disappears. SQLite normally runs in WAL/NORMAL.
+                for directory in (self.path.parent, self.path.parent.parent):
+                    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                with closing(sqlite3.connect(database)) as db:
+                    # Concurrent checkpoints (both inputs starting together)
+                    # can return BUSY without invoking SQLite's busy handler.
+                    deadline = time.monotonic() + 5
+                    while db.execute('PRAGMA wal_checkpoint(FULL)').fetchone()[0]:
+                        if time.monotonic() < deadline:
+                            time.sleep(0.01)
+                            continue
+                        raise OSError('track metadata checkpoint busy')
+        except (OSError, sqlite3.Error):
             self.data_bytes = before
             self._fh.truncate(WAV_HEADER_BYTES + before)
             self._fh.seek(WAV_HEADER_BYTES + before)
@@ -136,6 +159,8 @@ def repair_wav(path: Path) -> int:
     with open(path, "r+b") as fh:
         fh.write(_wav_header(data))
         fh.truncate(WAV_HEADER_BYTES + data)
+        fh.flush()
+        os.fsync(fh.fileno())
     return data // 2
 
 

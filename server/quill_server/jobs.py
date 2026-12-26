@@ -173,8 +173,8 @@ class JobRunner:
             for track in self.meetings.tracks(meeting["id"]):
                 for seg in track["segments"]:
                     path = directory / seg["file"]
-                    if path.suffix == ".wav" and path.is_file():
-                        seg["frames_written"] = repair_wav(path)
+                    if path.suffix == ".wav":
+                        seg["frames_written"] = repair_wav(path) if path.is_file() else 0
                         seg["end_offset_ms"] = seg["start_offset_ms"] + seg["frames_written"] * 1000 // SAMPLE_RATE
                     usable = usable or path.is_file()
                 self.meetings.save_track_segments(

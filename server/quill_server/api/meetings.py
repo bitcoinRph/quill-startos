@@ -132,6 +132,8 @@ async def delete_meeting(meeting_id: str, request: Request, state: AppState = De
         raise ApiError(401, 'session_required', REVIEW_NOTICE)
     session = state.hub.sessions.pop(row["id"], None)
     if session is not None:
+        session.stopping = True
+        await session.drain()
         session.abandon()
     state.meetings.delete(row["id"], protect_draft=protect)
     return Response(status_code=204)

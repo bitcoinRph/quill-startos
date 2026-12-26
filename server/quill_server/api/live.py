@@ -40,6 +40,8 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
     async def send(msg: dict[str, Any]) -> None:
         async with send_lock:
             await ws.send_json(msg)
+            if msg.get('code') == 'write_failed':
+                await ws.close(code=1011)
 
     try:
         session = state.hub.session(meeting_id)
@@ -50,7 +52,7 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
         return
 
     sub = state.bus.subscribe(session.id)
-    conn = LiveConnection(session, send, replay=replay)
+    conn = LiveConnection(session, send, replay=replay, batch=True)
 
     async def forward() -> None:
         while (event := await sub.get()) is not None:
@@ -61,7 +63,8 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
 
     forwarder = asyncio.create_task(forward())
     try:
-        await send({"type": "ready", "meeting_id": session.id, "session_offset_ms": session.clock_ms()})
+        await send({"type": "ready", "meeting_id": session.id, "session_offset_ms": session.clock_ms(),
+                    **({"stored": dict(session.stored)} if replay else {})})
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":

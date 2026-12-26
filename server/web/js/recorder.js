@@ -376,8 +376,15 @@ class Recorder extends EventTarget {
     const ws = new WebSocket(liveUrl(this.meetingId), 'quill.pcm.v2')
     ws.binaryType = 'arraybuffer'
     this.ws = ws
-    ws.onopen = () => {
+    const begin = (stored) => {
       if (this.ws !== ws) return
+      if (stored) {
+        for (const [id, q] of this.queues) {
+          const samples = stored[id] ?? 0
+          if (samples < q.confirmed) this.notice = 'The server lost some saved sound. Quill is sending what this tab still has.'
+          q.ack(samples, performance.now())
+        }
+      }
       for (const t of this.tracks) this.describe(t)
       if (this.gap) this.sendJSON(this.gap)
       for (const q of this.queues.values()) q.reconnect(performance.now())
@@ -387,11 +394,14 @@ class Recorder extends EventTarget {
       if (this.notes) this.sendJSON({ type: 'note', markdown: this.notes })
       this.change()
     }
+    // Negotiate the durable prefix before sending even the first frame.
+    ws.onopen = () => { if (!ws.protocol) begin() }
     ws.onmessage = (ev) => {
       if (this.ws !== ws || typeof ev.data !== 'string') return
       let msg
       try { msg = JSON.parse(ev.data) } catch { return }
       this.lastReply = performance.now()
+      if (msg.type === 'ready' && this.conn !== 'open') return begin(msg.stored)
       if (this.silence && (msg.type === 'partial' || msg.type === 'segment')) {
         this.silence.speech(msg.track_id ?? msg.segment?.track_id)
         if (this.warning !== this.silence.warning) {
