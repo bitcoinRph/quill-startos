@@ -114,10 +114,21 @@ share links, and can send the note to active destinations. It also triggers note
 your own text as you type.
 
 Only a signed-in admin can publish, replace or discard a draft. A server API key can request
-and read drafts, but cannot approve one. A second save of the same draft returns 409. If you
-see a conflict, copy any edits you want to keep, reload and check the latest draft. Normal
-user and agent writes still publish directly when there is no draft. Never send AI drafts
-back through those paths.
+and read drafts, but cannot approve one. Normal user and agent writes still publish directly
+when there is no draft. Never send AI drafts back through those paths.
+
+- While the model is working, changes to **My notes**, speaker names, the transcript, the
+  draft or the published note can stop a late reply from being stored.
+- Once the draft is ready, you can edit **My notes**, rename a speaker or change the title
+  without losing your review. Check the names in the draft yourself. They do not change with
+  the labels in the transcript.
+- Replacing the transcript or changing the published note or its source makes a pending
+  draft **out of date**. Reloading does not fix it. Replace the draft and review it again,
+  or discard it. Replacing, discarding or publishing also ends the old version. You cannot
+  save that version again, even from another tab.
+- If a save conflicts (409), your edits are **not saved**. Choose **Select my edits**, then
+  copy and paste the text somewhere private before you reload or leave the page. Compare
+  it with the latest draft and transcript. Quill does not store those edits in the browser.
 
 Quill keeps drafts in `quill.db`, not in `notes.md`, search, Ask, exports or shared pages.
 For a backup, stop the server and copy the whole data directory. Restore the whole copy

@@ -157,7 +157,7 @@ words with the token timestamps.
 Tables: `meetings` (id TEXT ulid, title, status, source, started_at,
 ended_at, duration_ms, session_dir, created_at, updated_at, calendar_url,
 user_notes_md, ai_notes_md, ai_notes_source, notes_revision, attendees_json, error),
-`note_drafts` (meeting_id, markdown; one per meeting, deleted with it),
+`note_drafts` (meeting_id, version, stale, markdown; one per meeting, deleted with it),
 `tracks` (id, meeting_id, kind, speaker, label, participant_id, status,
 started_offset_ms, ended_offset_ms), `segments` (id, meeting_id, track_id,
 seq, speaker, start_ms, end_ms, text, words_json), `segments_fts` (FTS5 over
@@ -197,10 +197,10 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/transcript` | `format=json|md|txt|srt|vtt|compact`, `since_seq`, `start_ms`, `end_ms`, `speaker` |
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
-| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id` → `{status: "draft", source: "llm", version, markdown}`. Replacing a draft requires its `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
-| GET | `/api/v1/meetings/{id}/notes/draft` | Authenticated only: `{draft, auto_notes}`. `draft` is the same object as above or null. |
-| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. |
-| DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard that draft. Stale or consumed versions return 409, including repeat approvals. |
+| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id` → `{status: "draft", source: "llm", version, stale: false, markdown}`. Replacing a draft requires its `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
+| GET | `/api/v1/meetings/{id}/notes/draft` | Authenticated only: `{draft, auto_notes}`. `draft` is null or the object above. Replacing the transcript or changing the published text or source sets `stale: true` without changing `version`. Personal notes, speaker renames and title edits do not invalidate a finished draft. |
+| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. A missing, replaced or stale draft returns 409. |
+| DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard the matching draft, even if stale. Missing or replaced versions return 409. |
 | PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source`: `user` (default) and `agent` publish directly; `llm` creates a draft only. All return 409 if a draft is pending. |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
 | GET | `/api/v1/search` | `q`, `limit` -> hits `{meeting_id, title, seq, start_ms, speaker, snippet}` |
