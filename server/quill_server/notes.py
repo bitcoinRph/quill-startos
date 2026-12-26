@@ -20,8 +20,9 @@ from .util import iso, new_id
 log = logging.getLogger("quill.notes")
 
 # Allow one token per UTF-8 byte, plus chat framing and a bounded reply.
+MESSAGE_BUDGET = 4096 - 256
 REPLY_TOKENS = 1024
-PROMPT_BYTES = 4096 - 256 - REPLY_TOKENS
+MIN_REPLY_TOKENS = 640
 MAX_REDUCTIONS = 10
 CHUNK_CHARS = 12_000  # standalone chunk_lines default, not the model budget
 TIME = re.compile(r"\[\d+:\d+(?::\d+)?\]")
@@ -49,6 +50,15 @@ SALES_FACTS = (
     "Include all job values, approval rules and scope limits, including what was ruled out. Use digits. "
     "Keep agreed targets over earlier offers. Leave unassigned questions open; the speaker is not the owner."
 )
+SALES_SECTIONS = (
+    "Use these sections, omitting empty ones:\n## Summary\n## Customer context and needs\n"
+    "## Pain points\n## Objections and concerns\n## Buying signals, budget and timeline\n"
+    f"## Action items\n{ACTION_FORMAT}\n## Open questions"
+)
+SALES_SYNTHESIS = (
+    f"{SALES_SECTIONS}\nUse cited bullets. Keep every amount and exclusion. Use the last agreed target. "
+    "List unassigned work only under Open questions."
+)
 
 _STRUCTURE = f"""Use these markdown sections, omitting any that would be empty:
 ## Summary
@@ -73,9 +83,7 @@ _TEMPLATES: list[tuple[str, str, str]] = [
     (
         "sales",
         "Sales / Customer call",
-        "Use these sections, omitting empty ones:\n## Summary\n## Customer context and needs\n"
-        "## Pain points\n## Objections and concerns\n## Buying signals, budget and timeline\n"
-        f"## Action items\n{ACTION_FORMAT}\n## Open questions\n{SALES_FACTS}\nUse a cited bullet for each fact.",
+        f"{SALES_SECTIONS}\n{SALES_FACTS}\nUse a cited bullet for each fact.",
     ),
     (
         "standup",
@@ -195,10 +203,12 @@ class Notes:
     # --- generation ---
 
     async def _chat(self, system: str, user: str, times: set[str], source: str) -> str:
-        if _size(system) + _size(user) > PROMPT_BYTES:
+        available = MESSAGE_BUDGET - _size(system) - _size(user)
+        if available < MIN_REPLY_TOKENS:
             raise ApiError(413, "notes_too_large", "the notes prompt is too long; shorten the template or background")
         reply = await self.llm.complete(
-            [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens=REPLY_TOKENS
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            max_tokens=min(REPLY_TOKENS, available),
         )
         if not times.issuperset(TIME.findall(reply)):
             raise ApiError(502, "llm_failed", "the model cited an unknown transcript time; retry or write notes manually")
@@ -208,16 +218,16 @@ class Notes:
         return reply
 
     def prompt_for(self, meeting_id: str, template: dict[str, Any], transcript: str) -> str:
-        row = self.meetings.require(meeting_id)
+        header, notes = self._prompt_parts(self.meetings.require(meeting_id))
+        return header + template["prompt"] + notes + transcript
+
+    def _prompt_parts(self, row: dict[str, Any]) -> tuple[str, str]:
         attendees = ", ".join(a["name"] or a["email"] for a in self.meetings.view(row)["attendees"]) or "unknown"
         user_notes = row["user_notes_md"].strip() or "(none)"
         extra = "".join(f"{text}\n\n" for text in self._extra_sections(row["id"]))
         return (
-            f"Meeting: {row['title']}\nAttendees: {attendees}\n\n"
-            f"Template instructions:\n{template['prompt']}\n\n"
-            f"## User's own notes (the skeleton)\n{user_notes}\n\n"
-            f"{extra}"
-            f"## Transcript\n{transcript}"
+            f"Meeting: {row['title']}\nAttendees: {attendees}\n\nTemplate instructions:\n",
+            f"\n\n## User's own notes (the skeleton)\n{user_notes}\n\n{extra}## Transcript\n",
         )
 
     def _extra_sections(self, meeting_id: str) -> list[str]:
@@ -248,18 +258,25 @@ class Notes:
             raise conflict("the transcript is empty", "empty_transcript")
         # Snapshot all variable context once, before the first await.
         system = self.llm.system(SYSTEM_PROMPT, strict=True)
-        prefix = self.prompt_for(row["id"], template, "")
-        room = PROMPT_BYTES - _size(system) - _size(prefix)
+        header, notes = self._prompt_parts(row)
+        instructions = template["prompt"]
+        # Prefer a smaller final reply over a lossy extra round of compression.
+        room = MESSAGE_BUDGET - MIN_REPLY_TOKENS - _size(system) - _size(header) - _size(notes)
         times = {line.split(" ", 1)[0] for line in lines}
         transcript = "\n".join(lines)
-        if _size(transcript) > room:
+        if _size(instructions) + _size(transcript) > room:
+            digest_prompt = DIGEST_PROMPT
+            if template["id"] == "sales":
+                # Extract the figures once per part; reconcile conflicting offers across parts.
+                digest_prompt += f"\n{SALES_FACTS}"
+                instructions = SALES_SYNTHESIS
+            room -= _size(instructions)
             if room < 256:
                 raise ApiError(413, "notes_too_large", "shorten the notes, template, names, marked moments or background")
-            digest_prompt = DIGEST_PROMPT + (f"\n{SALES_FACTS}" if template["id"] == "sales" else "")
             digest_system = self.llm.system(digest_prompt, strict=True)
             transcript = await self._condense(lines, digest_system, room, times)
         source = row["user_notes_md"] + "\n" + transcript
-        markdown = await self._chat(system, prefix + transcript, times, source)
+        markdown = await self._chat(system, header + instructions + notes + transcript, times, source)
         try:
             self.meetings.save_notes(row["id"], markdown, "llm")
         except OSError:
@@ -268,7 +285,7 @@ class Notes:
 
     async def _condense(self, lines: list[str], system: str, room: int, times: set[str]) -> str:
         """Map in time order, then re-pack every digest until the final request fits."""
-        limit = PROMPT_BYTES - _size(system)
+        limit = MESSAGE_BUDGET - REPLY_TOKENS - _size(system)
         chunks = chunk_lines(lines, limit)
         digests = [await self._chat(system, chunk, times, chunk) for chunk in chunks]
         reduce = "Compress these consecutive facts to half their size. Merge repeats, not distinct facts.\n"

@@ -108,10 +108,13 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 Manual notes and `QUILL_AUTO_NOTES` (off by default) use the same limits. Use a model with
 at least **4,096 tokens** of context. Each request allows:
 
-- **2,816 bytes** of UTF-8 text across both messages. Quill budgets one token per byte, not one
-  per character or word. This is a conservative bound for byte-based tokenizers, not an exact count.
+- **2,816 bytes** of UTF-8 text across both messages for each digest, or up to **3,200 bytes**
+  for the final notes. Quill budgets one token per byte, not one per character or word. This is a
+  conservative bound for byte-based tokenizers, not an exact count.
 - **256 tokens** for chat framing, including the server's role markers.
-- **1,024 tokens** for the reply (`max_tokens`), including any reasoning. For `gemma4:e4b` at
+- **1,024 tokens** for the reply (`max_tokens`), including any reasoning. For final notes, each byte
+  over 2,816 cuts that reserve by one token, down to **640**. This can avoid another round of
+  shortening the facts. For `gemma4:e4b` at
   `http://ollama.startos:11434/v1` only, notes set `reasoning_effort` to `none` so the model can
   use the reply for text. Quill does not set the server's context size.
 

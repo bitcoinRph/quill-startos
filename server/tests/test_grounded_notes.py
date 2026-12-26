@@ -289,3 +289,34 @@ def test_action_citation_survives_a_trailing_period(make_client):
     assert action["text"] == "Send the invite Wednesday"
     prompt = FakeLlm.user_of(fake.requests[0])
     assert "job values" in prompt and "unassigned" in prompt
+
+
+async def test_manual_check_does_not_count_verbatim_digest_quotes_as_new_input(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from . import check_grounded_notes as check
+
+    sample = tmp_path / "meeting.txt"
+    sample.write_text("0:01 Jo|No weekends.\n0:02 Jo|" + "a" * 1200 + "\n0:03 Jo|" + "b" * 1200)
+    fake = FakeLlm("[0:00:01] Jo: No weekends.")
+    monkeypatch.setattr(check, "default_client", fake.client())
+    await check.run(SimpleNamespace(sample=sample, endpoint=LLM["llm_base_url"], model="tiny"))
+    assert len(fake.requests) == 3
+
+
+def test_dense_facts_can_borrow_reply_space_instead_of_getting_reduced_again(make_client):
+    def reply(body):
+        user = FakeLlm.user_of(body)
+        if "Template instructions:" in user:
+            return "Complete notes"
+        return "value " * 125
+
+    fake = FakeLlm(reply)
+    client = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(client, [("Jo", i, i + 1, "x" * 1200) for i in range(2)])
+    assert generate(client, mid, "sales").status_code == 200
+    first, last, final = fake.requests
+    assert 640 <= final["max_tokens"] < 1024
+    assert FakeLlm.user_of(final).count("value") == 250
+    for body in (first, last, final):
+        check_budget(body)

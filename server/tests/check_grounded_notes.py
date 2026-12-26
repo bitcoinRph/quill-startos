@@ -58,7 +58,11 @@ async def run(args):
             size = sum(len(m["content"].encode()) for m in body["messages"])
             assert size + 256 + body["max_tokens"] <= 4096
             user = body["messages"][-1]["content"]
-            lines = [line for line in user.splitlines() if line in expected]
+            # Only raw map inputs (or a direct single pass) start with a timestamp.
+            # A digest can quote one or more source lines verbatim.
+            source = user.split("## Transcript\n", 1)[-1]
+            lines = source.splitlines() if source.startswith("[") else []
+            assert lines == expected[len(sent):len(sent) + len(lines)]
             sent.extend(lines)
             req.extensions["source_count"] = len(lines)
             print("Request:", size, "bytes,", len(lines), "source lines")
