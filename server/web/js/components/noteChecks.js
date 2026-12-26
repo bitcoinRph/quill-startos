@@ -29,6 +29,7 @@ export function checkList({ warnings, left_out, left_out_more }, email = false) 
   if (!warnings?.length && !left_out?.length) return null
   return h('ul', { class: 'small' },
     warnings?.map(w => {
+      if (w.kind === 'check_unavailable') return h('li', null, 'I couldn’t check this text. Please compare it with the call.')
       const where = email ? (w.line === 1 ? 'Subject' : `Message line ${w.line - 1}`) : `Line ${w.line}`
       return h('li', null, `${where}: ${warningText(w)}`)
     }),

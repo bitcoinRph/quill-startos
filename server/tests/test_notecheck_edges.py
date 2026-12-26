@@ -43,3 +43,48 @@ def test_invalid_edited_link_weak_owner_and_distant_number():
     text = 'Door fixed [9:59]\n- [ ] **Una**: Check door [0:00]\n- Cost was $780 [0:00]'
     assert [w['kind'] for w in check(text, rows, BASE, [], '')['warnings']] == [
         'no_source', 'owner_unknown', 'number_elsewhere']
+
+
+def test_same_second_omissions_are_independent_and_pronouns_are_not_counts():
+    rows = call('We need 3 labels. Which one hurts?', 'I will pack the trunk.')
+    rows[1].update(speaker='Isla', start_ms=350)
+    left = check('', rows, BASE, [], '')['left_out']
+    assert [(e['speaker'], e['detail']) for e in left] == [('Isla', rows[1]['text']), ('Kim Moon', '3')]
+
+
+def test_no_duplicate_repairs_and_unconfirmed_requests_have_evidence():
+    rows = call('Can you bring a ladder?')
+    rows[0]['speaker'] = 'Leo'
+    issue = dict(kind='unknown_time', line=1, detail='9:09')
+    _, result = review('Check link\n- [ ] **Zara**: Bring 7 ladders [0:00]', rows, BASE, [], '', repairs=[issue, issue])
+    repaired, owner, number = result['warnings']
+    assert repaired == issue and owner['kind'] == 'owner_unknown'
+    assert number['kind'] == 'number_not_said' and number['quote'] == owner['quote'] == rows[0]['text']
+
+
+def test_reviewer_error_does_not_lose_an_edit_or_hide_the_email(make_client, monkeypatch, caplog):
+    from quill_server.features import notecheck
+    from .conftest import state_of
+
+    def fail(*args, **kw):
+        raise ValueError('privatecanary')
+
+    fake = FakeLlm('Subject: Estimate\n\nWe need $99.')
+    c = make_client(notes_client=fake.client(), **LLM)
+    mid = seed_meeting(c, SPEECH)
+    sign_in(c)
+    service = state_of(c).meetings
+    draft = service.save_notes(mid, 'Price $999 [0:00]', 'agent')
+    assert draft is not None
+    path = f'/api/v1/meetings/{mid}'
+    monkeypatch.setattr(notecheck, 'scan', fail)
+    edited = c.patch(path + '/notes/draft', json={'version': draft['version'], 'markdown': 'New draft'}).json()
+    email = c.post(path + '/follow-up').json()
+    assert edited['markdown'] == 'New draft' and not edited['left_out']
+    assert email['body_markdown'] == 'We need $99.'
+    assert [w['kind'] for w in edited['warnings']] == [w['kind'] for w in email['warnings']] == ['check_unavailable']
+    assert 'privatecanary' not in str((edited, email, caplog.text))
+
+
+def test_long_chain_of_decimal_points_is_one_unreadable_form():
+    assert not check('1' + '.111' * 25000 + ' [0:00]', call('No price.'), BASE, [], '')['warnings']

@@ -666,14 +666,9 @@ class MeetingService:
         # Only cache the last call's parsed speech, never results. Refresh the
         # sources (including names, marks and notes) in the same transaction.
         previous = self._scanned if self._scan_key == (mid, day) else {}
-        scanned = {}
-        for segment in segments:
-            text = segment['text']
-            if text not in scanned:
-                scanned[text] = previous.get(text) or notecheck.scan(text, day)
+        markdown, result, scanned = notecheck.preview(markdown, segments, day, people, own, digest=digest,
+                                                      repairs=repairs, add_dates=fresh, previous=previous)
         self._scanned, self._scan_key = scanned, (mid, day)
-        markdown, result = notecheck.review(markdown, segments, day, people, own, digest=digest,
-                                            repairs=repairs, add_dates=fresh, scanned=scanned)
         return markdown, json.dumps(result.pop('warnings')), json.dumps(result)
 
     def store_draft(self, snapshot: Row, markdown: str, *, warnings: list[Row] | None = None, digest: str = "",

@@ -42,13 +42,15 @@ class Facts(NamedTuple):
     days: list[Day]
     values: set[str]
     terms: set[str]
+    spoken: str
 
 
 def scan(text, base):
-    tokens = set(_WORD.findall(text.casefold()))
+    words = _WORD.findall(text.casefold())
+    tokens = set(words)
     nums, days = read(text, base, tokens)
     terms = {w for w in tokens if len(w) > 2 and w not in STOPWORDS}
-    return Facts(nums, days, {n.key for n in nums}, terms)
+    return Facts(nums, days, {n.key for n in nums}, terms, ' '.join(words))
 
 
 def _dates(days):
@@ -96,7 +98,8 @@ def _owner_issue(owner, roster, initials, linked, segments, speech):
     if name in roster or initials[name] == 1:
         return False, None
     # In a solo dictation one first-name label isn't a participant list.
-    if len(roster) == 1 and ' ' not in next(iter(roster)) and ' ' not in name and source and not _SELF.search(source['text']):
+    if (len(roster) == 1 and ' ' not in next(iter(roster)) and ' ' not in name and source
+            and not _COMMIT.search(source['text']) and not _SELF.search(source['text'])):
         return False, None
     return ' ' + ' '.join(_WORD.findall(name)) + ' ' not in speech, None
 
@@ -145,11 +148,11 @@ def _omissions(segments, facts, used, mentioned, terms, digest):
             if n.display and n.key not in mentioned:
                 rank = 0 if n.display[0] in '$£€' else 2
                 add(rank, (n.display, folded), segment, 'number', n.display)
-        if stamp in used or stamp in covered:
+        if stamp in used or any(n.display and n.key not in mentioned for n in f.numbers):
             continue
         commitment = _COMMIT.search(text)
         if commitment:
-            content = _terms(text[commitment.end():])
+            content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
             if content and len(content & terms) * 2 < len(content):
                 add(1, ('commitment', folded), segment, 'commitment', text)
         elif f.days and _DEADLINE.search(text) and not f.terms <= terms:
@@ -197,6 +200,23 @@ def check(markdown, segments, meeting_date, people, own_text, *, digest='', emai
     return review(markdown, segments, meeting_date, people, own_text, digest=digest, email=email)[1]
 
 
+def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), digest='', add_dates=False, email=False):
+    """Keep a parser failure separate from storage, access and version errors."""
+    scanned = {}
+    try:
+        for segment in segments:
+            text = segment['text']
+            if text not in scanned:
+                scanned[text] = previous[text] if previous and text in previous else scan(text, day)
+        text, result = review(markdown, segments, day, people, own, digest=digest, repairs=repairs,
+                              add_dates=add_dates, scanned=scanned, email=email)
+        return text, result, scanned
+    except Exception:
+        # A parser exception can include private text. Don't log or return it.
+        issues = [*repairs, dict(kind='check_unavailable')]
+        return markdown, dict(warnings=issues, left_out=[], left_out_more=0), {}
+
+
 def review(markdown, segments, meeting_date, people, own_text, *, digest='', email=False, add_dates=False,
            repairs=(), scanned=None):
     base = date.fromisoformat(meeting_date) if isinstance(meeting_date, str) else meeting_date
@@ -228,12 +248,12 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             for word in _terms(text[:revision.start()]):
                 revisions[word].append(i)
     initials = Counter(p.split()[0] for p in roster if p)
-    speech = ' ' + ' '.join(' '.join(_WORD.findall(s['text'].casefold())) for s in segments) + ' '
+    speech = ' ' + '  '.join(f.spoken for f in facts) + ' '
     personal, marks = _links(own_text)
     own = lookup(personal)
     known_days = own.days + [day for f in facts for day in f.days]
     used, mentioned, terms = set(), set(), set()
-    warnings = [dict(r) for r in repairs]
+    warnings = list({(r['line'], r['kind'], r['detail']): dict(r) for r in repairs}.values())
     repaired = defaultdict(set)
     for w in warnings:
         repaired[w['line']].add(w['kind'])
@@ -259,6 +279,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         exact_days = [d for i in sorted(linked) for d in facts[i].days]
 
         def warn(kind, words, source=None, **extra):
+            if source is None and len(linked) == 1:
+                source = segments[next(iter(linked))]
             evidence = _evidence(source) if source else {}
             warnings.append(dict(kind=kind, line=line, detail=words[:200], times=times, **evidence, **extra))
 

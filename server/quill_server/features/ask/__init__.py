@@ -252,7 +252,8 @@ class Ask:
         if review:
             # Email doesn't use citations. Line 1 is the subject. Check before
             # the existing ISO repair so that a removed date is still explained.
-            hints = notecheck.check(subject + '\n' + body, segments, self.s.meetings.meeting_day(row), [], own, email=True)
+            day = self.s.meetings.meeting_day(row)
+            _, hints, _ = notecheck.preview(subject + '\n' + body, segments, day, [], own, email=True)
             if hints['warnings']:
                 mail['warnings'] = hints['warnings']
         return mail
