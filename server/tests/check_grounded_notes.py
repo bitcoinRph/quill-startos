@@ -10,6 +10,7 @@ from pathlib import Path
 from quill_server.config import Config
 from quill_server.errors import ApiError
 from quill_server.features.llm import default_client
+from quill_server.notes import DIGEST_HEADER, estimate_tokens
 from quill_server.state import AppState
 from quill_server.transcripts import compact_line
 
@@ -55,17 +56,18 @@ async def run(args):
 
         async def request(req):
             body = json.loads(req.content)
-            size = sum(len(m["content"].encode()) for m in body["messages"])
+            size = sum(estimate_tokens(m["content"]) for m in body["messages"])
             assert size + 256 + body["max_tokens"] <= 4096
             user = body["messages"][-1]["content"]
-            # Only raw map inputs (or a direct single pass) start with a timestamp.
-            # A digest can quote one or more source lines verbatim.
+            # Ignore the overlap and all write-ups, even verbatim digest quotes.
             source = user.split("## Transcript\n", 1)[-1]
-            lines = source.splitlines() if source.startswith("[") else []
+            if source.startswith("Context (already covered):"):
+                source = source.split("\n\n", 1)[1]
+            lines = [] if source.startswith(DIGEST_HEADER) else [s.removeprefix("> ") for s in source.splitlines()]
             assert lines == expected[len(sent):len(sent) + len(lines)]
             sent.extend(lines)
             req.extensions["source_count"] = len(lines)
-            print("Request:", size, "bytes,", len(lines), "source lines")
+            print("Request:", size, "estimated tokens,", len(lines), "source lines")
 
         async def response(resp):
             print("Response:", resp.status_code, f"{time.monotonic() - start:.1f}s")

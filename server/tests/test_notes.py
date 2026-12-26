@@ -61,7 +61,7 @@ def test_generate_prompt_uses_user_notes_as_skeleton_and_never_invents(make_clie
     assert (state_of(client).meetings.session_path(state_of(client).meetings.require(mid)) / "notes.md").read_text() == "## Summary\nMocked."
 
 
-def test_long_transcripts_are_map_reduced(make_client):
+def test_long_transcripts_pass_every_digest_straight_to_the_write_up(make_client):
     calls = []
     client = make_client(notes_client=llm_client(calls, "digest"), **LLM)
     line = "x" * 190
@@ -70,7 +70,9 @@ def test_long_transcripts_are_map_reduced(make_client):
     prompts = [c[2]["messages"][1]["content"] for c in calls]
     assert len(calls) >= 4  # 3 chunk digests + final
     assert all(len(p) < CHUNK_CHARS + 1500 for p in prompts[:-1])
-    assert "Digests of consecutive parts" in prompts[-1] and "### Part 3" in prompts[-1]
+    assert "Digests of consecutive parts" in prompts[-1]
+    assert prompts[-1].splitlines().count("digest") == len(prompts) - 1
+    assert all("Compress these" not in p for p in prompts)
 
 
 def test_short_transcripts_are_one_call(make_client):
