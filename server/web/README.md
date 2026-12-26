@@ -49,3 +49,8 @@ Lists may be a bare array or wrapped (`items`, `meetings`, `templates`, `keys`, 
 `transcript` (array or `{segments}`), `tracks[]` (`id`, `label`, `started_offset_ms`),
 `user_notes_md`, `ai_notes_md`, `ai_notes_source`. `GET /health` may carry `model_download
 {bytes,total}` or `model_progress` (0..1) while the model downloads.
+
+The review editor loads `draft` from `GET /meetings/{id}/notes/draft`. Its autosave sends
+`{version, markdown}` to `PATCH` on that path, not to **My notes**. Each reply gives the
+next version. A 409 leaves the local text available to copy. Only **Save reviewed notes**
+posts to `notes/draft/publish`. The dev mock keeps drafts in memory until it stops.

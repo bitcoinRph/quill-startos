@@ -107,14 +107,18 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 
 **Generate notes** makes an AI draft. `QUILL_AUTO_NOTES` (off by default) can also make a
 draft when a transcript is ready. Neither publishes it. Open **Notes** and check the draft
-against **Transcript**. Fix errors and missing details. Your edits stay in this tab until you
-choose **Save reviewed notes**. That click replaces the published note, updates Actions and
-share links, and can send the note to active destinations. It also triggers note webhooks.
+against **Transcript**. Fix errors and missing details. Quill saves your edits to the private
+draft on the server as you type. Look for **Draft saved · not published** before you close
+the tab. A blank edit is not saved. It leaves the last stored draft in place.
+
+Only **Save reviewed notes** publishes the text in the box. That click replaces the published
+note, updates Actions and share links, and can send the note to active destinations. It also
+triggers note webhooks.
 **Replace draft** and **Discard draft** leave published notes alone. **My notes** still saves
 your own text as you type.
 
-Only a signed-in admin can publish, replace or discard a draft. A server API key can request
-and read drafts, but cannot approve one. Normal user and agent writes still publish directly
+Only a signed-in admin can edit, publish, replace or discard a draft. A server API key can request
+and read drafts, but cannot edit or approve one. Normal user and agent writes still publish directly
 when there is no draft. Never send AI drafts back through those paths.
 
 - While the model is working, changes to **My notes**, speaker names, the transcript, the
@@ -123,9 +127,13 @@ when there is no draft. Never send AI drafts back through those paths.
   without losing your review. Check the names in the draft yourself. They do not change with
   the labels in the transcript.
 - Replacing the transcript or changing the published note or its source makes a pending
-  draft **out of date**. Reloading does not fix it. Replace the draft and review it again,
-  or discard it. Replacing, discarding or publishing also ends the old version. You cannot
-  save that version again, even from another tab.
+  draft **out of date**. You can read and copy your saved edits but cannot edit or publish
+  that draft. Replace it and review it again, or discard it. Each saved edit, replacement,
+  discard or publication ends the old version. Another tab cannot save over your changes.
+- Quill waits for a draft save when you leave via the menu. If it fails, the editor stays
+  open. Check your connection or sign in again in another tab, then choose **Retry draft save**.
+  Quill also tries to save when you switch apps or reload. If the browser closes before the
+  server gets your changes, you can lose edits that are still pending.
 - If a save conflicts (409), your edits are **not saved**. Choose **Select my edits**, then
   copy and paste the text somewhere private before you reload or leave the page. Compare
   it with the latest draft and transcript. Quill does not store those edits in the browser.

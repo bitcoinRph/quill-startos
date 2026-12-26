@@ -199,7 +199,8 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
 | POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id` → `{status: "draft", source: "llm", version, stale: false, markdown}`. Replacing a draft requires its `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
 | GET | `/api/v1/meetings/{id}/notes/draft` | Authenticated only: `{draft, auto_notes}`. `draft` is null or the object above. Replacing the transcript or changing the published text or source sets `stale: true` without changing `version`. Personal notes, speaker renames and title edits do not invalidate a finished draft. |
-| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. A missing, replaced or stale draft returns 409. |
+| PATCH | `/api/v1/meetings/{id}/notes/draft` | Admin session only: `version` and nonblank `markdown`. Returns the private draft with a new version. No publication or events. An empty edit returns 400 and keeps the stored text. A missing, changed or stale draft returns 409. |
+| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version` and nonblank reviewed `markdown`. Publishes once, keeps origin `llm` and removes the draft. A missing, changed or stale draft returns 409. |
 | DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard the matching draft, even if stale. Missing or replaced versions return 409. |
 | PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source`: `user` (default) and `agent` publish directly; `llm` creates a draft only. All return 409 if a draft is pending. |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
@@ -376,7 +377,7 @@ build step, no CDN (everything vendored or hand-written). Views:
 - Sign in.
 - Library: meetings list with search (FTS), status, source, duration.
 - Meeting: transcript (speaker colors, click a timestamp to play audio),
-  user notes editor, published notes (markdown rendered), generate, review,
+  user notes editor, published notes (markdown rendered), generate, review with private autosave,
   replace or discard a draft, copy/export (md, txt, srt, vtt), rename speakers, delete.
 - New meeting: (a) send the Jitsi bot to a URL, (b) browser recorder:
   mic-only, or mic + shared tab audio (`getDisplayMedia({audio: true})`),
