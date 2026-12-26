@@ -186,6 +186,10 @@ def _replacements(segments, facts):
             if len(fresh) != 1:
                 break
             new = fresh[0]
+            # A scheduling question can follow a settled count in the very
+            # next turn. “At nine?” is not a counteroffer of nine calls.
+            if any(':' in k for k in new.keys(source=True)) != any(':' in k for k in prior.keys(source=True)):
+                break
             if prior.currency and new.currency and prior.currency != new.currency:
                 break
             # Don't retire an unrelated topic on the strength of a bare 'actually'.

@@ -26,6 +26,13 @@ def test_two_possible_numbers_stay_together():
     assert len(left(call('Order twelve chairs.', 'Order sixteen tables.'))) == 2
 
 
+def test_an_unrelated_scheduling_question_does_not_supersede_the_agreement():
+    rows = call('Fewer than ten missed calls a month.', "Let's say under fifteen. Ten is optimistic.",
+                'Under fifteen it is. Shall we talk again after the first week?', 'Monday the nineteenth at nine?')
+    assert [x['detail'] for x in left(rows) if x['at_ms'] <= 20000] == ['15']
+    assert not [x for x in left(rows, 'Under 15 [0:20]') if x.get('earlier') or x['at_ms'] <= 20000]
+
+
 @pytest.mark.parametrize('speech,good,bad', [
     ('About half of them.', '50%', '40%'), ('Three quarters voted.', '75 percent', '3%'),
     ('Fifty percent of our time.', 'one half', 'one quarter'), ('75%', '3/4', '1/4'),
