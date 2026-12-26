@@ -206,16 +206,14 @@ class QuillTools:
         new_title = title.strip()[:200] if title else ""
         if title is not None and not new_title:
             raise bad_request("title cannot be empty")
-        self.s.meetings.require(meeting_id)  # fail before anything is written
-        if new_title:  # first, so the notes.ready event already carries the new title
-            self.s.meetings.update(meeting_id, title=new_title)
-        self.s.meetings.save_notes(meeting_id, markdown, "agent")
+        self.s.meetings.save_notes(meeting_id, markdown, "agent", title=new_title)
         return "ok"
 
     @tool_errors
     async def generate_notes(self, meeting_id: str, template: str | None = None) -> str:
-        """Have the server's own LLM write the notes from your notes and the transcript, using a template id or name from list_templates (default `general`). If no LLM is configured it fails: write the notes yourself and call save_notes."""
-        return await self.s.notes.generate(meeting_id, template)
+        """Prepare an unpublished AI draft with a template from list_templates (default `general`). A person must review and save it in Quill. Do not pass a draft to save_notes."""
+        markdown = await self.s.notes.generate(meeting_id, template)
+        return f"Unpublished AI draft. Review in Quill before sharing.\n\n{markdown}"
 
     @tool_errors
     def list_templates(self) -> str:

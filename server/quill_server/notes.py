@@ -242,14 +242,22 @@ class Notes:
         return out
 
     async def generate(self, meeting_id: str, template_ref: str | None = None) -> str:
-        """Generate, store (source `llm`) and return notes. 409 when no LLM is configured."""
+        """Return the text of a new, unpublished draft."""
+        draft = await self.generate_draft(meeting_id, template_ref)
+        return draft["markdown"]
+
+    async def generate_draft(
+        self, meeting_id: str, template_ref: str | None = None, *, version: str | None = None, automatic: bool = False
+    ) -> dict[str, Any]:
         if not self.config.llm_enabled:
             raise conflict(
                 "no notes LLM is configured (QUILL_LLM_BASE_URL and QUILL_LLM_MODEL); "
                 "write the notes yourself and save them with save_notes",
                 "no_llm",
             )
-        row = self.meetings.require(meeting_id)
+        row = self.meetings.notes_snapshot(meeting_id, version)
+        if automatic and row["ai_notes_md"]:
+            raise conflict("Notes have already been saved.", "notes_conflict")
         if row["status"] != "ready":
             raise conflict(f"meeting is {row['status']}; notes need a finished transcript", "not_ready")
         template = self.get_template(template_ref)
@@ -277,11 +285,7 @@ class Notes:
             transcript = await self._condense(lines, digest_system, room, times)
         source = row["user_notes_md"] + "\n" + transcript
         markdown = await self._chat(system, header + instructions + notes + transcript, times, source)
-        try:
-            self.meetings.save_notes(row["id"], markdown, "llm")
-        except OSError:
-            raise ApiError(500, "notes_save_failed", "could not save notes; check storage and try again") from None
-        return markdown
+        return self.meetings.store_draft(row, markdown)
 
     async def _condense(self, lines: list[str], system: str, room: int, times: set[str]) -> str:
         """Map in time order, then re-pack every digest until the final request fits."""
@@ -313,10 +317,10 @@ class Notes:
         if not (self.config.auto_notes and self.config.llm_enabled):
             return
         row = self.meetings.row(meeting_id)
-        if row is None or row["ai_notes_md"]:
+        if row is None or row["ai_notes_md"] or self.meetings.note_draft(meeting_id):
             return
         try:
-            await self.generate(meeting_id)
+            await self.generate_draft(meeting_id, automatic=True)
         except Exception as exc:
             log.warning("auto notes failed: %s", exc.code if isinstance(exc, ApiError) else type(exc).__name__)
 

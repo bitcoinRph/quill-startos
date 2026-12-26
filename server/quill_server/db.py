@@ -138,6 +138,15 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX jobs_status ON jobs(status);
     """,
+    """
+    -- Existing ai_notes_md (including source 'llm') stays published. Keep a
+    -- revision even after discard so an in-flight request can't revive it.
+    ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
+    CREATE TABLE note_drafts (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        markdown TEXT NOT NULL CHECK(length(trim(markdown)) > 0)
+    );
+    """,
 ]
 
 
