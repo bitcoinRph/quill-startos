@@ -1,7 +1,8 @@
-// Browser recorder: captures mic (and optionally shared tab audio), turns it into 16 kHz PCM16
+// Browser recorder: captures mic (and optionally shared sound), turns it into 16 kHz PCM16
 // with an AudioWorklet and streams it over the live WebSocket (server-spec section 6).
 // One shared instance survives navigation so a recording is never tied to a view.
 import { api, liveUrl } from './api.js'
+import { displayOptions, missingAudio } from './capture.js'
 import { debounce, getPref } from './util.js'
 
 const MAX_QUEUE_BYTES = 1_500_000 // about 45 s of one track while the socket is down
@@ -61,13 +62,12 @@ class Recorder extends EventTarget {
     try {
       // getDisplayMedia needs a fresh user gesture, so ask for it before anything else awaits.
       let display = null
-      if (mode === 'tab') {
-        display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-        display.getVideoTracks().forEach((t) => t.stop()) // we only want the audio
-        if (!display.getAudioTracks().length) {
-          display.getTracks().forEach((t) => t.stop())
-          throw new Error('No tab audio was shared. In the share dialog choose a Chrome tab and tick "Share tab audio".')
-        }
+      if (mode === 'tab' || mode === 'system') {
+        display = await navigator.mediaDevices.getDisplayMedia(displayOptions(mode))
+        const video = display.getVideoTracks()
+        const surface = video[0]?.getSettings?.().displaySurface
+        video.forEach((t) => t.stop())
+        if (!display.getAudioTracks().some((t) => t.readyState !== 'ended')) throw new Error(missingAudio(surface, mode))
       }
       let mic
       try {
@@ -79,6 +79,8 @@ class Recorder extends EventTarget {
         throw err
       }
       this.streams = [mic, display].filter(Boolean)
+      // The user can end the share while the microphone prompt is still open.
+      if (display && !display.active) throw new Error('Sound sharing stopped. Start again and keep sharing sound.')
       const me = (getPref('me', 'Me') || 'Me').trim()
       this.tracks = [{ track_id: 'mic', kind: 'mic', speaker: 'me', label: me, sample_rate: 16000, active: true, stream: mic }]
       if (display) this.tracks.push({ track_id: 'system', kind: 'system', speaker: 'them', label: 'Them', sample_rate: 16000, active: true, stream: new MediaStream(display.getAudioTracks()) })
@@ -121,7 +123,7 @@ class Recorder extends EventTarget {
     t.active = false
     this.sendJSON({ type: 'track_end', track_id: t.track_id })
     this.notice = t.kind === 'system'
-      ? 'Tab sharing stopped, so the other side is no longer recorded. Your microphone is still recording.'
+      ? 'Sound sharing stopped. Quill now records only your microphone.'
       : 'The microphone stopped (was it unplugged?). Recording continues with the remaining tracks.'
     if (this.tracks.every((x) => !x.active)) this.stop()
     this.change()
