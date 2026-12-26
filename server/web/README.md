@@ -54,6 +54,13 @@ The review screen loads `draft` from `GET /meetings/{id}/notes/draft`. Tap a lin
 to read the words from the call. **Next to check** steps through the marks. **Edit** keeps the
 time link. Enter saves the line and Escape cancels. **Edit as text** opens the same draft,
 including links. Tap the count of things left out to add a quote and its time.
+On a phone, use the dots for meeting tools, the title and other tabs. **Save** takes
+you to the publish button. The arrow takes you back to your meetings.
+
+The check looks for clues, not proof. It can miss a wrong name, a change of plan or
+part of a promise. Read the notes even when there are no marks. If the server restarts
+while notes are waiting or being written, it tries once more. If that run stops too,
+use **Try again**.
 
 Autosave sends `{version, markdown, title, checked}` to `PATCH` on that path, not to **My notes**.
 **It’s right, keep it** applies only to that line and its source. It does not remove the warning from

@@ -326,6 +326,12 @@ dialog.drawer .chat { padding: 0; }
   .review-summary .review-missing { font-size: 14px; }
   /* Keep a single scroll surface between the review controls and audio.
      The meeting controls live in the same scroll area, ahead of publication. */
+  html:has(.reading) { container-type: inline-size; }
+  body:has(.mpage .reading) { position: fixed; inset: 0; height: auto; }
+  @container (max-width: 340px) {
+    body:has(.mpage .reading) { padding-bottom: env(safe-area-inset-bottom); }
+    body:has(.reading) .bottomnav { display: none; }
+  }
   body:has(.reading) .topbar:not(:has(.rec-pill:not([hidden]))) { display: none; }
   .mpage:has(.reading) { min-height: 0; container-type: inline-size; }
   .mpage:has(.reading) .mcols { min-height: 0; }
@@ -382,7 +388,7 @@ dialog.drawer .chat { padding: 0; }
   .share-title { font-size: 26px; }
   .rec-tr .tr, .rec-grid .textarea { height: min(38dvh, 360px); }
 }
-@media (max-width: 340px), (max-width: 860px) and (max-height: 520px) {
+@media (max-width: 860px) and (max-height: 520px) {
   body:has(.mpage .reading) { padding-bottom: env(safe-area-inset-bottom); }
   body:has(.reading) .bottomnav { display: none; }
 }
