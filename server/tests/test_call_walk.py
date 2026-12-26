@@ -72,7 +72,7 @@ def serve(directory, sock):
             ])
             state.meetings.save_notes(mid, '## Garden\n- The bench costs $90. [0:07]', 'agent')
         elif title == 'Winter planting':
-            state.db.execute("INSERT INTO note_jobs(meeting_id,state,since) VALUES (?,'writing',?)", (mid, iso()))
+            state.db.execute("INSERT INTO note_jobs(meeting_id,state,since,resumed) VALUES (?,'writing',?,1)", (mid, iso()))
     server = uvicorn.Server(uvicorn.Config(create_app(state=state), log_level='warning'))
     server.run(sockets=[sock])
 

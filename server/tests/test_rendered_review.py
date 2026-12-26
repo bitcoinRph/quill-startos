@@ -78,7 +78,7 @@ def test_inline_evidence_edit_focus_shortcuts_and_hostile_text(screen, width):
     next_mark = btn(page, 'Next to check')
     next_mark.press('Enter')
     row = panel.locator('[data-line="3"]')
-    expect(row).to_contain_text('Check · Line 3')
+    expect(row).to_contain_text('Check this line')
     expect(row).to_contain_text('I couldn’t find $50')
     expect(row.locator('.review-claim')).to_be_focused()
     source = row.get_by_role('region')
@@ -104,8 +104,8 @@ def test_inline_evidence_edit_focus_shortcuts_and_hostile_text(screen, width):
     field.press('Enter')
     saved(page)
     expect(row.locator('.review-claim')).to_be_focused()
-    expect(row).not_to_contain_text('Check · Line 3')
-    expect(panel).to_contain_text('1 of 3 lines needs a look.')
+    expect(row).not_to_contain_text('Check this line')
+    expect(panel).to_contain_text('1 line needs a look.')
     assert 'Jo paid $15 on Monday [0:06]' in state.meetings.note_draft(mid)['markdown']
     expect(btn(page, 'Save reviewed notes (1 line not yet looked at)')).to_be_enabled()
     if width == 390:
@@ -119,7 +119,7 @@ def test_inline_evidence_edit_focus_shortcuts_and_hostile_text(screen, width):
 def test_check_reopen_switch_modes_cancel_delete_and_undo(screen):
     page, mid, s, _, _ = screen()
     row = page.locator('.review-line[data-line="3"]')
-    btn(row, 'Looks fine').click()
+    btn(row, 'It’s right, keep it').click()
     saved(page)
     page.reload()
     expect(btn(row, 'Check again')).to_be_visible()
@@ -134,7 +134,7 @@ def test_check_reopen_switch_modes_cancel_delete_and_undo(screen):
     btn(page, 'View notes').click()
     saved(page)
     moved = page.locator('.review-line[data-line="4"]')
-    expect(moved).to_contain_text('Check · Line 4')
+    expect(moved).to_contain_text('Check this line')
     btn(moved, 'Edit').click()
     field = page.get_by_label('Edit line 4')
     field.fill('Mistake [0:06]')
@@ -154,7 +154,7 @@ def test_check_reopen_switch_modes_cancel_delete_and_undo(screen):
     page.reload()
     expect(page.get_by_text('This draft is out of date.', exact=False)).to_be_visible()
     expect(btn(moved, 'Edit')).to_be_disabled()
-    expect(btn(moved, 'Looks fine')).to_be_disabled()
+    expect(btn(moved, 'It’s right, keep it')).to_be_disabled()
     expect(page.get_by_role('button', name='Save reviewed notes')).to_be_disabled()
 
 

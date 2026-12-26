@@ -150,7 +150,7 @@ def test_reopen_marks_only_an_unfinished_job_interrupted(tmp_path):
         done = seed_meeting(c, [('Ann', 0, 1000, 'hi')])
         sign_in(c)
         assert c.post(f'/api/v1/meetings/{done}/notes/generate').status_code == 409
-        state_of(c).db.execute("INSERT INTO note_jobs(meeting_id,state,since) VALUES (?,'writing',?)", (mid, iso()))
+        state_of(c).db.execute("INSERT INTO note_jobs(meeting_id,state,since,resumed) VALUES (?,'writing',?,1)", (mid, iso()))
     with open_client() as c:
         sign_in(c)
         result = c.get(f'/api/v1/meetings/{mid}/notes/draft').json()

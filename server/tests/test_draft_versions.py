@@ -99,7 +99,7 @@ def test_stale_review_cannot_be_revived_by_reloading(pending, change):
     client, mid, path, draft, fake = pending
     login(client)
     state = state_of(client)
-    assert state.db.scalar('PRAGMA user_version') == len(MIGRATIONS) == 2
+    assert state.db.scalar('PRAGMA user_version') == len(MIGRATIONS) == 3
     if change == 'transcript':
         replace_transcript(state, mid)
     else:
