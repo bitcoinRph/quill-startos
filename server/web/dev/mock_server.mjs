@@ -138,6 +138,7 @@ export async function startMock({ port = 0, password = process.env.MOCK_PASSWORD
   const wsStats = {}
   const wav = wavBuffer()
   const sessions = new Set()
+  const drafts = new WeakMap() // never spread private text into meeting responses
 
   const send = (res, status, body, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers })
@@ -306,17 +307,56 @@ export async function startMock({ port = 0, password = process.env.MOCK_PASSWORD
     const ka = setInterval(() => c.res.write(': ka\n\n'), 15000)
     c.req.on('close', () => { clearInterval(ka); sse.get(m.id)?.delete(c.res) })
   })
+  const conflict = (c) => fail(c.res, 409, 'notes_conflict', 'Notes changed. Reload and check the latest draft.')
+  const admin = (c) => sessions.has(cookie(c.req).quill_session)
+  const signIn = (c) => fail(c.res, 401, 'session_required', 'Sign in as admin.')
+  const stage = (c, m, markdown) => {
+    if (!markdown?.trim()) return fail(c.res, 400, 'bad_request', 'The draft cannot be empty.')
+    const draft = { markdown, version: newId('rev'), status: 'draft', source: 'llm' }
+    drafts.set(m, draft)
+    send(c.res, 200, draft, { 'Cache-Control': 'no-store' })
+  }
+  on('GET', '/meetings/:id/notes/draft', (c) => {
+    const m = meetingOr404(c)
+    if (m) send(c.res, 200, { draft: drafts.get(m) || null, auto_notes: false }, { 'Cache-Control': 'no-store' })
+  })
+  on('DELETE', '/meetings/:id/notes/draft', (c) => {
+    const m = meetingOr404(c); if (!m) return
+    if (!admin(c)) return signIn(c)
+    if (drafts.get(m)?.version !== c.url.searchParams.get('version')) return conflict(c)
+    drafts.delete(m)
+    send(c.res, 204)
+  })
   on('POST', '/meetings/:id/notes/generate', async (c) => {
     const m = meetingOr404(c); if (!m || !llmGate(c)) return
     const b = await c.body()
+    if (b.version && !admin(c)) return signIn(c)
+    const before = m.ai_notes_md
     const t = templates.find((x) => x.id === b.template_id) || templates[0]
     await sleep(700)
-    m.ai_notes_md = `## ${t.name}\n\nGenerated from ${m.segments.length} transcript segments.\n\n- **Decision:** ship the recorder first [0:04]\n- **Next:** write the guide [0:12]\n\n## Action items\n- [ ] **Priya**: send the agenda [0:20]`
+    if (before !== m.ai_notes_md || b.version !== drafts.get(m)?.version) return conflict(c)
+    stage(c, m, `## ${t.name}\n\nGenerated from ${m.segments.length} transcript segments.\n\n- **Decision:** ship the recorder first [0:00:04]\n- **Next:** write the guide [0:00:12]\n\n## Action items\n- [ ] **Priya**: send the agenda [0:00:20]`)
+  })
+  on('POST', '/meetings/:id/notes/draft/publish', async (c) => {
+    const m = meetingOr404(c); if (!m) return
+    if (!admin(c)) return signIn(c)
+    const b = await c.body()
+    if (!b.version || b.version !== drafts.get(m)?.version) return conflict(c)
+    if (!b.markdown?.trim()) return fail(c.res, 400, 'bad_request', 'Enter notes before saving.')
+    drafts.delete(m)
+    m.ai_notes_md = b.markdown
     m.ai_notes_source = 'llm'
     broadcast(m.id, 'notes', { source: 'llm' })
     send(c.res, 200, view(m, true))
   })
-  on('PUT', '/meetings/:id/notes', async (c) => { const m = meetingOr404(c); if (!m) return; const b = await c.body(); m.ai_notes_md = b.markdown || ''; m.ai_notes_source = b.source || 'user'; send(c.res, 200, view(m, true)) })
+  on('PUT', '/meetings/:id/notes', async (c) => {
+    const m = meetingOr404(c); if (!m) return
+    const b = await c.body()
+    if (drafts.has(m) || b.version) return conflict(c)
+    if (b.source === 'llm') return stage(c, m, b.markdown)
+    m.ai_notes_md = b.markdown || ''; m.ai_notes_source = b.source || 'user'
+    send(c.res, 200, view(m, true))
+  })
   on('POST', '/meetings/:id/follow-up', (c) => {
     const m = meetingOr404(c); if (!m || !llmGate(c)) return
     send(c.res, 200, { subject: `Follow-up: ${m.title}`, body_markdown: `Hi all,\n\nThanks for your time. Here is what we agreed:\n\n- The recorder ships first\n- Priya writes the setup guide\n\nBest,\nMe` })
