@@ -312,6 +312,13 @@ class Recorder extends EventTarget {
       let msg
       try { msg = JSON.parse(ev.data) } catch { return }
       this.lastReply = performance.now()
+      if (this.silence && (msg.type === 'partial' || msg.type === 'segment')) {
+        this.silence.speech(msg.track_id ?? msg.segment?.track_id)
+        if (this.warning !== this.silence.warning) {
+          this.warning = this.silence.warning
+          this.change()
+        }
+      }
       if (msg.type === 'ack') {
         const q = this.queues.get(msg.track_id)
         if (q?.ack(msg.samples, this.lastReply)) {

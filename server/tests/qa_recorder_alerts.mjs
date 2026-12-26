@@ -71,7 +71,7 @@ test('one alert per warning, across pauses and routes; a fresh alert after recov
   sent[1].onclick()
   assert.ok(window.focused)
   window.focused = false
-  frames(6000, 0, 0)
+  frames(9000, 0, 0)
   assert.match(document.title, /will stop/i)
   change()
   assert.equal(sent.length, 3)
@@ -79,7 +79,7 @@ test('one alert per warning, across pauses and routes; a fresh alert after recov
   change()
   stop()
   assert.equal(sent.length, 4)
-  assert.equal(document.title, 'People · Quill')
+  assert.match(document.title, /stopped/i)
   assert.match(JSON.stringify(sent[3]), /stopped/i)
   assert.doesNotMatch(JSON.stringify(sent), /Private|test\/meeting/)
   assert.ok(sent.every(n => n.opts.silent), 'the alert itself must not restart the silence clock')

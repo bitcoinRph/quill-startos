@@ -128,7 +128,7 @@ def test_alerts_during_real_recording(recorder_page, throws):
             for (let i = 0; i < frames; i++) w.frame('mic', 0)
         }''', ms)
 
-    advance_to(599_900)
+    advance_to(899_900)
     page.locator('#toasts').get_by_text('will stop').wait_for()
     assert 'will stop' in page.title() and page.title() != before
     page.evaluate("location.hash = '#/meetings'")
@@ -137,8 +137,10 @@ def test_alerts_during_real_recording(recorder_page, throws):
     assert 'will stop' in page.title()
     assert page.evaluate('alerts.length') == 1
     assert page.evaluate("__quillRecorder.phase === 'recording'")
-    advance_to(899_900)
-    page.locator('#toasts').get_by_text('stopped recording after 15 minutes').wait_for(timeout=10000)
+    advance_to(2_699_900)
+    page.locator('#toasts').get_by_text('stopped recording after 45 minutes').wait_for(timeout=10000)
+    assert 'stopped' in page.title()
+    page.locator('#toasts').get_by_role('button', name='Dismiss').click()
     assert page.title() == 'Meetings · Quill'
     assert page.evaluate('requests') == 0
     assert page.evaluate('alerts.length') == 2

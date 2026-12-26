@@ -68,15 +68,15 @@ test('no missing-side warning for listeners, two voices, mic only, or an ended s
   }
 })
 
-test('warn at 10 min and stop at 15 min, not twice as fast with two tracks', () => {
+test('warn at 15 min and stop at 45 min, not twice as fast with two tracks', () => {
   for (const shared of [false, true]) {
     const w = new SilenceWatch(shared)
     const quiet = n => frames(w, n, room, shared ? room : undefined)
-    quiet(5999)
+    quiet(8999)
     assert.equal(w.warning, '')
     quiet(1)
     assert.match(w.warning, /will stop/i)
-    quiet(2999)
+    quiet(17999)
     assert.ok(!w.stopped)
     quiet(1)
     assert.ok(w.stopped)
@@ -86,14 +86,14 @@ test('warn at 10 min and stop at 15 min, not twice as fast with two tracks', () 
 test('sound on either side cancels the stop, even on the last frame', () => {
   const w = new SilenceWatch(true)
   for (const [mic, system] of [[0, 0.005], [0.005, 0]]) {
-    frames(w, 8999, 0.0049, 0)
+    frames(w, 26999, 0.0049, 0)
     assert.match(w.warning, /will stop/i)
     frames(w, 1, mic, system)
     assert.equal(w.warning, '')
     assert.ok(!w.stopped)
   }
   w.end('mic')
-  frames(w, 9000, undefined, room)
+  frames(w, 27000, undefined, room)
   assert.ok(w.stopped)
 })
 
@@ -109,7 +109,7 @@ test('ending the share leaves the mic clock in charge of automatic stop', async 
   const stop = t.mock.method(recorder, 'stop', () => {})
   const tick = () => recorder.onFrame({ id: 'mic', rms: room, pcm: new ArrayBuffer(0) })
   recorder.onTrackEnded(recorder.tracks[1])
-  for (let i = 0; i < 8999; i++) tick()
+  for (let i = 0; i < 26999; i++) tick()
   assert.equal(stop.mock.callCount(), 0)
   tick()
   assert.equal(stop.mock.callCount(), 1)
@@ -135,11 +135,32 @@ test('a long pause advances neither clock and the recorder stops only once', asy
   assert.equal(recorder.silence.warning, '')
   tick(1, voice)
   assert.match(recorder.silence.warning, /other side/i)
-  tick(8999)
+  tick(26999)
   pause()
   assert.equal(stops, 0)
   tick(1)
   assert.equal(stops, 1)
   tick(30)
   assert.equal(stops, 1)
+})
+
+test('call with a muted microphone warns and recovers', () => {
+  const watch = new SilenceWatch(true)
+  frames(watch, 36000, 0, voice)
+  assert.match(watch.warning, /Quill hears the call but not your microphone/)
+  assert.ok(!watch.stopped)
+  frames(watch, 1, voice, voice)
+  assert.equal(watch.warning, '')
+})
+
+test('a partial or segment resets quiet even with every level below the meter threshold', () => {
+  const watch = new SilenceWatch(true)
+  for (const id of ['mic', 'system']) {
+    frames(watch, 26999, 0.0015, 0.003)
+    assert.match(watch.warning, /15 minutes/)
+    watch.speech(id)
+    assert.equal(watch.quietMs, 0)
+    assert.equal(watch.warning, '')
+    assert.ok(!watch.stopped)
+  }
 })
