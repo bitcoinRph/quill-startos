@@ -2,6 +2,10 @@ from playwright.sync_api import expect
 import pytest
 
 from .test_check_signals import ASK, ALT, TASK, OPEN, run
+from quill_server.features.notecheck import check
+from .test_notecheck import BASE
+from .test_note_review import WORDS
+from quill_server.util import iso
 from .test_rendered_review import screen, btn  # noqa: F401
 
 
@@ -25,6 +29,37 @@ def test_previous_offer_never_returns_through_another_card(turns):
 def test_decline_by_the_addressee():
     hints = run([ASK[0], 'No, I can’t.'], TASK+'File permit [0:00]')[1]['warnings']
     assert any(w['kind']=='owner_unknown' and w['speaker']=='Pavel Moss' for w in hints)
+
+
+def test_summary_swaps_known_participants():
+    text = '## Summary\nPavel will file the permit.\n## Tasks\n- Inez will file the permit [0:00]'
+    warning, = run(['I will file the permit.', 'Thanks!'], text)[1]['warnings']
+    assert warning['kind'] == 'summary_conflict' and warning['related_line'] == 4
+
+
+def test_unrelated_promise_is_not_the_acceptance():
+    turns = ['Can you mail the permit?', 'I will buy stamps on Tuesday.']
+    assert '(due' not in run(turns, TASK+'Mail permit [0:00]', add_dates=True)[0]
+
+
+def test_handoff_after_an_initial_promise():
+    turns = ['I will file the permit.', 'Thanks.', 'Actually, Pavel, can you file the permit?', 'Yes, I will.']
+    rows = [dict(speaker=['Inez Wu','Pavel Moss'][i%2], start_ms=6000*i, text=t) for i,t in enumerate(turns)]
+    text = ALT+'File permit [0:00]\n'+TASK+'File permit [0:18]'
+    w, = check(text, rows, BASE, [], '')['warnings']
+    assert w['line'] == 1 and w['related_line'] == 2
+
+
+def test_failed_interruption_keeps_retry(screen):
+    page, _, state, *_ = screen()
+    mid = state.meetings.create('Trial run', 'import')['id']
+    state.meetings.replace_segments(mid, [dict(speaker=s, start_ms=a, end_ms=b, text=t) for s,a,b,t in WORDS])
+    state.meetings.complete(mid, engine='fake', model='fixture')
+    state.db.execute("INSERT INTO note_jobs(meeting_id,state,since,resumed,reason) VALUES (?,'failed',?,1,'interrupted')", (mid, iso()))
+    page.evaluate("id => location.hash='#/meeting/'+id", mid)
+    expect(page.locator('.notes-body')).to_contain_text('interrupted')
+    btn(page, 'Try again').click()
+    expect(page.locator('.draft-review')).to_be_visible()
 
 
 def test_no_interpreting_a_different_or_tentative_answer_as_a_decision():
