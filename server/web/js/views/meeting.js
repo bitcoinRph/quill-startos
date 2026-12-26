@@ -27,6 +27,7 @@ export function render(root, route, app) {
   const id = route.parts[1]
   const enc = encodeURIComponent(id)
   let alive = true
+  let published
   let m = null
   let tracks = new Map()
   let player = null
@@ -457,7 +458,12 @@ export function render(root, route, app) {
       } else {
         if (action === 'publish') {
           await api.post(`${draftPath}/publish`, reviewBody(), { quiet401: true })
-          if (alive) { toast('Reviewed notes published', 'ok'); await load({ keepNotes: true }); loadActions() }
+          if (alive) {
+            published?.remove()
+            published = toast('Reviewed notes published', 'ok')
+            await load({ keepNotes: true })
+            loadActions()
+          }
         } else await api.del(draftPath, { query: { version }, quiet401: true })
         draft = null
         editor.value = ''
@@ -551,6 +557,7 @@ export function render(root, route, app) {
 
   return () => {
     alive = false
+    published?.remove()
     autosave.cancel()
     document.removeEventListener('visibilitychange', saveWhenHidden)
     window.removeEventListener('pagehide', flushDraft)

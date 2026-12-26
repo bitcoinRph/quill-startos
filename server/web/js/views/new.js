@@ -122,7 +122,6 @@ function recorderPanel(panel) {
   let view = null // 'idle' | 'live'
   let tr = null
   const els = {}
-  let tick = null
 
   const nameOf = (s) => (/^me$/i.test(s.speaker) ? (getPref('me', 'Me') || 'Me') : /^them$/i.test(s.speaker) ? 'Them' : s.speaker || 'Speaker')
 
@@ -210,7 +209,6 @@ function recorderPanel(panel) {
       } }, 'Try again')
       els.notice.append(notice('warn', `No call sound yet. ${prompt(recorder.mode)} `, retry))
     }
-    els.timer.textContent = fmtClock(recorder.elapsedMs())
   }
 
   function paint() {
@@ -237,11 +235,10 @@ function recorderPanel(panel) {
   recorder.addEventListener('segment', onSeg)
   recorder.addEventListener('partial', onPartial)
   recorder.addEventListener('level', onLevel)
-  tick = setInterval(() => { if (els.timer && recorder.active) els.timer.textContent = fmtClock(recorder.elapsedMs()) }, 500)
   paint()
+  if (els.timer) els.timer.textContent = fmtClock(recorder.elapsedMs())
 
   return () => {
-    clearInterval(tick)
     recorder.removeEventListener('change', onChange)
     recorder.removeEventListener('segment', onSeg)
     recorder.removeEventListener('partial', onPartial)

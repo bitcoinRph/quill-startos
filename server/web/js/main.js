@@ -165,17 +165,21 @@ function buildShell() {
 }
 
 function updateRecPills() {
+  const label = recorder.active ? recorder.soundLabel : ''
+  const time = fmtClock(recorder.elapsedMs())
+  const timer = document.querySelector('.rec-bar .timer')
+  if (timer) timer.textContent = time
   for (const p of recPills) {
     p.hidden = !recorder.active
-    const live = recorder.soundLabel === 'Recording'
-    p.setAttribute('aria-label', `${recorder.soundLabel}. Open the recorder.`)
+    const live = label === 'Recording'
+    p.setAttribute('aria-label', `${label}. Open the recorder.`)
     p.querySelector('.dot').classList.toggle('pulse', live)
     const t = p.querySelector('.rec-time')
-    t.textContent = live ? `${recorder.soundLabel} · ${fmtClock(recorder.elapsedMs())}` : recorder.soundLabel
+    t.textContent = live ? `${label} · ${time}` : label
   }
 }
 recorder.addEventListener('change', updateRecPills)
-setInterval(updateRecPills, 1000)
+setInterval(() => { if (recorder.active) updateRecPills() }, 250)
 
 // Keep warnings outside the current route. A user returning from a call may
 // have missed a timed toast, so keep the stop reason until they dismiss it.

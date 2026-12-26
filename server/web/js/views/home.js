@@ -31,7 +31,6 @@ export function render(root, route, app) {
 
   async function loadLive() {
     const slots = []
-    if (recorder.active) slots.push(banner(recorder.soundLabel, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     try {
       for (const m of listOf(await api.get('/meetings', { query: { status: 'live', limit: 5 } }), 'meetings')) {
         let room = ''
@@ -39,6 +38,8 @@ export function render(root, route, app) {
         slots.push(banner('Live now', m.title || 'Untitled meeting', room || `#/meeting/${encodeURIComponent(m.id)}`, room ? 'Open room' : 'Open meeting', `#/meeting/${encodeURIComponent(m.id)}`))
       }
     } catch { /* the banner is optional */ }
+    // A share picker can close while the live-meetings request is in flight.
+    if (recorder.active) slots.unshift(banner(recorder.soundLabel, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     if (alive) fill(live, ...slots)
   }
 
@@ -129,7 +130,10 @@ export function render(root, route, app) {
 
   loadLive(); loadDrafts(); loadUpcoming(); loadActions(); loadRecent()
   timer = setInterval(() => { if (!document.hidden) { loadLive(); loadDrafts() } }, 10000)
-  const onRec = () => loadLive()
+  const onRec = () => {
+    if (!recorder.active) fill(live)
+    loadLive()
+  }
   recorder.addEventListener('change', onRec)
   return () => { alive = false; clearInterval(timer); recorder.removeEventListener('change', onRec) }
 }
