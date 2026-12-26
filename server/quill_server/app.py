@@ -7,15 +7,18 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .api import admin, bot, granola, imports, live, meetings, openai_compat, settings, system
+from .api.deps import bearer_token
 from .config import Config
 from .errors import ApiError
 from .mcp_server import McpGate, build_mcp, mcp_http_app
@@ -85,6 +88,43 @@ def web_security_headers(jitsi_domains: tuple[str, ...]) -> dict[str, str]:
     }
 
 
+def same_origin(request: HTTPConnection, public_url: str) -> bool:
+    site = request.headers.get('sec-fetch-site')
+    if site is not None:
+        return site in ('same-origin', 'none')
+    origin = request.headers.get('origin')
+    if origin is None:
+        return True
+    # Compare complete origins, never host suffixes or arbitrary forwarded
+    # headers. The configured public URL covers a rewritten Host and scheme.
+    scheme = {'ws': 'http', 'wss': 'https'}.get(request.url.scheme, request.url.scheme)
+    own = f'{scheme}://{request.url.netloc}'
+    public = urlsplit(public_url)
+    return origin == own or bool(public.netloc and origin == f'{public.scheme}://{public.netloc}')
+
+
+class BrowserBoundary:
+    def __init__(self, app: ASGIApp, state: AppState):
+        self.app, self.state = app, state
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        socket = scope['type'] == 'websocket'
+        changing = socket or (scope['type'] == 'http' and scope['method'] not in ('GET', 'HEAD', 'OPTIONS'))
+        if changing:
+            request = HTTPConnection(scope)
+            if not same_origin(request, self.state.config.public_url):
+                token = bearer_token(request)
+                if socket:
+                    token = request.query_params.get('token') or token
+                if not self.state.auth.check_token(token):
+                    if socket:
+                        await send({'type': 'websocket.close', 'code': 4403})
+                    else:
+                        await error_response(403, 'forbidden', 'Open Quill to make changes.')(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
 class SpaFiles(StaticFiles):
     """Static files with ``index.html`` for unknown UI routes (client-side routing)."""
 
@@ -131,6 +171,7 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
 
     app = FastAPI(title="Quill", version=VERSION, lifespan=lifespan)
     app.state.quill = state
+    app.add_middleware(BrowserBoundary, state=state)
     app.state.config = state.config  # read by the bot page router
 
     @app.exception_handler(ApiError)

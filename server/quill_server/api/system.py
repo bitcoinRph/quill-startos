@@ -58,7 +58,9 @@ def login(body: LoginBody, request: Request, response: Response, state: AppState
 
 
 @router.post("/api/v1/auth/logout", tags=["auth"])
-def logout(response: Response) -> dict[str, Any]:
+def logout(request: Request, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    if not state.auth.valid_cookie(request.cookies.get(COOKIE_NAME)):
+        raise ApiError(401, 'session_required', 'Sign in to Quill first.')
     response.delete_cookie(COOKIE_NAME, path="/")
     return {"ok": True}
 

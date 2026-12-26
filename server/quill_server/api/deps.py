@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Request, UploadFile
+from starlette.requests import HTTPConnection
 
 from ..auth import COOKIE_NAME, Principal
 from ..errors import ApiError
@@ -18,7 +19,7 @@ def get_state(request: Request) -> AppState:
     return request.app.state.quill
 
 
-def bearer_token(request: Request) -> str | None:
+def bearer_token(request: HTTPConnection) -> str | None:
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
