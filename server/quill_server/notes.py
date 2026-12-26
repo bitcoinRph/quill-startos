@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any, Callable
@@ -19,7 +20,7 @@ from .features.llm import LlmService, PromptTooLong, RetryReply
 from .meetings import MeetingService
 from .note_parts import Budget, estimate_tokens, partition, preceding, quote, too_large
 from .transcripts import compact_line
-from .util import new_id, parse_iso
+from .util import iso, new_id, parse_iso
 
 log = logging.getLogger("quill.notes")
 
@@ -175,6 +176,7 @@ class Notes:
         self.llm = LlmService(config, client_factory)
         # Features add sections to the notes prompt (e.g. highlights): each takes a meeting id and returns markdown or "".
         self.extra_context: list[Callable[[str], str]] = []
+        self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
     # --- templates ---
 
@@ -266,6 +268,21 @@ class Notes:
                 out.append(text)
         return out
 
+    def recover(self) -> None:
+        if self.db.scalar('PRAGMA user_version') >= 2:
+            self.db.execute("UPDATE note_jobs SET state='failed', reason='interrupted', since=? WHERE state='writing'", (iso(),))
+
+    async def stop(self) -> None:
+        tasks = list(self._running.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def job_status(self, mid: str) -> dict[str, Any]:
+        return self.db.one('SELECT state, since, reason FROM note_jobs WHERE meeting_id=?', (mid,)) or {
+            'state': 'none', 'since': None, 'reason': None,
+        }
+
     async def generate_draft(
         self, meeting_id: str, template_ref: str | None = None, *, version: str | None = None, automatic: bool = False
     ) -> dict[str, Any]:
@@ -275,9 +292,52 @@ class Notes:
                 "use save_notes to submit a private draft for review in Quill",
                 "no_llm",
             )
-        row = self.meetings.notes_snapshot(meeting_id, version)
-        if automatic and row["ai_notes_md"]:
-            raise conflict("Notes have already been saved.", "notes_conflict")
+        # Registration runs without yielding on the app loop. Validate the version
+        # even for a join: a key may not piggyback on a replacement review.
+        with self.db.transaction():
+            row = self.meetings.notes_snapshot(meeting_id, version)
+            mid = row['id']
+            task = self._running.get(mid)
+            if task is None or task.done():
+                self.db.execute("INSERT OR REPLACE INTO note_jobs(meeting_id,state,since) VALUES (?,'writing',?)", (mid, iso()))
+                task = asyncio.create_task(self._run_job(mid, template_ref, version, automatic))
+                self._running[mid] = task
+                task.add_done_callback(lambda done: self._finished(mid, done))
+        return await asyncio.shield(task)
+
+    def _finished(self, mid: str, task: asyncio.Task) -> None:
+        if self._running.get(mid) is task:
+            del self._running[mid]
+        if not task.cancelled():
+            task.exception()  # the last waiter may have disconnected
+
+    async def _run_job(self, mid: str, template_ref: str | None, version: str | None, automatic: bool) -> dict[str, Any]:
+        try:
+            for attempt in range(2):
+                if self.meetings.hooks:
+                    await self.meetings.hooks.wait_for('transcript.ready', mid)
+                with self.db.transaction():
+                    row = self.meetings.notes_snapshot(mid, version)
+                    if self.job_status(mid)['state'] != 'writing' or (automatic and row['ai_notes_md']):
+                        raise conflict('Notes changed. Reload before trying again.', 'notes_conflict')
+                try:
+                    return await self._write(row, template_ref)
+                except ApiError as exc:
+                    if not automatic or attempt or exc.code != 'notes_conflict':
+                        raise
+            raise AssertionError('unreachable')
+        except (Exception, asyncio.CancelledError) as exc:
+            state = 'failed'
+            reason = 'interrupted' if isinstance(exc, asyncio.CancelledError) else 'Could not write notes. Try again.'
+            if isinstance(exc, ApiError):
+                # Notes errors are local messages, never the provider's response body.
+                reason = exc.message
+                if exc.code == 'too_short':
+                    state = 'too_short'
+            self.db.execute('UPDATE note_jobs SET state=?, since=?, reason=? WHERE meeting_id=?', (state, iso(), reason, mid))
+            raise
+
+    async def _write(self, row: dict[str, Any], template_ref: str | None) -> dict[str, Any]:
         if row["status"] != "ready":
             raise conflict(f"meeting is {row['status']}; notes need a finished transcript", "not_ready")
         template = self.get_template(template_ref)

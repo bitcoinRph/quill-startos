@@ -54,19 +54,23 @@ class Highlights:
             "id": new_id("hlt"), "meeting_id": row["id"], "at_ms": max(0, int(at_ms)),
             "text": text.strip(), "author": author.strip(), "created_at": iso(),
         }  # fmt: skip
-        self.s.db.execute(
-            "INSERT INTO highlights(id, meeting_id, at_ms, text, author, created_at) VALUES (?,?,?,?,?,?)",
-            (item["id"], item["meeting_id"], item["at_ms"], item["text"], item["author"], item["created_at"]),
-        )
+        with self.s.db.transaction():
+            self.s.db.execute(
+                "INSERT INTO highlights(id, meeting_id, at_ms, text, author, created_at) VALUES (?,?,?,?,?,?)",
+                (item["id"], item["meeting_id"], item["at_ms"], item["text"], item["author"], item["created_at"]),
+            )
+            self.s.meetings.inputs_changed(row['id'])
         self.s.bus.publish(row["id"], {"type": "highlight", "highlight": item})
         return item
 
     def delete(self, meeting_id: str, highlight_id: str) -> None:
         row = self.s.meetings.require(meeting_id)
         hid = normalize_id(highlight_id, "hlt")
-        gone = self.s.db.execute("DELETE FROM highlights WHERE id=? AND meeting_id=?", (hid, row["id"])).rowcount if hid else 0
-        if not gone:
-            raise not_found("highlight")
+        with self.s.db.transaction():
+            gone = self.s.db.execute("DELETE FROM highlights WHERE id=? AND meeting_id=?", (hid, row["id"])).rowcount if hid else 0
+            if not gone:
+                raise not_found("highlight")
+            self.s.meetings.inputs_changed(row['id'])
 
     def notes_section(self, meeting_id: str) -> str:
         """The marked moments as a notes-prompt section ("" when there are none)."""

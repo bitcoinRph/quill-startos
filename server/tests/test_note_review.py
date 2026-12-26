@@ -158,7 +158,8 @@ def test_in_flight_generation_loses_to_newer_notes(make_client, winner):
             elif winner == 'personal':
                 assert c.patch(path, json={'user_notes_md': 'personal'}).is_success
             else:
-                assert c.post(path + '/notes/generate', json={}).is_success
+                # A second Generate now joins the first. Submit the competing model draft directly.
+                assert c.put(path + '/notes', json={'source': 'llm', 'markdown': 'current'}).is_success
         finally:
             release.set()
         assert pending.result().status_code == 409

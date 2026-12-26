@@ -119,6 +119,7 @@ class AppState:
 
     async def start(self) -> None:
         self.bus.bind(asyncio.get_running_loop())
+        self.notes.recover()
         self.notes.seed_templates()
         self.models.start_background()
         self.worker.start()
@@ -164,6 +165,7 @@ class AppState:
             await self.bot.shutdown()
         await self.hub.shutdown()
         await self.jobs.stop()
+        await self.notes.stop()
         await self.webhooks.aclose()
         self.models.stop()
         self.worker.stop()

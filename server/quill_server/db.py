@@ -144,6 +144,12 @@ MIGRATIONS: list[str] = [
     ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
     -- Never infer that a title is disposable from the words a person typed.
     ALTER TABLE meetings ADD COLUMN default_title INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE note_jobs (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        state TEXT NOT NULL CHECK(state IN ('writing','failed','too_short')),
+        since TEXT NOT NULL,
+        reason TEXT
+    );
     CREATE TABLE note_drafts (
         meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
         source TEXT NOT NULL DEFAULT 'llm' CHECK(source IN ('llm','agent')),

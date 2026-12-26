@@ -266,10 +266,15 @@ async def generate_notes(
 @authed.get("/{meeting_id}/notes/draft")
 def get_draft(meeting_id: str, request: Request, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    if not signed_in(request):
-        pending = state.meetings.has_draft(state.meetings.require(meeting_id)['id'])
-        return {'draft': None, 'message': REVIEW_NOTICE if pending else 'No draft waiting for review in Quill.'}
-    return {"draft": state.meetings.note_draft(meeting_id), "auto_notes": state.config.auto_notes and state.config.llm_enabled}
+    with state.db.transaction():
+        mid = state.meetings.require(meeting_id)['id']
+        job = state.notes.job_status(mid)
+        auto = state.config.auto_notes and state.config.llm_enabled
+        if not signed_in(request):
+            if state.meetings.has_draft(mid):
+                return {'draft': None, 'message': REVIEW_NOTICE}
+            return {'draft': None, 'state': job['state'], 'auto_notes': auto, 'message': 'No draft waiting for review in Quill.'}
+        return {'draft': state.meetings.note_draft(mid), 'auto_notes': auto, **job}
 
 
 @authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])

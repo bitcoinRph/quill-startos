@@ -474,7 +474,7 @@ class MeetingService:
         if self.hooks is not None and filter_text:
             ordered = [{**s, "text": self.hooks.filter("segment.text", s["text"], meeting_id)} for s in ordered]
         with self.db.transaction():
-            self._advance_revision(meeting_id)
+            self.inputs_changed(meeting_id)
             # The first transcript in a desktop import accompanies its draft, rather than replacing its source.
             self.db.execute("UPDATE note_drafts SET stale=1 WHERE meeting_id=? AND EXISTS "
                             "(SELECT 1 FROM segments WHERE meeting_id=?)", (meeting_id, meeting_id))
@@ -605,8 +605,14 @@ class MeetingService:
             else:
                 path.unlink(missing_ok=True)
 
-    def _advance_revision(self, meeting_id: str) -> None:
+    def inputs_changed(self, meeting_id: str) -> None:
         self.db.execute("UPDATE meetings SET notes_revision=? WHERE id=?", (new_id("rev"), meeting_id))
+
+    def _review_changed(self, meeting_id: str) -> None:
+        # Consume the job atomically with a successful draft. An intervening review,
+        # even create-then-discard, also ends permission to retry an older job.
+        self.inputs_changed(meeting_id)
+        self.db.execute('DELETE FROM note_jobs WHERE meeting_id=?', (meeting_id,))
 
     def has_draft(self, meeting_id: str) -> bool:
         return bool(self.db.scalar('SELECT 1 FROM note_drafts WHERE meeting_id=?', (meeting_id,)))
@@ -654,7 +660,7 @@ class MeetingService:
                     "warnings_json=excluded.warnings_json, digest_md=excluded.digest_md, source=excluded.source, title=excluded.title",
                     (mid, version, markdown, json.dumps(warnings or []), digest, source, title.strip()[:200]),
                 )
-                self._advance_revision(mid)
+                self._review_changed(mid)
                 draft = self.note_draft(mid)
                 assert draft is not None
                 return draft
@@ -671,7 +677,7 @@ class MeetingService:
                 mid = self.notes_snapshot(meeting_id, version, require_fresh=True)["id"]
                 self.db.execute("UPDATE note_drafts SET version=?, markdown=?, title=COALESCE(?,title) WHERE meeting_id=?",
                                 (new_id("drf"), markdown, title, mid))
-                self._advance_revision(mid)
+                self._review_changed(mid)
                 draft = self.note_draft(mid)
                 assert draft is not None
                 return draft
@@ -682,7 +688,7 @@ class MeetingService:
         with self.db.transaction():
             row = self.notes_snapshot(meeting_id, version)
             self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
-            self._advance_revision(row["id"])
+            self._review_changed(row["id"])
 
     def save_notes(self, meeting_id: str, markdown: str, source: str, *, title: str = "") -> Row | None:
         """Only an independent write by a signed-in user can skip the draft."""
@@ -716,7 +722,8 @@ class MeetingService:
                         self._set(row['id'], {'title': suggested, 'default_title': 0})
                         renamed = True
                     self.db.execute("DELETE FROM note_drafts WHERE meeting_id=?", (row["id"],))
-                self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source, "notes_revision": new_id("rev")})
+                self._set(row["id"], {"ai_notes_md": markdown, "ai_notes_source": source})
+                self._review_changed(row['id'])
                 atomic_write(self.session_path(row) / "notes.md", markdown)
                 mirrored = True
         except (OSError, sqlite3.Error):
