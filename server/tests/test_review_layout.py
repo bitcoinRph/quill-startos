@@ -35,3 +35,18 @@ def test_bottom_clearance_and_review(screen, status):
     page.locator('.mpanel:visible').first.evaluate('e => e.scrollTop = e.scrollHeight')
     clear()
     expect(btn(page, 'Discard draft')).to_be_in_viewport(ratio=1)
+
+
+def test_persistent_capture_notice_cannot_cover_navigation_or_review(screen):
+    page, *_ = screen(audio=True)
+    page.evaluate('''() => __quillRecorder.emit('incident', {
+        title: 'Call ended', message: 'The first meeting closed. Check the end of the recording.'
+    })''')
+    btn(page, 'Dismiss').wait_for()
+    btn(page, 'Next to check').click()
+    notice = page.locator('#toasts').bounding_box()
+    meeting = page.locator('.mpage').bounding_box()
+    assert notice['y'] + notice['height'] <= page.locator('.bottomnav').bounding_box()['y']
+    assert meeting['y'] + meeting['height'] <= notice['y']
+    btn(page, 'Dismiss').click()
+    assert page.locator('.mpage').bounding_box()['height'] > meeting['height']

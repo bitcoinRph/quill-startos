@@ -294,9 +294,15 @@ dialog.drawer .chat { padding: 0; }
 @media (max-width: 860px) {
   .home-grid, .person-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .mpage, .room { height: calc(100dvh - 53px - var(--bottom) - env(safe-area-inset-bottom)); min-height: 0; }
-  /* Let the actual header (including safe area and capture alerts) take its space. */
-  .mainwrap:has(.mpage) { height: 100dvh; }
-  main#app:has(.mpage) { min-height: 0; }
+  /* Leave room for the real header, capture notices and bottom navigation.
+     A recorder warning can stay open until dismissed, even during review. */
+  body:has(.mpage) {
+    display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+    height: 100dvh; padding-bottom: calc(var(--bottom) + env(safe-area-inset-bottom));
+  }
+  body:has(.mpage) #toasts { position: static; justify-self: center; max-height: 25dvh; overflow: auto; }
+  .app:has(.mpage), .mainwrap:has(.mpage) { min-height: 0; height: 100%; }
+  main#app:has(.mpage) { min-height: 0; padding-bottom: 0; }
   .wrap.full:has(.mpage), .mpage { height: 100%; }
   .mpage { overflow: auto; }
   .mpage .mcols { min-height: 180px; }
