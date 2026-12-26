@@ -68,18 +68,29 @@ function appendQuote(lines, item, quote) {
   lines.splice(end, 0, `- “${quote.replace(/[\r\n]+/g, ' ')}” [${fmtClock(item.at_ms)}]`)
 }
 
-export function createDraftReview({ editor, save, saveState, segments, audio, play, nameOf, flush }) {
+export function createDraftReview({ editor, save, saveState, segments, audio, play, nameOf, flush, showTools }) {
   const heading = h('h3', null, 'AI draft — check against the transcript')
   const author = h('span', { class: 'small muted' })
   const summary = h('strong', { role: 'status' })
-  const jump = button('Next to check', next)
+  const jump = button('Next to check', next, 'review-next')
+  jump.setAttribute('aria-label', 'Next to check')
+  const back = button('←', () => { location.hash = '#/meetings' }, 'phone-review ghost')
+  back.setAttribute('aria-label', 'Back to meetings')
+  const options = button(icon('more'), showTools, 'phone-review ghost')
+  options.setAttribute('aria-label', 'Meeting tools and sections')
+  const toSave = button('Save', () => {
+    save.scrollIntoView({ block: 'center' })
+    save.focus({ preventScroll: true })
+  }, 'phone-review')
+  toSave.setAttribute('aria-label', 'Go to save options')
   const toggle = button('Edit as text', () => mode(editor.hidden), 'ghost')
   const missing = button('', () => showLeft(left.hidden), 'review-missing ghost')
   const feedback = h('span', { class: 'small', role: 'status' })
   const undo = button('Undo', restore, 'sm')
-  const header = h('div', { class: 'review-summary' }, summary, missing,
+  const unlinked = h('span', { class: 'small muted' })
+  const header = h('div', { class: 'review-summary' }, summary, missing, unlinked,
     h('div', { class: 'row between' }, heading, author))
-  const toolbar = h('div', { class: 'row review-nav' }, jump, toggle, undo, feedback)
+  const toolbar = h('div', { class: 'row review-nav' }, back, jump, toggle, toSave, options, undo, feedback)
   const left = h('div', { class: 'review-left', hidden: true })
   const list = h('div', { class: 'review-lines' })
   const checks = h('div', { class: 'draft-checks', hidden: true })
@@ -188,9 +199,10 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const omitted = (draft.left_out?.length || 0) + (draft.left_out_more || 0)
     summary.textContent = draft.warnings?.some(w => w.kind === 'check_unavailable')
       ? 'I couldn’t check this draft. Compare it with the call.'
-      : `${n} of ${count} ${count === 1 ? 'line' : 'lines'} ${n === 1 ? 'needs' : 'need'} a look.`
+      : !n && !omitted ? 'I found nothing to flag, but please read the notes because I can miss things.'
+        : !n ? 'No lines marked.' : n === 1 ? '1 line needs a look.' : `${n} of ${count} lines need a look.`
     missing.textContent = `${omitted} ${omitted === 1 ? 'thing was' : 'things were'} said but ${omitted === 1 ? 'is' : 'are'} not in the notes.`
-    missing.disabled = !omitted
+    missing.hidden = !omitted
     jump.disabled = !n
     save.textContent = 'Save reviewed notes' + (n ? ` (${n} ${n === 1 ? 'line' : 'lines'} not yet looked at)` : '')
     undo.hidden = !deleted || readOnly
@@ -218,7 +230,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     }, 'sm')
     control.disabled = readOnly || !info.key
     const reasons = info.items.map(w => {
-      if (w.kind === 'owner_unknown') return 'I couldn’t confirm who took this task.'
+      if (['owner_unknown', 'withdrawn', 'settled_question', 'other_date_in_line', 'summary_conflict'].includes(w.kind)) return warningText(w)
       if (w.kind === 'no_source') return 'This line has no time link.'
       if (w.kind === 'changed_after') return `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
       return warningText(w.kind === 'number_elsewhere' ? w : { ...w, quote: null })
@@ -397,6 +409,15 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   function hints() {
     issues = new Map()
     const source = draft.markdown.split('\n')
+    let inSummary = false
+    unlinked.hidden = !source.some(raw => {
+      if (/^\s*#/.test(raw)) {
+        inSummary = /^\s*#+\s*(?:summary|overview|recap)\s*$/i.test(raw)
+        return false
+      }
+      return inSummary && raw.trim() && !raw.match(clock)
+    })
+    unlinked.textContent = unlinked.hidden ? '' : 'Some summary text has no time links.'
     for (const w of draft.warnings || []) {
       if (!w.line) continue
       if (!issues.has(w.line)) issues.set(w.line, { items: [], raw: source[w.line - 1], key: draft.review_keys?.[w.line] })
@@ -409,7 +430,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   }
 
   return {
-    header, body,
+    header, body, toolbar, toggle, undo, feedback,
     get checked() { return checked },
     get dirty() { return pending },
     selectText() { mode(true); editor.select() },

@@ -95,9 +95,32 @@ export function render(root, route, app) {
   const colA = h('div', { class: 'mcol' }, stripA.el, ...PANELS.filter((p) => p.grp === 'a').map((p) => panels[p.id]))
   const colB = h('div', { class: 'mcol' }, stripB.el, ...PANELS.filter((p) => p.grp === 'b').map((p) => panels[p.id]))
 
+  const phone = matchMedia('(max-width: 860px)')
+  const meetingHead = h('div', { class: 'mhead' }, titleInput, metaline, tools)
+  const extras = h('div', { class: 'review-tools' })
   root.append(h('div', { class: 'mpage' },
-    h('div', { class: 'mhead' }, titleInput, metaline, tools), banner, stripN.el,
+    meetingHead, banner, stripN.el,
     h('div', { class: 'mcols' }, colA, colB), playerSlot))
+
+  // Move the actual controls, never clone a title, selector or edit buffer.
+  function arrangeReview() {
+    const section = aiBody.querySelector('.draft-review')
+    const compact = section && phone.matches && !panels.notes.hidden
+    panels.notes.classList.toggle('reading', !!compact)
+    if (compact) {
+      section.prepend(review.toolbar)
+      extras.append(review.toggle, aiHead, meetingHead, stripN.el)
+      review.body.prepend(review.undo, review.feedback)
+    } else if (extras.contains(meetingHead)) {
+      banner.before(meetingHead)
+      banner.after(stripN.el)
+      aiBody.before(aiHead)
+      review.toolbar.append(review.undo, review.feedback)
+      review.toolbar.querySelector('.review-next').after(review.toggle)
+      review.body.prepend(review.toolbar)
+    }
+  }
+  phone.addEventListener('change', arrangeReview)
 
   function layout() {
     const w = wide.matches
@@ -107,6 +130,7 @@ export function render(root, route, app) {
     colA.hidden = PANELS.filter((p) => p.grp === 'a').every((p) => panels[p.id].hidden)
     colB.hidden = PANELS.filter((p) => p.grp === 'b').every((p) => panels[p.id].hidden)
     stripA.mark(sel.a); stripB.mark(sel.b); stripN.mark(sel.n)
+    arrangeReview()
   }
   function select(pid) {
     const p = PANELS.find((x) => x.id === pid)
@@ -269,6 +293,7 @@ export function render(root, route, app) {
   const saveState = h('div', { class: 'small muted', 'aria-live': 'polite' })
   const save = h('button', { class: 'btn primary', type: 'button', onclick: () => changeDraft('publish') }, 'Save reviewed notes')
   const review = createDraftReview({ editor, save, saveState, nameOf, segments: () => tp.list.items,
+    showTools: () => { extras.scrollIntoView({ block: 'start' }); review.toggle.focus({ preventScroll: true }) },
     audio: () => m.has_audio && m.status === 'ready', play: ms => player?.seek(ms, true), flush: flushDraft })
   const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' })
   const autosave = debounce(flushDraft, 800)
@@ -420,9 +445,11 @@ export function render(root, route, app) {
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
           : null,
         review.body,
+        extras,
         h('span', { class: 'small' }, 'Saving publishes these notes to active destinations and share links. It also updates Actions.'),
         h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
     }
+    arrangeReview()
     if (hasNotes) aiBody.append(h('h3', null, 'Published notes ', m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null),
       mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
     else if (!draft && !notesGenError && !generating && (!ready || job?.state === 'none')) {
@@ -557,6 +584,7 @@ export function render(root, route, app) {
 
   return () => {
     alive = false
+    phone.removeEventListener('change', arrangeReview)
     published?.remove()
     autosave.cancel()
     document.removeEventListener('visibilitychange', saveWhenHidden)
