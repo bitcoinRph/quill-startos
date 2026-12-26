@@ -3,8 +3,8 @@ import re
 
 
 _END = re.compile(r'(?<=[.!?;])\s+')
-_JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i|you|our|they)\b)', re.I)
-_REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i mean|make that|scratch|cancel|forget|scrap)\b', re.I)
+_JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i(?! mean)|you|our|they|use|keep)\b)', re.I)
+_REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i meant?|make that|scratch|cancel|forget|scrap)\b', re.I)
 _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|system message|"
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
@@ -57,6 +57,12 @@ def discarded(text):
     return _DROP.match(text)
 
 
+def corrected_quote(row):
+    """Keep only the speaker's affirmative words, never synthesize a quote."""
+    text = re.sub(r'^(?:no[,.: ]+)?(?:sorry|correction)[,.: ]+', '', row['text'], flags=re.I)
+    return dict(row, text=text) if text != row['text'] else row
+
+
 def withdrawal(parts, pos):
     """A named source can refer past an intervening correction."""
     _, row, fact = parts[pos]
@@ -89,15 +95,15 @@ def instructions(text):
     return _BROAD.search(text)
 
 
-def _clauses(text, lookup):
+def _clauses(text, lookup, corrected):
     """Cut only between independent facts; never split a spoken number."""
-    if len(text) <= 600 and (_REPAIR.search(text) or discarded(text)):
+    if len(text) <= 600 and corrected:
         start = 0
         for join in _JOIN.finditer(text):
             left, right = text[start:join.start()], text[join.end():]
             if not left or not right or not (lookup(left).numbers or duty(left) or discarded(left)):
                 continue
-            if discarded(left) and not (duty(right) or re.search(r'\b(?:is|are|costs?|need|have)\b', right, re.I)):
+            if discarded(left) and not (duty(right) or re.search(r'\b(?:is|are|costs?|need|have|use|keep|make)\b', right, re.I)):
                 continue  # the discarded object can itself be a list
             if not (lookup(right).numbers or duty(right) or discarded(right)):
                 continue
@@ -119,8 +125,12 @@ def statements(rows, facts, lookup):
         if not _END.search(text) and not _JOIN.search(text):
             yield i, row, f
             continue
-        prices = {n.words: n.display for n in f.numbers if n.display.startswith(('$', '£', '€'))}
-        for part in (p for sentence in _END.split(text.strip()) for p in _clauses(sentence, lookup)):
+        corrected = _REPAIR.search(text)
+        follows = i+1 < len(rows) and _REPAIR.match(rows[i+1]['text'])
+        # Context can supply a missing currency in consecutive prices, but
+        # not across a correction separating different kinds of quantities.
+        prices = {} if corrected else {n.words: n.display for n in f.numbers if n.display.startswith(('$', '£', '€'))}
+        for part in (p for sentence in _END.split(text.strip()) for p in _clauses(sentence, lookup, corrected or follows)):
             local = lookup(part)
             if prices and local.numbers:
                 local = local._replace(numbers=[n._replace(display=prices.get(n.words, n.display)) for n in local.numbers])
@@ -131,5 +141,5 @@ def unsafe(text, *, paired=False):
     return (instructions(text) or discarded(text) or _CANCEL.search(text) or len(text) > 300 or
             (not paired and ('?' in text or re.match(r'^maybe\b', text, re.I))) or
             re.search(r'^no[,.:]|\b(?:could|can) (?:also )?(?:do|offer|include)\b', text, re.I) or
-            re.search(r"\b(?:if|unless|not(?! more than)|no (?!more than|rush|problem)|never|won['’]t|"
+            re.search(r"\b(?:if|unless|not(?! more than)|no (?!more than|rush|problem)|never|won['’]t|can['’]t|cannot|"
                       r"sorry|correction|denied|isn['’]t|don['’]t|down from|up from)\b", text, re.I))

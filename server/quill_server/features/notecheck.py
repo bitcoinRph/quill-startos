@@ -435,6 +435,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
                 topic = _offer_topic(f)
                 known = present(n, topic)
                 if (not known or earlier) and n.key not in denied[i]:
+                    if not mixed and not earlier and (confirmed or n.display):
+                        segment = claims.corrected_quote(segment)
                     add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
                         earlier=earlier, no_add=bool(known or mixed), confirmed=confirmed)
             continue
@@ -447,11 +449,15 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         if not (commitment or f.numbers or f.days):
             continue
         low = low_priority(text)
-        missing = [n for n in f.numbers if n.display and n.key not in denied[i]
+        # An abbreviated correction can inherit the quantity cue without
+        # repeating its unit. Keep a mixed quote read-only.
+        revised = len(f.numbers) == 2 and f.numbers[0].display and f.numbers[0].key in denied[i]
+        missing = [n for n in f.numbers if (n.display or revised) and n.key not in denied[i]
                    and not present(n, claims.topic(text, n, topic))]
         for n in missing:
-            rank = 0 if n.display[0] in '$£€' or n.currency or n.alternatives else 2
-            add(4 if low else rank, (n.display, frozenset(topic)), segment, 'number', n.display, n.words,
+            display = n.display or n.key
+            rank = 0 if display[0] in '$£€' or n.currency or n.alternatives else 2
+            add(4 if low else rank, (display, frozenset(topic)), segment, 'number', display, n.words,
                 **({'no_add': True} if denied[i] else {}))
         if missing or denied[i]:
             continue
