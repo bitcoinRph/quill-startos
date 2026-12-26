@@ -491,11 +491,18 @@ class MeetingService:
         ordered = sorted(items, key=lambda s: (s["start_ms"], s["end_ms"]))
         if self.hooks is not None and filter_text:
             ordered = [{**s, "text": self.hooks.filter("segment.text", s["text"], meeting_id)} for s in ordered]
+        def evidence(s: Row) -> tuple:
+            words = tuple((w.get('w'), w.get('s'), w.get('e')) for w in s.get('words') or [])
+            return s['start_ms'], s['end_ms'], s['speaker'], s['text'], words
+
         with self.db.transaction():
             self.inputs_changed(meeting_id)
-            # The first transcript in a desktop import accompanies its draft, rather than replacing its source.
-            self.db.execute("UPDATE note_drafts SET stale=1 WHERE meeting_id=? AND EXISTS "
-                            "(SELECT 1 FROM segments WHERE meeting_id=?)", (meeting_id, meeting_id))
+            # Compare after vocabulary filters, ignoring sequence and track
+            # identifiers. An import's first transcript accompanies its draft.
+            if self.has_draft(meeting_id):
+                old = sorted(self.segments(meeting_id), key=lambda s: (s['start_ms'], s['end_ms']))
+                if old and (len(old) != len(ordered) or any(evidence(a) != evidence(b) for a, b in zip(old, ordered))):
+                    self.db.execute('UPDATE note_drafts SET stale=1 WHERE meeting_id=?', (meeting_id,))
             self.db.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
             for seq, s in enumerate(ordered, start=1):
                 words = s.get("words")

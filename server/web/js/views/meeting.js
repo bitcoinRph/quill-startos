@@ -500,7 +500,8 @@ export function render(root, route, app) {
         captureWarning(m) ? capture : null,
         review.header,
         draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
-        draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
+        draft.stale ? notice('warn', 'This draft is out of date. Copy your edits before you replace it. ',
+          h('button', { class: 'btn sm', type: 'button', onclick: review.selectText }, 'Select my edits'))
           : null,
         review.body,
         extras,
