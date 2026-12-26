@@ -91,7 +91,9 @@ async def run(args):
         state.meetings.complete(mid, engine="fixture", model="none")
         start = time.monotonic()
         try:
-            result = await state.notes.generate(mid, "sales" if args.sample else "general")
+            draft = await state.notes.generate_draft(mid, "sales" if args.sample else "general")
+            result = draft["markdown"]
+            state.meetings.publish_draft(mid, draft["version"], result)
             row = state.meetings.require(mid)
             assert result == row["ai_notes_md"] == (state.meetings.session_path(row) / "notes.md").read_text()
             assert sent == expected and sum(answered) == len(expected)

@@ -6,7 +6,7 @@ import httpx
 
 from quill_server.notes import BUILTIN_TEMPLATES, CHUNK_CHARS, chunk_lines
 
-from .conftest import seed_meeting, state_of, wait_for
+from .conftest import review_draft, seed_meeting, state_of, wait_for
 
 LLM = dict(llm_base_url="http://llm.test/v1", llm_api_key="sk-test", llm_model="tiny")
 
@@ -55,6 +55,7 @@ def test_generate_prompt_uses_user_notes_as_skeleton_and_never_invents(make_clie
     assert "skeleton" in system and "Never invent facts" in system
     assert "- ship date\n- docs owner" in user and "[0:00:00] Ann: We ship Friday." in user
     assert "Blockers" in user and "Ann, Bob" in user  # standup template + attendees
+    assert review_draft(client, mid, r.json()).is_success
     got = client.get(f"/api/v1/meetings/{mid}?include=notes").json()
     assert got["ai_notes_md"] == "## Summary\nMocked." and got["ai_notes_source"] == "llm"
     assert (state_of(client).meetings.session_path(state_of(client).meetings.require(mid)) / "notes.md").read_text() == "## Summary\nMocked."
@@ -97,6 +98,9 @@ def test_auto_notes_after_ready(make_client):
     calls = []
     client = make_client(notes_client=llm_client(calls), auto_notes=True, **LLM)
     mid = seed_meeting(client, [("A", 0, 500, "auto please")])
+    client.portal.call(state_of(client).meetings.drain_background)
+    draft = client.get(f"/api/v1/meetings/{mid}/notes/draft").json()["draft"]
+    assert review_draft(client, mid, draft).is_success
     assert wait_for(lambda: client.get(f"/api/v1/meetings/{mid}").json()["has_ai_notes"])
     assert len(calls) == 1
 

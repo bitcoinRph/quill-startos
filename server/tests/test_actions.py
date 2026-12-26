@@ -8,7 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from quill_server.features.actions import parse_action_items, parse_item
 from quill_server.mcp_server import tool_errors
 
-from .conftest import seed_meeting, state_of
+from .conftest import review_draft, seed_meeting, state_of
 
 NOTES = """## Summary
 We met.
@@ -121,7 +121,8 @@ def test_a_new_notes_version_keeps_done_and_user_items_and_drops_what_left_the_n
         "- [ ] a brand new task\n"
         "- [ ] my own todo\n"  # the user already tracks this one
     )
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": revised, "source": "llm"})
+    draft = client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": revised, "source": "llm"}).json()
+    assert review_draft(client, mid, draft).is_success
     after = {i["text"]: i for i in listing(client)}
     assert set(after) == {"send the budget", "a brand new task", "my own todo"}
     assert after["send the budget"]["id"] == budget["id"] and after["send the budget"]["done"] is True

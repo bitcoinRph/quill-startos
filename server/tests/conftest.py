@@ -125,6 +125,13 @@ def frames(pcm: bytes, track_id: str, ms: int = 100) -> Iterator[bytes]:
         yield prefix + pcm[i : i + step]
 
 
+def review_draft(client: TestClient, mid: str, draft: dict):
+    assert client.post('/api/v1/auth/login', json={'password': ADMIN}).is_success
+    return client.post(f'/api/v1/meetings/{mid}/notes/draft/publish', json={
+        'version': draft['version'], 'markdown': draft['markdown'],
+    })
+
+
 def seed_meeting(client: TestClient, segments: list[tuple[str, int, int, str]], title: str = "Seeded") -> str:
     """A ready meeting with given (speaker, start_ms, end_ms, text) segments, no audio."""
     s = state_of(client)

@@ -8,7 +8,7 @@ import pytest
 
 from quill_server.transcripts import compact_line
 
-from .conftest import seed_meeting, state_of, wait_for
+from .conftest import review_draft, seed_meeting, state_of, wait_for
 from .llm_fake import LLM, FakeLlm
 
 
@@ -173,8 +173,9 @@ def test_failed_notes_file_write_rolls_back_database(make_client, monkeypatch):
     def full_disk(path, data):
         raise OSError("private")
 
+    draft = generate(client, mid).json()
     monkeypatch.setattr("quill_server.meetings.atomic_write", full_disk)
-    response = generate(client, mid)
+    response = review_draft(client, mid, draft)
     assert response.status_code == 500 and "private" not in response.text
     row = meetings.require(mid)
     assert (row["ai_notes_md"], row["ai_notes_source"]) == ("Original", "agent")
