@@ -599,9 +599,10 @@ class MeetingService:
 
     def note_draft(self, meeting_id: str) -> Row | None:
         mid = self.require(meeting_id)["id"]
-        draft = self.db.one("SELECT markdown, version, stale FROM note_drafts WHERE meeting_id=?", (mid,))
+        draft = self.db.one("SELECT markdown, version, stale, warnings_json FROM note_drafts WHERE meeting_id=?", (mid,))
         if draft is None:
             return None
+        draft["warnings"] = json.loads(draft.pop("warnings_json"))
         return {**draft, "stale": bool(draft["stale"]), "status": "draft", "source": "llm"}
 
     def notes_snapshot(self, meeting_id: str, version: str | None = None, *, require_fresh: bool = False) -> Row:
@@ -615,7 +616,7 @@ class MeetingService:
                 raise conflict("This draft is out of date. Replace or discard it.", "notes_conflict")
             return row
 
-    def store_draft(self, snapshot: Row, markdown: str) -> Row:
+    def store_draft(self, snapshot: Row, markdown: str, *, warnings: list[Row] | None = None, digest: str = "") -> Row:
         """Compare after model I/O. Never put draft text in the session directory or event bus."""
         if not markdown.strip():
             raise bad_request("The draft cannot be empty.")
@@ -628,21 +629,33 @@ class MeetingService:
                     raise conflict("Notes changed during generation. Reload and try again.", "notes_conflict")
                 version = new_id("drf")
                 self.db.execute(
-                    "INSERT INTO note_drafts(meeting_id, version, markdown) VALUES (?,?,?) "
-                    "ON CONFLICT(meeting_id) DO UPDATE SET version=excluded.version, markdown=excluded.markdown, stale=0",
-                    (mid, version, markdown),
+                    "INSERT INTO note_drafts(meeting_id, version, markdown, warnings_json, digest_md) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(meeting_id) DO UPDATE SET version=excluded.version, markdown=excluded.markdown, stale=0, "
+                    "warnings_json=excluded.warnings_json, digest_md=excluded.digest_md",
+                    (mid, version, markdown, json.dumps(warnings or []), digest),
                 )
                 self._advance_revision(mid)
         except sqlite3.Error:
             raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
-        return {"status": "draft", "source": "llm", "version": version, "markdown": markdown, "stale": False}
+        return {"status": "draft", "source": "llm", "version": version, "markdown": markdown, "stale": False,
+                "warnings": warnings or []}
 
     def edit_draft(self, meeting_id: str, version: str, markdown: str) -> Row:
         # Check the version and rotate it under the same write lock. Like a
         # replacement, an edit must also invalidate any model call in flight.
-        with self.db.transaction():
-            snapshot = self.notes_snapshot(meeting_id, version, require_fresh=True)
-            return self.store_draft(snapshot, markdown)
+        if not markdown.strip():
+            raise bad_request("The draft cannot be empty.")
+        try:
+            with self.db.transaction():
+                mid = self.notes_snapshot(meeting_id, version, require_fresh=True)["id"]
+                self.db.execute("UPDATE note_drafts SET version=?, markdown=? WHERE meeting_id=?",
+                                (new_id("drf"), markdown, mid))
+                self._advance_revision(mid)
+                draft = self.note_draft(mid)
+                assert draft is not None
+                return draft
+        except sqlite3.Error:
+            raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
 
     def discard_draft(self, meeting_id: str, version: str) -> None:
         with self.db.transaction():

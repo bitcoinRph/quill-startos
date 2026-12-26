@@ -21,6 +21,17 @@ const PANELS = [
 ]
 const wide = window.matchMedia('(min-width: 1000px)')
 
+function warningText({ kind, detail, to }) {
+  switch (kind) {
+    case 'unknown_time': return `The notes linked to ${detail}, which is not in the call. The link was removed.`
+    case 'time_moved': return `The link at ${detail} moved to ${to}. Check that it points to the right words.`
+    case 'date_removed': return `The call did not give a year for ${detail}. Check the date before you add it back.`
+    case 'no_owner': return 'A task had no named owner. It moved to Open questions.'
+    case 'task_reopened': return 'The draft marked a task as done. It is now unchecked.'
+    default: return 'Check this draft against the transcript.'
+  }
+}
+
 export function render(root, route, app) {
   root.classList.add('full')
   const id = route.parts[1]
@@ -366,7 +377,9 @@ export function render(root, route, app) {
       aiBody.append(h('section', { class: 'stack draft-review' },
         h('h3', null, 'AI draft — check against the transcript'),
         draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
-          : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'), editor, saveState,
+          : h('span', { class: 'small muted' }, 'Check names, amounts, dates and tasks. Edits save to this private draft as you type.'),
+        draft.warnings?.length ? h('ul', null, draft.warnings.map(w => h('li', null, warningText(w)))) : null,
+        editor, saveState,
         h('span', { class: 'small' }, 'Save reviewed notes publishes the text above, updates Actions and sends it to active destinations. Existing share links will show it.'),
         h('div', { class: 'row' }, save, h('button', { class: 'btn', type: 'button', disabled: notesBusy, onclick: () => changeDraft('discard') }, 'Discard draft'))))
     }
