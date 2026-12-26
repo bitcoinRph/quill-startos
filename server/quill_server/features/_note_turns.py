@@ -32,6 +32,39 @@ def matches(owner, row):
     return owner in (speaker, speaker.partition(' ')[0])
 
 
+_PROMISE = re.compile(r"^(?:(?:yes|ok(?:ay)?|sure|fine|great|so)[,!. ]+)?(?:i(?: will|['’]ll)|"
+                      r"you(?: will|['’]ll) (?:get|have|receive))\b", re.I)
+_HEDGE = re.compile(r"\b(?:if|unless|when|while|until|before|not|never|or|might|try|hope|aim|plan to|"
+                    r"last|was|were|had|already|yesterday|every|instead|but|for|during|since|then|"
+                    r"regarding|about|scheduled|starting|won['’]t|can['’]t|away|out of town)\b", re.I)
+_BACK_OUT = re.compile(r"\b(?:no|not|out|away|unavailable|unable|can['’]t|cannot|won['’]t|instead|"
+                       r"scratch that|cancel|forget it|never mind|can you|could you)\b", re.I)
+
+
+def commitment_sentences(name, linked, rows, facts, terms):
+    """Only a speaker's own promise or a request accepted on the very next turn."""
+    if len(linked) != 1:
+        return
+    i, = linked
+    own = matches(name, rows[i])
+    pair = exchange(i, rows, facts, terms) if not own else None
+    if not own and (pair != (i, i+1) or not matches(name, rows[i+1])):
+        return
+    end = i if own else i+1
+    for j in range(i, min(len(rows), end+3)):
+        if close(rows, end, j) and matches(name, rows[j]) and _BACK_OUT.search(rows[j]['text']):
+            return
+    for j in range(i, end+1):
+        for sentence in re.split(r'(?<=[.!?;])\s+', rows[j]['text'].strip()):
+            if _HEDGE.search(sentence) or _UNCLEAR.search(sentence):
+                continue
+            if matches(name, rows[j]):
+                if _PROMISE.match(sentence) and '?' not in sentence:
+                    yield sentence, j != i
+            elif _REQUEST.search(sentence):
+                yield sentence, False
+
+
 def exchange(i, rows, facts, terms):
     """Return (request, acceptance). The requester can also make a separate promise."""
     for k in range(i, min(i + 3, len(rows))):
