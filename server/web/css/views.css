@@ -292,6 +292,12 @@ dialog.drawer .chat { padding: 0; }
 @media (max-width: 860px) {
   .home-grid, .person-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .mpage, .room { height: calc(100dvh - 53px - var(--bottom) - env(safe-area-inset-bottom)); min-height: 0; }
+  /* Let the actual header (including safe area and capture alerts) take its space. */
+  .mainwrap:has(.mpage) { height: 100dvh; }
+  main#app:has(.mpage) { min-height: 0; }
+  .wrap.full:has(.mpage), .mpage { height: 100%; }
+  .mpage { overflow: auto; }
+  .mpage .mcols { min-height: 180px; }
   .mhead { padding: 10px 16px 6px; }
   .title-input { font-size: 21px; }
   .mpage > [aria-live] { padding: 0 16px; }

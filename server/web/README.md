@@ -56,6 +56,6 @@ time link. Enter saves the line and Escape cancels. **Edit as text** opens the s
 including links. Tap the count of things left out to add a quote and its time.
 
 Autosave sends `{version, markdown, title, checked}` to `PATCH` on that path, not to **My notes**.
-**Looks fine** applies only to that line and its source. It does not remove the warning from
+**It’s right, keep it** applies only to that line and its source. It does not remove the warning from
 the text view. Each reply gives the next version. A 409 leaves the local text available to copy.
 Only **Save reviewed notes** posts to `notes/draft/publish`. Checks are private and never block it.

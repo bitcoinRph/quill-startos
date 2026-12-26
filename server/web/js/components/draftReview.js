@@ -207,8 +207,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       fill(row.reason)
       return
     }
-    const label = done ? 'Checked' : 'Check'
-    const control = button(done ? 'Check again' : 'Looks fine', () => {
+    const label = done ? 'Checked' : 'Check this line'
+    const control = button(done ? 'Check again' : 'It’s right, keep it', () => {
       checked = done ? checked.filter(k => k !== info.key) : [...checked, info.key]
       pending = true
       decorate(row)
@@ -224,7 +224,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       return warningText(w.kind === 'number_elsewhere' ? w : { ...w, quote: null })
     })
     fill(row.reason, h('div', { class: 'row' }, icon(done ? 'check' : 'warn'),
-      h('strong', { class: 'grow' }, `${label} · Line ${row.number}`), control), !done && reasons.join(' '))
+      h('strong', { class: 'grow' }, label), control), !done && reasons.join(' '))
     row.claim.setAttribute('aria-describedby', row.reason.id)
   }
 
@@ -379,8 +379,12 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       add.disabled = readOnly || editor.value.includes(`“${quote}”`)
       const at = item.said ? quote.indexOf(item.said) : -1
       const words = at < 0 ? quote : [quote.slice(0, at), h('mark', null, item.said), quote.slice(at + item.said.length)]
-      return h('article', { tabindex: -1 }, h('div', { class: 'row small' }, h('span', { class: 'mono' }, fmtClock(item.at_ms)),
-        h('strong', { class: 'grow' }, item.speaker), playAt(item.at_ms), add), h('div', null, '“', words, '”'))
+      const old = item.earlier
+      return h('article', { tabindex: -1 }, old && h('div', null,
+        h('strong', null, 'Check both times. The number may have changed.'),
+        h('div', { class: 'row small' }, fmtClock(old.at_ms), old.speaker, playAt(old.at_ms)), '“', old.quote, '”'),
+      h('div', { class: 'row small' }, h('span', { class: 'mono' }, fmtClock(item.at_ms)),
+        h('strong', { class: 'grow' }, item.speaker), playAt(item.at_ms), !item.no_add && add), h('div', null, '“', words, '”'))
     }), draft.left_out_more ? `${draft.left_out_more} more not shown.` : null)
     if (focused) {
       const buttons = left.querySelectorAll('article button:last-child')
