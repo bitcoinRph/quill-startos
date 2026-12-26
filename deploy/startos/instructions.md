@@ -53,11 +53,15 @@ Choose what to record, then click **Start recording**:
 
 Quill picks **Any meeting app** first in Chrome or Edge on Windows and ChromeOS. On a Mac, you need recent versions of macOS and Chrome. If you can’t share computer sound, try the call in a tab with tab audio. You won’t see **Any meeting app** on Linux, in Firefox or in Safari.
 
-Use headphones so the other side is not recorded twice. Check both sound bars when the call starts. If Quill hears your mic but not the call, it warns you. The warning clears when the sound comes back.
+Use headphones so the other side is not recorded twice. Check both sound bars when the call starts. If Quill hears just one side, it warns you. If the mic cuts out, Quill tries to open it again.
 
-If all tracks stay quiet, Quill warns you after 10 minutes. At 15 minutes, it stops and saves the meeting. Look for **Open meeting** on any page in Quill. Time on pause does not count.
+If all tracks stay quiet, Quill warns you after 15 minutes and keeps going. At 45 quiet minutes it stops and saves the meeting. Sound or words reset the timer. Time on pause does not count. The stop notice stays until you dismiss it.
 
-**Warnings outside Quill.** Check the title of the Quill tab for either warning. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
+**If the connection drops, keep the tab open.** The tab can hold 10 minutes of unsaved sound per track. After that, new sound can be lost. Closing or reloading the tab can lose what’s left in it. If the server ends the meeting after a long drop, look for a second meeting marked **(continued)**.
+
+**Stop recording** waits for the server to save the last part. If it can’t, choose **Try again** or **Download the unsaved audio**. **Sign out** stops and saves first. A ready transcript can still have gaps. Check the warning on the meeting or the meeting list.
+
+**Warnings outside Quill.** Check the title of the Quill tab for warnings. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
 
 Quill asks for one silent alert when a warning starts and one when it stops on its own. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
 
