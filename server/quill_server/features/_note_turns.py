@@ -5,14 +5,16 @@ import re
 _REQUEST = re.compile(r"\b(?:(?:can|could|would|will) you|please|you (?:send|take|handle)|"
                       r"(?:send|mail|invoice|bring|tell|show) (?:me|us)|(?:need|want) you to|"
                       r"(?:hand|pass|assign|delegate) (?:it|this|that) to)\b", re.I)
-_TAKE = re.compile(r"\b(?:i(?: will|['’]ll| can| accept)|will do|count me in|i['’]m on it|leave it (?:to|with) me|"
-                   r"you(?:['’]ll| will) (?:get|have|receive)|i(?:['’]ve| have) got (?:it|this))\b", re.I)
+_FUTURE = r"i(?: will|['’]ll| can(?!['’]t)|(?: am|['’]m) going to)|let me(?! know)"
+_DELIVERY = r"you(?:['’]ll| will) (?:get|have|receive)"
+_TAKE = re.compile(rf"\b(?:{_FUTURE}|{_DELIVERY}|i accept|will do|count me in|i['’]m on it|leave it (?:to|with) me|"
+                   r"i(?:['’]ve| have) got (?:it|this))\b", re.I)
 _DECLINE = re.compile(r"\bi (?:can['’]t|cannot|won['’]t|will not|decline|am unable|can not)\b", re.I)
 _YES = re.compile(r"^(?:yes|sure|okay|ok|absolutely|of course|fine|sounds good|agreed|makes sense|"
                   r"that works|let['’]s do (?:it|that)|perfect|right|deal|exactly|great)\b", re.I)
 _ANSWER = re.compile(r"^(?:yes|no|let['’]s do it|we (?:should|will|can)|go with that|wait|do it)[.! ]*$", re.I)
 _UNCLEAR = re.compile(r"\b(?:maybe|not sure|don['’]t know|haven['’]t decided|depends|undecided|perhaps)\b", re.I)
-_NEGATIVE = re.compile(r"^(?:no(?:pe)?\b|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
+_NEGATIVE = re.compile(r"^(?:no(?:pe)?\b(?! later than)|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
                        r"cancel (?:it|that)|please don['’]t|i (?:can['’]t|cannot) change|we won['’]t)|"
                        r"\b(?:no longer|there (?:is|will be) no|off the table|not approved|leave it off|"
                        r"keep the \w+[,;]|rejected|withdrawn|just kidding|joking|only kidding)\b", re.I)
@@ -32,47 +34,74 @@ def matches(owner, row):
     return owner in (speaker, speaker.partition(' ')[0])
 
 
-_PROMISE = re.compile(r"^(?:(?:yes|ok(?:ay)?|sure|fine|great|so)[,!. ]+)?(?:i(?: will|['’]ll)|"
-                      r"you(?: will|['’]ll) (?:get|have|receive))\b", re.I)
+_PROMISE = re.compile(rf"^(?:{_FUTURE}|{_DELIVERY}|will do)\b", re.I)
+_UPPER = re.compile(r'\b(?:no later than|(?:by|before) (?:the )?end of)\b', re.I)
 _HEDGE = re.compile(r"\b(?:if|unless|when|while|until|before|not|never|or|might|try|hope|aim|plan to|"
-                    r"last|was|were|had|already|yesterday|every|instead|but|for|during|since|then|"
+                    r"last|was|were|had|already|yesterday|every|each|instead|but|for|during|since|then|"
+                    r"could have|would have|possibly|probably|only|except|assuming|provided|subject to|"
                     r"regarding|about|scheduled|starting|won['’]t|can['’]t|away|out of town)\b", re.I)
-_BACK_OUT = re.compile(r"\b(?:no|not|out|away|unavailable|unable|can['’]t|cannot|won['’]t|instead|"
-                       r"scratch that|cancel|forget it|never mind|can you|could you|changed my mind|"
+_BACK_OUT = re.compile(r"\b(?:no(?! later than)|not|out|away|unavailable|unable|can['’]t|cannot|won['’]t|instead|"
+                       r"scratch that|cancel|forget|scrap|never mind|can you|could you|changed my mind|"
                        r"decline|refuse|take that back|back out)\b", re.I)
+_MOVE = re.compile(r'\b(?:move|push|change|postpone|delay|reschedule|make (?:it|that)|instead|scratch|cancel|scrap|forget)\b', re.I)
 
 
-def commitment_sentences(name, linked, rows, facts, terms):
-    """Only a speaker's own promise or a request accepted on the very next turn."""
-    if len(linked) != 1:
-        return
-    i, = linked
-    own = matches(name, rows[i])
-    pair = exchange(i, rows, facts, terms) if not own else None
-    if not own and (pair != (i, i+1) or not matches(name, rows[i+1])):
-        return
-    if not own:
-        answer = rows[i+1]['text'].strip()
-        if _HEDGE.search(answer) or _UNCLEAR.search(answer):
+def _answer_body(answer):
+    return _YES.sub('', answer, count=1).lstrip(' ,.!')
+
+
+def action_text(sentence):
+    """Remove the modal and deadline marker, not the action or its object."""
+    body = _PROMISE.sub('', sentence, count=1).strip(' ,')
+    if re.search(r'\bend of (?:the |this )?month\b', body, re.I):
+        return body  # the end marker belongs to the date itself
+    return _UPPER.sub('by', body)
+
+
+def commitment_sentences(name, linked, rows, facts, terms, solo):
+    """Return the request and answer together, even if only one is dated."""
+    i = min(linked)
+    end = i
+    if not matches(name, rows[i]):
+        if exchange(i, rows, facts, terms) != (i, i+1) or not matches(name, rows[i+1]):
             return
-        # A reply can start another promise using the very same verb.
-        rest = facts[i+1].terms - {w for d in facts[i+1].days for w in d.words.casefold().split()}
-        rest -= {'yes', 'sure', 'okay', 'fine', 'absolutely', 'agreed', 'course', 'will'}
-        if rest - terms or (rest and not terms <= rest and not re.search(r'\b(?:it|that|this|them)\b', answer, re.I)):
-            return
-    end = i if own else i+1
+        end += 1
+    elif i and exchange(i-1, rows, facts, terms) == (i-1, i):
+        i -= 1
+    if linked - {i, end} or len(linked) > 1 and rows[i]['start_ms'] // 1000 == rows[end]['start_ms'] // 1000:
+        return
     for j in range(i, min(len(rows), end+3)):
-        if close(rows, end, j) and matches(name, rows[j]) and _BACK_OUT.search(rows[j]['text']):
+        text = rows[j]['text']
+        if not close(rows, end, j):
+            continue
+        if (matches(name, rows[j]) and _BACK_OUT.search(text)) or (j > end and _MOVE.search(text)):
             return
-    for j in range(i, end+1):
-        for sentence in re.split(r'(?<=[.!?;])\s+', rows[j]['text'].strip()):
-            if _HEDGE.search(sentence) or _UNCLEAR.search(sentence):
-                continue
-            if matches(name, rows[j]):
-                if _PROMISE.match(sentence) and '?' not in sentence:
-                    yield sentence, j != i
-            elif _REQUEST.search(sentence):
-                yield sentence, False
+    request = ''
+    if i != end:
+        requests = [(s, m) for s in re.split(r'(?<=[.!?;])\s+', rows[i]['text']) if (m := _REQUEST.search(s))]
+        if len(requests) != 1:
+            return
+        request, cue = requests[0]
+        if _HEDGE.search(_UPPER.sub('by', request)) or _UNCLEAR.search(request):
+            return
+        request = request[cue.start():]
+    speech = rows[end]['text'].strip()
+    if (_HEDGE.search(_UPPER.sub('by', speech)) or _UNCLEAR.search(speech) or '?' in speech
+            or re.search(r'\b(?:could|would|i may|should|weekly|usually|sometimes)\b', speech, re.I)):
+        return
+    if request:
+        # Check all the answer's words, not just an opening assent.
+        answer = _answer_body(speech)
+        if _PROMISE.match(answer) or _YES.match(speech):
+            yield request, answer, False
+        return
+    for sentence in re.split(r'(?<=[.!?;])\s+', speech):
+        body = _answer_body(sentence)
+        if _PROMISE.match(body):
+            yield '', body, False
+        elif (solo and sentence == speech and not _REQUEST.search(sentence)
+              and re.search(r'\b(?:by|weeks? from)\b', sentence, re.I)):
+            yield '', sentence, True
 
 
 def exchange(i, rows, facts, terms):
@@ -102,7 +131,8 @@ def exchange(i, rows, facts, terms):
             # short assent or a reference back to the thing requested.
             if not terms & facts[j].terms and not re.search(r'\b(?:it|that|this|them|those)\b', answer, re.I):
                 rest = facts[j].terms - {'yes', 'sure', 'okay', 'fine', 'absolutely', 'agreed', 'course', 'will'}
-                if rest - {w for d in facts[j].days for w in d.words.casefold().split()}:
+                rest -= {w for d in facts[j].days for w in d.words.casefold().split()}
+                if rest - {w for cue in _UPPER.findall(answer.casefold()) for w in cue.split()}:
                     break
             if _YES.match(answer) and not _TAKE.search(answer) and re.search(r'\b(?:but|except)\b', answer, re.I):
                 break
@@ -129,6 +159,8 @@ def owner_evidence(name, linked, rows, facts, terms):
     i, = linked
     row = rows[i]
     text = row['text']
+    if matches(name, row) and not facts[i].days and i and exchange(i-1, rows, facts, terms) == (i-1, i):
+        return False, i-1
     if _DECLINE.search(text) and matches(name, row):
         return True, i
     if _REQUEST.search(text):

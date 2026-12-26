@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from . import _note_claims as claims
 from ._note_repair import split_owner
-from ._note_turns import chatter, commitment_sentences, low_priority, matches, owner_evidence, rejected, settled
+from ._note_turns import action_text, chatter, commitment_sentences, low_priority, matches, owner_evidence, rejected, settled
 from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
@@ -131,49 +131,72 @@ def _deadline(days, base):
     return (None, 'past') if when < base else (when, '')
 
 
-def _promised(owner, linked, segments, facts, written, due, base, lookup):
+def _action_words(part):
+    return part.terms - {w for d in part.days for w in _terms(d.words)}
+
+
+def _ends_with_day(sentence, days, due, base):
+    if _deadline(days, base)[0] != due or any(d.weekday == base.weekday() for d in days):
+        return False
+    prefix, _, suffix = sentence.partition(days[0].words)
+    # Allow two descriptions of one day, not a day inside a noun phrase.
+    for day in days[1:]:
+        gap, _, suffix = suffix.partition(day.words)
+        if gap.strip(' ,'):
+            return False
+    if suffix.strip(' .,?!;') or re.search(r'\b(?:from|since|until|between|prior to|as of)\s*$', prefix, re.I):
+        return False
+    if re.search(r'\b(?:invite|invitation|book|schedule|reserve|arrange)\b', prefix, re.I):
+        return bool(re.search(r'\bby\s*$', prefix, re.I))
+    return True
+
+
+def _promised(owner, linked, segments, facts, written, due, base, lookup, solo):
     name = _ROLE.sub('', owner.casefold())
-    task = written.terms - {w for d in written.days for w in _terms(d.words)} - {'due'}
+    task = _action_words(written) - {'due'}
     if not task or not linked:
         return False
-    request_matches = False
-    found = False
-    for sentence, reply in commitment_sentences(name, linked, segments, facts, task):
-        part = lookup(sentence)
-        subject = part.terms - {w for d in part.days for w in _terms(d.words)}
-        # A shared verb alone does not make two objects the same task.
-        refers_back = re.search(r'\b(?:it|them|this|that)\b', sentence, re.I)
-        matches_task = (task <= subject or len(subject) >= 2 and subject <= task
-                        or refers_back and (subject <= task and task & subject or reply and request_matches))
-        if not reply and matches_task:
-            request_matches = True
-        if not part.days:
+    verb = written.spoken.partition(' ')[0]
+    for request, answer, dictated in commitment_sentences(name, linked, segments, facts, task, solo):
+        if dictated and answer.casefold().partition(' ')[0] != verb:
             continue
-        if _deadline(part.days, base)[0] != due or any(d.weekday == base.weekday() for d in part.days):
-            return False
-        if not matches_task or re.search(r'\b(?:and|because|which|whose|where|due to)\b', sentence, re.I):
-            continue
-        # A day embedded in a noun phrase (e.g. a booking) isn't a deadline.
-        first = part.days[0]
-        prefix, _, suffix = sentence.partition(first.words)
-        if _terms(suffix) - {w for d in part.days[1:] for w in _terms(d.words)}:
-            continue
-        if len(part.days) > 1 and not re.fullmatch(r'[, ]*', suffix.partition(part.days[1].words)[0]):
-            continue
-        if re.search(r'\b(?:from|since|until|between|prior to|as of)\s*$', prefix, re.I):
-            continue
-        if (re.search(r'\b(?:invite|invitation|book|schedule|reserve|arrange)\b', prefix, re.I)
-                and not re.search(r'\bby\s*$', prefix, re.I)):
-            continue
-        found = True
-    return found
+        dated = False
+        for words, reply in ((request, False), (answer, bool(request))):
+            if not words:
+                continue
+            sentence = action_text(words)
+            part = lookup(sentence)
+            action = sentence.partition(part.days[0].words)[0] if part.days else sentence
+            if re.search(r'\b(?:and|because|which|whose|where|due to|from (?!me\b))\b', action, re.I):
+                break
+            if part.days:
+                if not _ends_with_day(sentence, part.days, due, base):
+                    break
+                dated = True
+            subject = _action_words(part)
+            pronoun = re.search(r'\b(?:it|them|this|that|those)\b', sentence, re.I)
+            if reply and pronoun:
+                subject -= {'ready'}
+            # An assent may omit the whole task. A pronoun can stand in for
+            # the object, but a different verb or object is a new promise.
+            if (reply and not subject) or (pronoun and subject == {verb}):
+                continue
+            if task != subject and not (len(subject) >= 2 and subject < task):
+                break
+        else:
+            if dated:
+                return True
+    return False
 
 
 def _owner_issue(owner, roster, initials, linked, segments, speech, facts, terms):
     if not owner:
         return True, None
     name = _ROLE.sub('', owner.casefold())
-    if initials[name] > 1:
+    # A short label and its one expanded form can refer to the same
+    # speaker. Still require the expanded label on the cited promise.
+    if initials[name] > 1 and not (initials[name] == 2 and name in roster and len(linked) == 1
+                                  and segments[min(linked)]['speaker'].casefold().startswith(name + ' ')):
         return True, None
     source = segments[next(iter(linked))] if len(linked) == 1 else None
     issue, i = owner_evidence(name, linked, segments, facts, terms)
@@ -754,7 +777,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if (_LOWER_BOUND.search(body) or any(_LOWER_BOUND.search(segments[j]['text']) for j in linked)
                     or source and _LOWER_BOUND.search(source['text'])):
                 continue
-            if unknown or not _promised(owner, linked, segments, facts, written, due, base, lookup):
+            if unknown or not _promised(owner, linked, segments, facts, written, due, base, lookup, len(roster) == 1):
                 continue
             lines[line - 1] = original + f' (due {due.isoformat()})'
             if 'date_removed' in repaired[line]:
