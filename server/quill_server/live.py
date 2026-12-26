@@ -710,7 +710,7 @@ class LiveConnection:
     async def error(self, code: str, message: str) -> None:
         await self._send({"type": "error", "code": code, "message": message})
 
-    async def on_text(self, raw: str) -> None:
+    async def on_text(self, raw: str, *, audio_only: bool = False) -> None:
         if self not in self.meeting.connections:
             return
         try:
@@ -720,6 +720,9 @@ class LiveConnection:
             await self.error("bad_message", "expected a JSON object with a type")
             return
         m = self.meeting
+        if audio_only and kind not in ('track', 'gap', 'track_end', 'ping'):
+            await self.error('session_required', 'Sign in again to see this call. It is still being recorded.')
+            return
         try:
             if self.replay and m.stopping:
                 await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})

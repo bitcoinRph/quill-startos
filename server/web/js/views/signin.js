@@ -1,4 +1,5 @@
 import { api } from '../api.js'
+import { recorder } from '../recorder.js'
 import { h, field, busy, notice, fill, clear } from '../util.js'
 
 export function render(root, route, app) {
@@ -14,7 +15,7 @@ export function render(root, route, app) {
       await api.post('/auth/login', { password: pw.value }, { quiet401: true })
       let back = '#/'
       try { back = sessionStorage.getItem('quill.returnTo') || '#/'; sessionStorage.removeItem('quill.returnTo') } catch { /* private mode */ }
-      location.hash = back.startsWith('#/signin') ? '#/' : back
+      if (!app.signedIn()) location.hash = back.startsWith('#/signin') ? '#/' : back
     } catch (ex) {
       fill(err, notice('error', ex.status === 401 ? 'That password is not correct.' : ex.message))
       pw.select()
@@ -25,11 +26,14 @@ export function render(root, route, app) {
 
   root.append(h('div', { class: 'signin' }, h('div', { class: 'card' },
     h('div', { class: 'brand' }, h('img', { src: 'favicon.svg', alt: '', width: 30, height: 30 }), 'Quill'),
-    h('p', { class: 'muted', style: 'margin-bottom:18px' }, 'Self-hosted meeting notes. Sign in to continue.'),
+    h('p', { class: 'muted', style: 'margin-bottom:18px' }, recorder.phase === 'recording'
+      ? 'Sign in again to see this call. It is still being recorded.' : 'Self-hosted meeting notes. Sign in to continue.'),
     form)))
 
   // Already signed in (valid cookie)? skip the form.
   let alive = true
-  api.get('/meetings', { query: { limit: 1 }, quiet401: true }).then(() => { if (alive) location.hash = '#/' }).catch(() => {})
+  api.get('/auth/me', { quiet401: true }).then(auth => {
+    if (alive && auth.authenticated && !app.signedIn()) location.hash = '#/'
+  }).catch(() => {})
   return () => { alive = false }
 }

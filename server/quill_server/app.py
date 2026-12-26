@@ -9,16 +9,17 @@ from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .api import admin, bot, granola, imports, live, meetings, openai_compat, settings, system
 from .api.deps import bearer_token
+from .auth import COOKIE_NAME
 from .config import Config
 from .errors import ApiError
 from .mcp_server import McpGate, build_mcp, mcp_http_app
@@ -122,7 +123,23 @@ class BrowserBoundary:
                     else:
                         await error_response(403, 'forbidden', 'Open Quill to make changes.')(scope, receive, send)
                     return
-        await self.app(scope, receive, send)
+        if scope['type'] != 'http' or not scope['path'].startswith('/api/v1/') or scope['path'] in (
+            '/api/v1/auth/login', '/api/v1/auth/logout',
+        ):
+            return await self.app(scope, receive, send)
+        request = HTTPConnection(scope)
+
+        async def renew(message: Message) -> None:
+            if (message['type'] == 'http.response.start' and 200 <= message['status'] < 300
+                    and not bearer_token(request) and same_origin(request, self.state.config.public_url)):
+                age = self.state.auth.cookie_age(request.cookies.get(COOKIE_NAME))
+                if age is not None and (age >= 86400 or getattr(request.state, 'recording_start', False)):
+                    cookie = Response()
+                    system.set_session(request, cookie, self.state)
+                    message['headers'] = [*message.get('headers', []), (b'set-cookie', cookie.headers['set-cookie'].encode())]
+            await send(message)
+
+        await self.app(scope, receive, renew)
 
 
 class SpaFiles(StaticFiles):

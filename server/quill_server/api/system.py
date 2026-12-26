@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
+from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 
 from ..auth import COOKIE_MAX_AGE, COOKIE_NAME
@@ -49,12 +50,16 @@ def login(body: LoginBody, request: Request, response: Response, state: AppState
         state.auth.limiter.fail(who)
         raise ApiError(401, "invalid_password", "wrong password")
     state.auth.limiter.reset(who)
+    set_session(request, response, state)
+    return {"ok": True}
+
+
+def set_session(request: HTTPConnection, response: Response, state: AppState) -> None:
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(
         COOKIE_NAME, state.auth.issue_cookie(), max_age=COOKIE_MAX_AGE, httponly=True, samesite="strict", secure=secure,
         path="/",
     )  # fmt: skip
-    return {"ok": True}
 
 
 @router.post("/api/v1/auth/logout", tags=["auth"])

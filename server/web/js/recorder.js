@@ -285,7 +285,6 @@ class Recorder extends EventTarget {
     this.silence.end(t.track_id)
     this.warning = this.silence.warning
     this.notice = t.kind === 'system' ? 'Sound sharing stopped.' : 'Quill could not reopen the microphone.'
-    if (this.tracks.every(x => !x.active)) return this.stop(`Recording stopped. ${this.notice}`)
     this.emit('incident', { message: this.notice, title: t.kind === 'system' ? 'Sharing stopped' : 'Microphone lost' })
     this.change()
   }
@@ -313,11 +312,9 @@ class Recorder extends EventTarget {
     this.levels[id] = level
     this.emit('level')
     this.sendBinary(id, pcm)
-    if (this.phase !== 'recording' || !this.silence || this.silence.stopped) return
+    if (this.phase !== 'recording' || !this.silence) return
     this.silence.frame(id, rms)
-    if (this.silence.stopped) {
-      this.stop('quiet')
-    } else if (this.warning !== this.silence.warning) {
+    if (this.warning !== this.silence.warning) {
       this.warning = this.silence.warning
       this.change()
     }

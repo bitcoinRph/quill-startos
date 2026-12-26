@@ -64,7 +64,10 @@ class Auth:
         self.config = config
         self.db = db
         self.limiter = LoginLimiter()
-        self._signer = URLSafeTimedSerializer(config.session_secret, salt="quill-session")
+        # A password change must invalidate cookies even when the signing
+        # secret stays put. Neither the password nor its hash goes in a cookie.
+        key = hmac.digest(config.session_secret.encode(), config.admin_password.encode(), 'sha256')
+        self._signer = URLSafeTimedSerializer(key, salt="quill-session")
         self._touched: dict[str, float] = {}
 
     @property
@@ -82,12 +85,18 @@ class Auth:
         return self._signer.dumps({"u": "admin"})
 
     def valid_cookie(self, value: str | None) -> bool:
+        return self.cookie_age(value) is not None
+
+    def cookie_age(self, value: str | None) -> float | None:
         if not value or not self.signin_enabled:
-            return False
+            return None
         try:
-            return self._signer.loads(value, max_age=COOKIE_MAX_AGE).get("u") == "admin"
+            data, issued = self._signer.loads(value, max_age=COOKIE_MAX_AGE, return_timestamp=True)
+            if data.get('u') == 'admin':
+                return time.time() - issued.timestamp()
         except (BadSignature, SignatureExpired):
-            return False
+            pass
+        return None
 
     # --- bearer tokens ---
 

@@ -58,7 +58,9 @@ Quill picks **Any meeting app** first in Chrome or Edge on Windows and ChromeOS.
 
 Use headphones so the other side is not recorded twice. Check both sound bars when the call starts. If Quill hears just one side, it warns you. If the mic cuts out, Quill tries to open it again.
 
-If all tracks stay quiet, Quill warns you after 15 minutes and keeps going. At 45 quiet minutes it stops and saves the meeting. Sound or words reset the timer. Time on pause does not count. The stop notice stays until you dismiss it.
+If all tracks stay quiet, Quill warns you after 15 minutes and keeps going. Check your sound. Press **Stop recording** when the call ends, even if the room is quiet.
+
+If your sign-in ends, the tab keeps recording. Sign in again in that tab to see the call and its Stop button. Keep the tab open. If the link also drops, the same 10-minute limit below applies.
 
 **If the connection drops, keep the tab open.** The tab can hold 10 minutes of unsaved sound per track. After that, new sound can be lost. Closing or reloading the tab can lose what’s left in it. If the server ends the meeting after a long drop, look for a second meeting marked **(continued)**.
 
@@ -66,7 +68,7 @@ If all tracks stay quiet, Quill warns you after 15 minutes and keeps going. At 4
 
 **Warnings outside Quill.** Check the title of the Quill tab for warnings. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
 
-Quill asks for one silent alert when a warning starts and one when it stops on its own. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
+Quill asks for one silent alert when a warning starts or someone stops the call in another tab. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
 
 **What we tested:** We checked shared tab sound in Chromium on Linux with a test mic. We haven’t tested whole-computer sound, desktop meeting apps, or this mode on Windows, ChromeOS or macOS. Try a short call and play it back first.
 

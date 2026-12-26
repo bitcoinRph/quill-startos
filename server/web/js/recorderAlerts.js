@@ -25,7 +25,7 @@ export async function setAlertsEnabled(on) {
 function notify(body, meetingId) {
   try {
     if (!alertsEnabled()) return
-    // A chime could be picked up by system capture and cancel the quiet stop.
+    // A chime could be picked up by system capture and clear the warning.
     const alert = new window.Notification('Quill', { body, silent: true })
     alert.onclick = () => {
       window.focus()

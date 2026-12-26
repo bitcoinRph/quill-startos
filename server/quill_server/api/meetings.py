@@ -100,7 +100,8 @@ def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> 
 
 
 @authed.post("", status_code=201)
-def create_meeting(body: CreateMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    request.state.recording_start = body.source == 'browser'
     fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
     row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
     return meeting_view(state, row)
@@ -237,6 +238,7 @@ async def meeting_events(
     if last is None and header.isdigit():
         last = int(header)
     sub = state.bus.subscribe(row["id"])  # subscribe before replaying so nothing is missed
+    cookie_stream = require_auth(request).kind == 'session'
 
     async def stream() -> AsyncIterator[dict[str, str]]:
         try:
@@ -249,7 +251,7 @@ async def meeting_events(
                 yield _sse_segment(seg)
             while True:
                 event = await sub.get()
-                if event is None:
+                if event is None or (cookie_stream and not signed_in(request)):
                     return
                 if event["type"] == "segment":
                     if event["segment"]["seq"] <= sent:

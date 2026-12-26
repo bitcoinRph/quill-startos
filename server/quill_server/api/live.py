@@ -34,6 +34,8 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
         await ws.close(code=4401)
         return
     replay = PCM_V2 in ws.scope.get("subprotocols", [])
+    cookie = ws.cookies.get(COOKIE_NAME)
+    cookie_socket = state.auth.valid_cookie(cookie)
     await ws.accept(subprotocol=PCM_V2 if replay else None)
     send_lock = asyncio.Lock()
 
@@ -56,6 +58,8 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
 
     async def forward() -> None:
         while (event := await sub.get()) is not None:
+            if cookie_socket and not state.auth.valid_cookie(cookie) and event['type'] != 'status':
+                continue  # audio delivery outlives read access, private text does not
             if event["type"] in ("segment", "status", "highlight", "partial"):
                 if replay and event["type"] == "status" and event["status"] in ("processing", "ready", "failed"):
                     event = {**event, **state.hub.closed_info(session.id)}
@@ -70,7 +74,7 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
             if message["type"] == "websocket.disconnect":
                 break
             if message.get("text") is not None:
-                await conn.on_text(message["text"])
+                await conn.on_text(message["text"], audio_only=cookie_socket and not state.auth.valid_cookie(cookie))
             elif message.get("bytes") is not None:
                 await conn.on_binary(message["bytes"])
     except WebSocketDisconnect:
