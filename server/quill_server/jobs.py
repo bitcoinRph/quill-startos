@@ -139,7 +139,10 @@ class JobRunner:
                 end = offset + result.duration_ms
                 duration = max(duration, end)
                 read.append((offset, end))
-                files.append({**seg, "end_offset_ms": end, "frames_written": result.duration_ms * SAMPLE_RATE // 1000})
+                # Browser WAVs already have an exact replay cursor. Rounding it
+                # through milliseconds would resend part of a confirmed frame.
+                frames = seg["frames_written"] if row["source"] == "browser" else result.duration_ms * SAMPLE_RATE // 1000
+                files.append({**seg, "end_offset_ms": end, "frames_written": frames})
             if len(read) < len(files):
                 # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
                 # kept: the replacement of the transcript below would otherwise delete them.

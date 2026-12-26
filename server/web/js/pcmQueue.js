@@ -56,16 +56,24 @@ export class PcmQueue {
 
   ack(samples, now) {
     if (!Number.isSafeInteger(samples) || samples <= this.confirmed || samples > this.next) return false
-    // A lost ACK may cover more than this socket has sent. Only release
-    // whole frames. The server trims partial writes on replay.
+    // The closing cursor can fall inside a frame if the server died during
+    // a write and grace expired. Don't repeat that prefix in a continuation.
     while (this.frames.length) {
       const f = this.frames[0]
       const end = f.first + f.pcm.byteLength / 2
-      if (end > samples) break
+      if (end > samples) {
+        const skip = samples - f.first
+        if (skip > 0) {
+          f.pcm = f.pcm.slice(skip * 2)
+          f.at += Math.floor(skip / 16)
+          f.first = samples
+        }
+        break
+      }
       this.frames.shift()
       if (this.sent) this.sent--
-      this.confirmed = end
     }
+    this.confirmed = samples
     this.lastAck = now
     this.waitingSince = this.bytes ? now : null
     return true

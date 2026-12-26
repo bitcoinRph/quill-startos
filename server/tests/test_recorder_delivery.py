@@ -169,3 +169,7 @@ def test_repair_and_replay_a_torn_last_frame(make_client):
     for s in state_of(c).meetings.tracks(mid)[0]['segments']:
         pcm.extend(sf.read(path / s['file'], dtype='int16')[0].tolist())
     assert pcm == [1] * 1600 + [2] * 1600
+    # A final reply lost during transcription must still report the exact
+    # stored cursor, even though neither file ends on a whole millisecond.
+    with socket(c, mid) as ws:
+        assert ws.receive_json()['stored']['mic'] == 3200

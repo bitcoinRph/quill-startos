@@ -174,6 +174,17 @@ test('both kinds of speech messages clear the live warning', t => {
   }
 })
 
+test('a continuation after a torn write starts with the first missing sample', () => {
+  const q = new PcmQueue('mic')
+  q.append(Int16Array.from({ length: 1600 }, (_, i) => i).buffer, 0)
+  q.ack(501, 0)
+  assert.equal(q.bytes, 2198)
+  q.rebase(q.frames[0].at)
+  const ws = new Socket()
+  q.pump(ws)
+  assert.deepEqual(audio(ws), [[0, 0, 501]])
+})
+
 test('a lost input drains its pre-end tail, then ignores dead frames', async t => {
   const ws = setup(t)
   r.silence = new SilenceWatch(true)
