@@ -45,6 +45,9 @@ export function render(root, route, app) {
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
   let draft = null
   let draftTimer = null
+  let job = null
+  let generating = false
+  const progress = h('p', { role: 'status', 'aria-live': 'polite' })
   let notesBusy = false
   let draftRequest = 0
   const seekTo0 = route.query.t !== undefined ? Number(route.query.t) : null
@@ -130,7 +133,7 @@ export function render(root, route, app) {
       lastStatus = m.status
       paintHeader()
       if (!keepNotes) notesBox.set(m.user_notes_md)
-      if (first || statusChanged) loadDraft()
+      if (first || statusChanged) { job = null; loadDraft() }
       paintAi()
       if (first || statusChanged || transcript) { await loadTranscript(); paintAi() }
       paintSpeakers()
@@ -343,24 +346,54 @@ export function render(root, route, app) {
   window.addEventListener('pagehide', flushDraft)
   window.addEventListener('beforeunload', warnBeforeLosingEdits)
 
+  function statusText() {
+    if (!job) return 'Checking for a draft…'
+    if (job.state === 'waiting') return 'Waiting for the transcript and speaker names.'
+    if (job.state === 'writing') {
+      const seconds = job.remaining_seconds
+      const eta = seconds > 0 ? `, about ${seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`} left` : ''
+      return `Writing notes, part ${job.part} of ${job.parts}${eta}`
+    }
+    if (job.state === 'failed') {
+      if (job.reason === 'interrupted') return 'Writing notes was interrupted. Try again.'
+      if (/too long|too large|too big/i.test(job.reason)) return 'The text was too long for the notes model.'
+      if (/changed|save|storage/i.test(job.reason)) return 'Quill could not save this draft. Try again.'
+      return 'The notes model did not answer. Try again.'
+    }
+    if (job.state === 'too_short') return 'This call was too short for notes. The transcript is saved.'
+    return generating ? 'Waiting for notes…' : ''
+  }
+
+  function pollDraft(delay = 1000) {
+    clearTimeout(draftTimer)
+    draftTimer = setTimeout(loadDraft, delay)
+  }
+
   async function loadDraft() {
-    if (draft || notesBusy || !alive) return
+    if (!alive || (!generating && (draft || notesBusy))) return
     const request = ++draftRequest
     try {
       const res = await api.get(draftPath)
       if (!alive || request !== draftRequest) return
-      if (res.draft) {
+      const last = job?.state
+      job = res
+      if (res.draft && !generating) {
         draft = res.draft
         editor.value = draft.markdown
         suggestion.value = draft.title || ''
         paintAi()
-      } else if (res.auto_notes && m.status === 'ready' && !m.ai_notes_md) {
-        // Auto generation can finish after transcript.ready. Drafts have no public events.
-        clearTimeout(draftTimer)
-        draftTimer = setTimeout(loadDraft, 10000)
+      } else {
+        // Never reload the transcript, select a tab or rebuild a focused
+        // template picker just because the next part started.
+        if (last === res.state || generating || (last === 'waiting' && res.state === 'writing')) progress.textContent = statusText()
+        else paintAi()
+        if (generating || ['waiting', 'writing'].includes(res.state)) pollDraft()
       }
     } catch (e) {
-      if (alive && request === draftRequest) toast(`Could not load the draft: ${e.message}`, 'error')
+      if (alive && request === draftRequest && e.status !== 401) {
+        progress.textContent = 'Could not check the draft. Trying again…'
+        pollDraft(3000)
+      }
     }
   }
 
@@ -370,10 +403,12 @@ export function render(root, route, app) {
     if (!sel2.length && templates.length) fill(sel2, templates.map(t => h('option', { value: t.id }, t.name)))
     const btn = h('button', { class: `btn ${hasNotes || draft ? '' : 'primary'}`, type: 'button',
       disabled: notesBusy || !ready || !templates.length || !tp.list.items.length, onclick: () => changeDraft('generate', sel2.value) },
-    icon('sparkle'), notesBusy ? 'Working…' : draft ? 'Replace draft' : hasNotes ? 'Regenerate' : 'Generate notes')
+    icon('sparkle'), notesBusy ? 'Working…' : draft ? 'Replace draft' : job?.state === 'failed' ? 'Try again' : hasNotes ? 'Regenerate' : 'Generate notes')
     fill(aiHead, h('h2', null, 'Notes'), h('span', { class: 'grow' }), templates.length ? sel2 : null, btn,
       hasNotes ? h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')) : null)
     fill(aiBody, notesGenError || '')
+    progress.textContent = statusText()
+    if (ready && !notesGenError && (generating || !draft || job?.state === 'failed')) aiBody.append(progress)
     if (!draft) banner.prepend(capture)
     if (draft) {
       updateSave()
@@ -389,7 +424,9 @@ export function render(root, route, app) {
     }
     if (hasNotes) aiBody.append(h('h3', null, 'Published notes ', m.ai_notes_source ? h('span', { class: 'chip' }, `by ${m.ai_notes_source}`) : null),
       mdElement(m.ai_notes_md, { onCite: (ms) => seekTo(ms) }))
-    else if (!draft && !notesGenError) aiBody.append(empty(ready ? 'No notes yet' : 'Notes come after the transcript', ready ? 'Pick a template to make an AI draft for review.' : 'Once the transcript is ready you can generate notes here.'))
+    else if (!draft && !notesGenError && !generating && (!ready || job?.state === 'none')) {
+      aiBody.append(empty(ready ? 'Make a private draft' : 'Notes come after the transcript', ready ? 'Pick a template and choose Generate notes.' : 'This page updates by itself.'))
+    }
   }
 
   async function changeDraft(action, template) {
@@ -401,6 +438,8 @@ export function render(root, route, app) {
     autosave.cancel()
     ++draftRequest
     notesBusy = true
+    generating = action === 'generate'
+    if (generating) { job = null; pollDraft(300) }
     notesGenError = null
     paintAi()
     try {
@@ -415,7 +454,6 @@ export function render(root, route, app) {
         draft = await api.post(`/meetings/${enc}/notes/generate`, { template_id: template || undefined, version }, { quiet401: !!draft })
         editor.value = draft.markdown
         suggestion.value = draft.title || ''
-        if (alive) select('notes')
       } else {
         if (action === 'publish') {
           await api.post(`${draftPath}/publish`, reviewBody(), { quiet401: true })
@@ -425,14 +463,20 @@ export function render(root, route, app) {
         editor.value = ''
       }
       saveError = null
+      job = { state: 'none' }
     } catch (e) {
       if (draft && e.code === 'notes_conflict') {
         failedSave(e)
+      } else if (generating && !draft && !isNoLlm(e)) {
+        job = { state: 'failed' }
+        pollDraft(100)
       } else {
         notesGenError = isNoLlm(e) ? noLlm('Notes need a language model.') : explainError(e, { feature: 'Notes' })
         if (dirty()) autosave()
       }
     } finally {
+      ++draftRequest
+      generating = false
       notesBusy = false
       if (alive) {
         paintAi()
