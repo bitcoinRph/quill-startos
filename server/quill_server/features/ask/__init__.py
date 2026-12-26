@@ -237,7 +237,7 @@ class Ask:
             raise conflict("the meeting has no notes or transcript to write from", "empty_transcript")
         context = self.context.meeting(row["id"], "decisions action items next steps follow up")
         dates = source_dates(row['title'], row['ai_notes_md'], row['user_notes_md'],
-                             *self.s.notes._extra_sections(row['id']),
+                             *self.s.notes.extra_sections(row['id']),
                              *(s['text'] for s in self.s.meetings.segments(row['id'], with_words=False)))
         reply = await llm.complete(
             [
@@ -246,7 +246,7 @@ class Ask:
             ],
             temperature=0.4,
         )
-        reply = remove_unsupported_dates(reply, dates, lambda *_: None)
+        reply = remove_unsupported_dates(reply, dates)
         subject, body = split_email(reply, f"Follow-up: {row['title']}")
         return {"subject": subject, "body_markdown": body}
 

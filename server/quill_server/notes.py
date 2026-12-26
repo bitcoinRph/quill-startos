@@ -247,7 +247,7 @@ class Notes:
     def _prompt_parts(self, row: dict[str, Any]) -> tuple[str, str, list[int]]:
         attendees = ", ".join(a["name"] or a["email"] for a in self.meetings.view(row)["attendees"]) or "unknown"
         user_notes = row["user_notes_md"].strip() or "(none)"
-        extra = "".join(f"{text}\n\n" for text in self._extra_sections(row["id"]))
+        extra = "".join(f"{text}\n\n" for text in self.extra_sections(row["id"]))
         marks = [ms // 1000 for t in re.findall(rf"(?m)^- \[({CLOCK_PATTERN})\] ", extra)
                  if (ms := parse_clock(t)) is not None]
         date = parse_iso(row["started_at"] or row["created_at"]).astimezone(self.zone)
@@ -257,7 +257,7 @@ class Notes:
             marks,
         )
 
-    def _extra_sections(self, meeting_id: str) -> list[str]:
+    def extra_sections(self, meeting_id: str) -> list[str]:
         out = []
         for provider in self.extra_context:
             try:

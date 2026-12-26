@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from quill_server.features.actions import parse_action_items, parse_item
+from quill_server.features._note_repair import repair, source_dates
 from .conftest import seed_meeting, sign_in, state_of
 from .llm_fake import LLM, FakeLlm
 
@@ -19,6 +20,13 @@ def test_memo_needs_words_not_a_minute(make_client, text):
     fake = FakeLlm('Memo')
     assert generate(make_client(notes_client=fake.client(), **LLM), text).is_success
     assert len(fake.requests) == 1
+
+
+def test_iso_dates_next_to_non_latin_characters():
+    dates = source_dates('期限は2026-02-01です')
+    assert dates == {'2026-02-01'}
+    text, warnings = repair('期限は2026-02-01と2026-02-02です', [], [], dates=dates)
+    assert '2026-02-01' in text and '02-02' not in text and warnings[0]['detail'] == '2026-02-02'
 
 
 def test_repair_uses_the_call_not_the_clock_or_a_guess(make_client):

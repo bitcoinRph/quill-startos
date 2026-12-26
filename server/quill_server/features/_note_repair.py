@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from ..util import clock
@@ -14,7 +14,7 @@ _OWNER = re.compile(r"^\*\*([^*:]+?)\*\*\s*:\s*(.*)$|^\*\*([^*:]+?):\*\*\s*(.*)$
 _CHECK = re.compile(r"^(\s*[-*+]\s+)\[([ xX])\]\s+(.*)$")
 _TIME = r"\d+:\d+(?::\d+)?"
 _LINKS = re.compile(rf"\[\s*({_TIME}(?:\s*,\s*{_TIME})*)\s*\]")
-_DATE = re.compile(r"\(\s*due:?\s*(\d{4}-\d\d-\d\d)\s*\)|\b(\d{4}-\d\d-\d\d)\b", re.I)
+_DATE = re.compile(r"\(\s*due:?\s*(\d{4}-\d\d-\d\d)\s*\)|(?<!\d)(\d{4}-\d\d-\d\d)(?!\d)", re.I)
 
 
 def split_owner(body: str) -> tuple[str | None, str]:
@@ -33,13 +33,14 @@ def source_dates(*sources: str) -> set[str]:
     return {m[1] or m[2] for source in sources for m in _DATE.finditer(source)}
 
 
-def remove_unsupported_dates(text: str, dates: set[str], warn) -> str:
+def remove_unsupported_dates(text: str, dates: set[str], warn: Callable[[str, str], None] | None = None) -> str:
     def date(match):
         value = match[1] or match[2]
         if value in dates:
             return match[0]
-        warn("date_removed", value)
-        return "" if match[1] else value[5:]
+        if warn:
+            warn("date_removed", value)
+        return "" if match[1] else "[check date]"
 
     return _DATE.sub(date, text)
 
