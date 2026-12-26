@@ -15,7 +15,7 @@ _CANCEL = re.compile(r"\b(?:cancel that|scratch that|i meant|i mean|was wrong|ol
 _DUTY = re.compile(r"\b(?:(?:i|we)(?: will|['’]ll| must| have to| need to)|we agreed|please (?!don)|"
                    r"(?:you|they) (?:must|have to|need to)|\w+ (?:needs|has) to)\b", re.I)
 _GENERIC = set('yes okay agreed costs cost right price correct fine good dollars euros pounds percent '
-               'thousand hundred million now cut make then actually only instead really noted sorry works'.split())
+               'thousand hundred million now cut make then actually only instead really noted sorry works per'.split())
 _UNIT = re.compile(r'\s+(people|staff|hours?|weeks?|months?|years?|seats?|units?|days?)\b', re.I)
 _RETRACT = re.compile(r"^(?:actually[, ]+|wait[, ]+)?(?:i meant|cancel that|scratch that|forget it|"
                       r"that was (?:the )?(?:old|wrong)|(?:the |that )?\w+ was wrong)\b", re.I)
@@ -36,7 +36,7 @@ def denied(text, numbers):
 
 
 def subject(fact):
-    words = {w for n in fact.numbers for w in re.findall(r'\w+', n.words.casefold())}
+    words = {w for n in (*fact.numbers, *fact.days) for w in re.findall(r'\w+', n.words.casefold())}
     return fact.terms - words - _GENERIC
 
 

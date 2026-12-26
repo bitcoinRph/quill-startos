@@ -19,7 +19,8 @@ _TASK = re.compile(r'^[-*+]\s+\[[ xX]\]\s+(.+)$')
 _DUE = re.compile(r'\(\s*due:?\s*(\d{4}-\d\d-\d\d)\s*\)', re.I)
 _COMMIT = re.compile(r"\b(?:(?:i|we)(?: will|['’]ll)|we agreed|can you)\b", re.I)
 _SELF = re.compile(r"\bi(?: will|['’]ll| can['’]t| cannot)\b", re.I)
-_REVISION = re.compile(r'\b(?:move[sd]?|change[sd]?|cut|raised?|reduced?|push(?:ed)?) (?:it )?to\b', re.I)
+_REVISION = re.compile(r'\b(?:(?:move[sd]?|change[sd]?|cut|raised?|reduced?|push(?:ed)?) (?:\w+ ){0,4}to|'
+                       r'(?:is|are) now|make (?:it|that)|rather than|instead of|not .{1,36}? but|, not)\b', re.I)
 _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)|correction|correct that|sorry|"
                          r"was wrong|insists? on|^no[,.:]|now[,.:])", re.I)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
@@ -132,7 +133,7 @@ def _deadline(days, base):
 
 def _promised(owner, linked, segments, facts, written, due, base, lookup):
     name = _ROLE.sub('', owner.casefold())
-    task = written.terms - {w for d in written.days for w in _terms(d.words)}
+    task = written.terms - {w for d in written.days for w in _terms(d.words)} - {'due'}
     if not task or not linked:
         return False
     request_matches = False
@@ -142,7 +143,8 @@ def _promised(owner, linked, segments, facts, written, due, base, lookup):
         subject = part.terms - {w for d in part.days for w in _terms(d.words)}
         # A shared verb alone does not make two objects the same task.
         refers_back = re.search(r'\b(?:it|them|this|that)\b', sentence, re.I)
-        matches_task = task <= subject or (refers_back and (subject <= task and task & subject or reply and request_matches))
+        matches_task = (task <= subject or len(subject) >= 2 and subject <= task
+                        or refers_back and (subject <= task and task & subject or reply and request_matches))
         if not reply and matches_task:
             request_matches = True
         if not part.days:
@@ -293,7 +295,7 @@ def _replacements(segments, facts):
     return retired, offers
 
 
-def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused, noted_days, lookup):
+def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused, noted_days, lookup, obsolete):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
@@ -312,10 +314,12 @@ def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused
         text = segment['text']
         k = parts[i][0]
         whole = rows[k]['text']
+        denied[i].update(f.values.intersection(obsolete.get(k, ())))
         candidate = f.numbers or f.days or claims.duty(text)
         if not (candidate or digest):
             continue
-        if (chatter(text) or (chatter(whole) or low_priority(text)) and not claims.duty(text)
+        social = low_priority(text) or (chatter(whole) and not any(n.currency for n in f.numbers))
+        if (chatter(text) or social and not claims.duty(text)
                 or claims.instructions(whole)
                 or (k in old_days and f.days and len(ordinals(text)) < 2)
                 or i+1 < len(parts) and claims.retracts(segments[i+1]['text'])
@@ -375,7 +379,7 @@ def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused
             rank = 0 if n.display[0] in '$£€' or n.currency or n.alternatives else 2
             add(4 if low else rank, (n.display, frozenset(topic)), segment, 'number', n.display, n.words,
                 **({'no_add': True} if denied[i] else {}))
-        if missing or denied[i] or f.numbers and not commitment:
+        if missing or denied[i]:
             continue
         if commitment:
             content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
@@ -398,6 +402,44 @@ def _omissions(rows, original, used, mentioned, terms, digest, old_days, refused
     return top, len(seen) - len(top)
 
 
+def _obsolete(facts, segments, revisions):
+    """Index replaced values for both the checker and Add. Never retire a whole turn."""
+    gone = defaultdict(dict)
+    last = {}
+    by_value = {}
+    for i, fact in enumerate(facts):
+        text = segments[i]['text']
+        if i and facts[i-1].numbers and claims.retracts(text):
+            prev = facts[i-1].numbers[-1]
+            gone[i-1].update(dict.fromkeys(set(prev.readings) - fact.values, i))
+        if not fact.values:
+            continue
+        denied = claims.denied(text, fact.numbers)
+        # A shorthand denial may repeat the scale only on the last item.
+        denied.update(scaled_keys((n for n in fact.numbers if n.key in denied), fact.terms))
+        for value in denied:
+            gone[i][value] = i
+            j = by_value.get(value)
+            if (j is not None and i-j <= 2 and len(facts[j].numbers) == 1
+                    and (not claims.subject(fact) or claims.subject(fact) & claims.subject(facts[j])
+                         or re.match(r'^no[,.!]', text, re.I))):
+                gone[j][value] = i
+        if claims.instructions(text):
+            gone[i].update(dict.fromkeys(fact.values, i))
+            continue
+        topic = claims.subject(fact)
+        current = fact.values - denied
+        by_value.update(dict.fromkeys(current, i))
+        for word in topic:
+            if word in revisions and word in last and _REVISION.search(text):
+                j = last[word]
+                if len(facts[j].numbers) == 1 and current and facts[j].values.isdisjoint(current):
+                    gone[j].update(dict.fromkeys(facts[j].values, i))
+            if current:
+                last[word] = i
+    return gone
+
+
 def _changed(linked, written, facts, segments, corrections, revisions):
     if not linked or not (written.values or written.days):
         return None
@@ -409,19 +451,24 @@ def _changed(linked, written, facts, segments, corrections, revisions):
             continue
         # A bare correction must be close. Farther away require a repeated
         # subject and an explicit change like "the budget was cut to ...".
-        numeric = {w for n in source.numbers for w in _WORD.findall(n.words.casefold())}
-        subjects = written.terms & source.terms - numeric
+        subjects = claims.subject(written) & claims.subject(source)
         candidates = set(range(i + 1, min(len(facts), i + 4))) & corrections
         for word in subjects:
             if word in revisions:
                 candidates.update(j for j in revisions[word] if j > i)
         for j in sorted(candidates - linked):
             later = facts[j]
-            if j > i + 1 and not (subjects & later.terms or old & later.values):
+            text = segments[j]['text']
+            repeated = subjects & claims.subject(later)
+            if j > i + 1 and not repeated:
                 continue
+            if (old and old <= later.values - claims.denied(text, later.numbers)
+                    and not (later.numbers and later.numbers[0].key not in old
+                             and re.match(r"(?:let['’]s say|make (?:it|that)|correction)", text, re.I))):
+                continue  # the later turn repeats the final value
             if old and later.values - written.values and (later.values - source.values or old - later.values):
-                if not (old & later.values or subjects & later.terms or _REVISION.search(segments[j]['text'])
-                        or re.search(r'\b(?:make (?:it|that)|correction|instead|now)\b', segments[j]['text'], re.I)):
+                if not (old & later.values or repeated or not claims.subject(later)
+                        or re.search(r'\b(?:make (?:it|that)|correction|instead|now)\b', text, re.I)):
                     continue
                 return segments[j]
             if days and _dates(later.days) - _dates(written.days):
@@ -510,9 +557,9 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             locations.setdefault(key, i)
         if (f.values or f.days) and _CORRECTION.search(text):
             corrections.add(i)
-        if (f.values or f.days) and (revision := _REVISION.search(text)):
+        if (f.values or f.days) and _REVISION.search(text):
             corrections.add(i)
-            for word in _terms(text[:revision.start()]):
+            for word in claims.subject(f):
                 revisions[word].append(i)
     initials = Counter(p.split()[0] for p in roster if p)
     speech = ' ' + '  '.join(f.spoken for f in facts) + ' '
@@ -532,6 +579,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     summaries, references = [], defaultdict(dict)
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
+    obsolete = _obsolete(facts, segments, revisions)
     old_days = _old_days(segments, facts)
     names = None
     for line, original in enumerate(lines, 1):
@@ -566,7 +614,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 if abs(j - i) <= 1 or abs(segments[j]['start_ms'] - segments[i]['start_ms']) <= 8000}
         nearby = {k for j in near for n in facts[j].numbers for k in n.keys(source=True)}
         if written.numbers and linked:
-            scale_words = {word for j in near for word in facts[j].terms}
+            scale_words = {word for i in linked for j in range(max(0, i-2), i+1) for word in facts[j].terms}
+            scale_words.update(word for j in near for word in facts[j].terms)
             nearby.update(scaled_keys((n for j in linked for n in facts[j].numbers), scale_words))
         exact_days = [d for i in sorted(linked) for d in facts[i].days]
 
@@ -642,23 +691,37 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             dates_to_check = [d for d in dates_to_check if d.when or d.ordinal or d.problem or d not in known_days]
         months = nearby_months(d for j in near for d in facts[j].days) if partial else set()
         missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial, months) if dates_to_check else ''
-        past = history or _PAST.search(body)
+        past = history or _PAST.search(body) or claims.denied(body, written.numbers)
         later = None if past else _changed(linked, written, facts, segments, corrections, revisions)
         if not past and written.days and not later:
             for i in linked:
                 if i in old_days and not _missing_date(written.days, facts[i].days, set()):
                     later = segments[old_days[i]]
                     break
+        disputed = None
+        if not past and not later and written.values and linked:
+            for i in sorted(near):
+                for key in written.values.intersection(obsolete.get(i, ())):
+                    if i in linked or not any(key in facts[k].values and key not in obsolete.get(k, ()) for k in linked):
+                        disputed = segments[obsolete[i][key]]
+                        break
+                if disputed:
+                    break
         if later:
             warn('changed_after', body, later)
+        elif disputed:
+            warn('value_rejected', body, disputed)
+        elif (not past and len(written.numbers) == 1 and not re.search(r'\b(?:up to|at least|from|max|min|under|over)\b', body, re.I)
+              and any(n.endpoint and n.key in written.values for i in linked for n in facts[i].numbers)):
+            warn('range_end', written.numbers[0].words)
         elif not past and not email and (task or written.values) and not missing:
             for i in linked:
-                if i in refused and (task or written.values & facts[i].values):
+                if i in refused and (task or (written.values & facts[i].values) - facts[refused[i]].values):
                     warn('withdrawn', body, segments[refused[i]])
                     break
         if missing:
             warn('date_not_in_line', missing)
-        if not task or not exact_days or missing or later or (unknown and source) or linked.intersection(refused):
+        if not task or not exact_days or missing or later or disputed or (unknown and source) or linked.intersection(refused):
             continue
         due, problem = _deadline(exact_days, base)
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))
@@ -719,5 +782,5 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if evidence:
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, facts, used, mentioned, terms, digest,
-                                                 old_days, refused, noted_days, lookup)
+                                                 old_days, refused, noted_days, lookup, obsolete)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

@@ -36,6 +36,7 @@ class Number(NamedTuple):
     alternatives: tuple[str, ...] = ()
     currency: str = ''
     period: str = ''
+    endpoint: bool = False
 
     @property
     def readings(self):
@@ -62,7 +63,7 @@ class Number(NamedTuple):
             if source and unit:
                 yield key
             # A note with a named unit may also match a source without one.
-            if (source and not unit) or (not source and unit):
+            if (source and not unit and not self.words.lower().endswith(('%', 'percent', 'per cent'))) or (not source and unit):
                 yield '?' + key
 
 
@@ -86,6 +87,9 @@ def _spoken(w, start):
         if w[start + 1:start + 3] == ['out', 'of']:
             denominator = _SMALL.get(w[start + 3])
             end = start + 4
+        elif w[start + 1] == 'in':
+            denominator = _SMALL.get(w[start + 2])
+            end = start + 3
         if denominator in (2, 4, 5, 8, 10) and numerator < denominator:
             return str(numerator / denominator), end
     if w[start] == 'a' and w[start + 1] in ('third', 'couple'):
@@ -174,7 +178,8 @@ def _clock(w, start):
         return None
     token = w[j + 1]
     hour = 12 if token in special else int(token) if re.fullmatch('[0-9]{1,2}', token) else _SMALL.get(token, 0)
-    if not 1 <= hour <= 12 or _QUANTITY.fullmatch(w[j + 2]) or w[j + 2] in _CURRENCY:
+    if (not 1 <= hour <= 12 or _QUANTITY.fullmatch(w[j + 2]) or w[j + 2] in _CURRENCY
+            or w[j + 2] in _SCALE or w[j + 2] == 'working' or w[start-1] == 'from'):
         return None  # e.g. five to ten seats
     period = special.get(token, '')
     end = j + 2
@@ -233,6 +238,7 @@ def numbers(text: str) -> list[Number]:
     matches = list(_TOKEN.finditer(text))
     words = [m[0].lower().replace('.', '') if m[0][0] in 'aApP' else m[0].lower() for m in matches] + [''] * 5
     out = []
+    last = -1
     i = 0
     while i < len(matches):
         raw = words[i]
@@ -327,7 +333,23 @@ def numbers(text: str) -> list[Number]:
             display = key + ('%' if unit_word in ('%', 'percent') else '')
         elif 3 <= len(whole) <= 12 and whole.isdigit() and not whole.startswith('0') and not cue:
             display = key  # a magnitude is worth reviewing; don't guess a currency
-        out.append(Number(key, text[a:b], text[a:b] if alternatives and display else display, alternatives, currency, period))
+        number = Number(key, text[a:b], text[a:b] if alternatives and display else display, alternatives, currency, period)
+        if out and text[last:a].strip().lower() in ('and', 'to', '–', '-'):
+            prev = out[-1]
+            before_pair = text[max(0, last-len(prev.words)-32):last-len(prev.words)].lower().rstrip()
+            if text[last:a].strip().lower() != 'and' or before_pair.endswith('between'):
+                scale = next((_MULT[t] for t in words[start:i] if t in _MULT), None)
+                if scale and prev.key.isdigit() and len(prev.key) < 4:
+                    full = _scale(prev.key, scale)
+                    prev = prev._replace(key=full, display=full, currency=prev.currency or currency)
+                if (before_pair.endswith('from') and prev.key.isdigit() and key.isdigit()
+                        and len(prev.key) <= 2 and len(key) <= 2 and 1 <= int(key) < int(prev.key) <= 12):
+                    prev = prev._replace(alternatives=(f'{prev.key}:00',))
+                    number = number._replace(alternatives=(f'{key}:00',))
+                out[-1] = prev._replace(endpoint=True)
+                number = number._replace(endpoint=True)
+        out.append(number)
+        last = b
     return out
 
 
@@ -339,16 +361,16 @@ def join_numbers(segments):
         if left['speaker'] != right['speaker'] or right['start_ms'] - left['start_ms'] > 8000:
             continue
         a, b = left['text'].rstrip(), right['text'].lstrip()
-        if not a or not b or a.rsplit(None, 1)[-1].lower() not in _TENS.keys() | _SMALL.keys() | _SCALE.keys():
+        if not a or not b or a.rsplit(None, 1)[-1].lower() not in _START | _SCALE.keys():
             continue
         first = b.split(None, 1)[0].lower().rstrip('.,')
         if first not in _TENS and first not in _SMALL and first not in _SCALE:
             continue
-        for n in numbers(a + ' ' + b):
-            if ' ' not in n.words:
-                continue
-            start = (a + ' ' + b).find(n.words)
-            if start <= len(a)-1 and start + len(n.words) > len(a)+1:
+        joined = a[-96:] + ' ' + b[:96]
+        boundary = min(len(a), 96)
+        for n in numbers(joined):
+            start = joined.find(n.words)
+            if start < boundary and start + len(n.words) > boundary+1:
                 rows[i-1] = dict(left, text=a + ' ' + b)
                 rows[i] = dict(right, text='')
                 break

@@ -18,6 +18,8 @@ export function warningText({ kind, detail, to, times, quote, at_ms, speaker, re
     case 'summary_conflict': return `Compare this with line ${related_line}: ${detail}.${said}`
     case 'settled_question': return `This question may have been settled.${said}`
     case 'withdrawn': return `This may have been turned down.${said}`
+    case 'value_rejected': return `Check this figure. It may have been corrected or quoted out of context.${said}`
+    case 'range_end': return `The call gives a range. Check whether ${detail} tells the full story.${said}`
     case 'changed_after': return `This may have changed after the linked time${near}.${said}`
     case 'other_date_in_line': {
       if (reason === 'several' && said) return `Check which day goes with each part of this task.${said}`
