@@ -14,6 +14,7 @@ export function render(root, route, app) {
   let timer = null
   const live = h('div', { class: 'live-slot', 'aria-live': 'polite' })
   const upcoming = h('div')
+  const calendar = h('section', { 'aria-labelledby': 'h-up', hidden: true }, h('h2', { id: 'h-up', class: 'section-title' }, 'Upcoming'), upcoming)
   const actions = h('div')
   const recent = h('div')
   const drafts = h('section', { 'aria-label': 'Drafts to review', hidden: true })
@@ -24,7 +25,7 @@ export function render(root, route, app) {
     !recorder.active && h('p', { class: 'muted' }, 'Tell everyone first. ', prompt()),
     live, drafts,
     h('div', { class: 'home-grid' },
-      h('section', { 'aria-labelledby': 'h-up' }, h('h2', { id: 'h-up', class: 'section-title' }, 'Upcoming'), upcoming),
+      calendar,
       h('section', { 'aria-labelledby': 'h-act' }, h('div', { class: 'row between' }, h('h2', { id: 'h-act', class: 'section-title' }, 'Open action items'), h('a', { class: 'small', href: '#/actions' }, 'See all')), actions)),
     h('section', { 'aria-labelledby': 'h-rec' }, h('div', { class: 'row between' }, h('h2', { id: 'h-rec', class: 'section-title' }, 'Recent meetings'), h('a', { class: 'small', href: '#/meetings' }, 'See all')), recent))
   upcoming.append(skeleton(3)); actions.append(skeleton(3)); recent.append(listSkeleton(4))
@@ -51,6 +52,9 @@ export function render(root, route, app) {
   }
 
   async function loadUpcoming() {
+    const bot = await api.get('/bot').catch(() => null)
+    if (!alive || !bot?.enabled) return
+    calendar.hidden = false
     try {
       const [ev, fd] = await Promise.all([api.get('/calendar/events'), api.get('/calendar/feeds').catch(() => null)])
       if (!alive) return
@@ -100,13 +104,23 @@ export function render(root, route, app) {
     }
   }
 
+  // Names from the session-only list belong to this view, not the meeting
+  // objects used for links, search and exports. Either list may arrive first.
+  let draftNames = new Map()
+  const recentTitles = new Map()
+  function recentTitle(m) {
+    const el = h('span', { class: 'mtitle trunc' }, draftNames.get(m.id) || m.title || 'Untitled meeting')
+    recentTitles.set(m.id, { el, title: m.title })
+    return el
+  }
+
   async function loadRecent() {
     try {
       const items = listOf(await api.get('/meetings', { query: { limit: 6 } }), 'meetings')
       if (!alive) return
       fill(recent, items.length
         ? h('ul', { class: 'list' }, items.map((m) => h('li', { class: 'link' }, h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
-          h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
+          recentTitle(m), statusBadge(m.status),
           captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
           h('span', { class: 'mmeta small muted' }, fmtDate(m.started_at || m.created_at), m.duration_ms ? ` · ${fmtDuration(m.duration_ms)}` : '')))))
         : empty('No meetings yet', 'Choose Record a call to start.'))
@@ -120,11 +134,13 @@ export function render(root, route, app) {
       const key = JSON.stringify(items)
       if (!alive || key === previous) return
       previous = key
+      draftNames = new Map(items.map(m => [m.id, m.title]))
+      for (const [id, { el, title }] of recentTitles) el.textContent = draftNames.get(id) || title || 'Untitled meeting'
       drafts.hidden = !items.length
       fill(drafts, h('h2', { class: 'section-title' }, `${items.length} ${items.length === 1 ? 'draft' : 'drafts'} to review`),
         h('ul', { class: 'list' }, items.map(m => h('li', { class: 'link' },
           h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
-            h('span', { class: 'mtitle trunc' }, m.title), h('span', { class: 'small muted' }, fmtDate(m.started_at || m.created_at)))))))
+            h('span', { class: 'mtitle' }, m.title), h('span', { class: 'small muted' }, fmtDate(m.started_at || m.created_at)))))))
     } catch { /* Keep the last list during an outage. */ }
   }
 

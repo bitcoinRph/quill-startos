@@ -7,7 +7,7 @@
 .searchbox .ic { position: absolute; left: 10px; top: 10px; color: var(--faint); }
 .searchbox .input { padding-left: 33px; }
 .mrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.mtitle { font-weight: 600; flex: 1 1 200px; }
+.mtitle { font-weight: 600; flex: 1 1 200px; overflow-wrap: anywhere; }
 .mmeta { flex-basis: 100%; }
 .hit { display: block; padding: 11px 14px; color: inherit; text-decoration: none; }
 .snip { color: var(--muted); font-size: 14px; margin-top: 2px; }
@@ -23,6 +23,7 @@
 .live-banner .dot { color: var(--live); }
 .live-title { font-weight: 650; }
 .home-grid { display: grid; gap: 28px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); margin-bottom: 8px; }
+.home-grid > [hidden] + section { grid-column: 1 / -1; }
 .ev-day { margin-bottom: 12px; }
 .ev-day h3 { margin-bottom: 6px; }
 .ev { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -54,6 +55,10 @@
 /* meeting page */
 .mpage { display: flex; flex-direction: column; height: calc(100dvh - 61px); min-height: 480px; }
 .mhead { padding: 14px 24px 8px; }
+.draft-heading { display: flex; align-items: center; gap: 10px; }
+.draft-heading h1 { margin: 0; font-size: 26px; }
+.reading .draft-heading { flex-wrap: wrap; gap: 0 8px; }
+.reading .draft-heading h1 { font-size: 19px; }
 .title-input { width: 100%; border: 1px solid transparent; background: transparent; font: 600 26px/1.2 var(--serif); letter-spacing: -.02em; padding: 3px 6px; margin-left: -6px; border-radius: var(--r-sm); color: var(--text); }
 .title-input:hover { border-color: var(--border); }
 .title-input:focus-visible { border-color: var(--accent); outline: 0; background: var(--surface); }

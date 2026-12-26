@@ -44,7 +44,7 @@ export function render(root, route, app) {
   let connectionNotice = null
   const draftPath = `/meetings/${enc}/notes/draft`
   const editor = createNotesArea('AI draft')
-  const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200 })
+  const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200, autocomplete: 'off' })
   let draft = null
   let draftTimer = null
   let job = null
@@ -97,7 +97,14 @@ export function render(root, route, app) {
   const colB = h('div', { class: 'mcol' }, stripB.el, ...PANELS.filter((p) => p.grp === 'b').map((p) => panels[p.id]))
 
   const phone = matchMedia('(max-width: 860px)')
-  const meetingHead = h('div', { class: 'mhead' }, titleInput, metaline, tools)
+  const draftName = h('h1', { class: 'trunc' })
+  const draftTime = h('span', { class: 'small muted' })
+  const rename = h('button', { type: 'button', class: 'btn ghost sm', onclick: () => {
+    titleInput.hidden = false
+    titleInput.select()
+  } }, 'Rename meeting')
+  const privateHeading = h('div', { class: 'draft-heading', hidden: true }, draftName, draftTime, rename)
+  const meetingHead = h('div', { class: 'mhead' }, privateHeading, titleInput, metaline, tools)
   const extras = h('div', { class: 'review-tools' })
   root.append(h('div', { class: 'mpage' },
     meetingHead, banner, stripN.el,
@@ -109,10 +116,11 @@ export function render(root, route, app) {
     const compact = section && phone.matches && !panels.notes.hidden
     panels.notes.classList.toggle('reading', !!compact)
     if (compact) {
-      section.prepend(review.toolbar)
+      section.prepend(review.toolbar, privateHeading)
       extras.append(review.toggle, aiHead, meetingHead, stripN.el)
       review.body.prepend(review.undo, review.feedback)
     } else if (extras.contains(meetingHead)) {
+      meetingHead.prepend(privateHeading)
       banner.before(meetingHead)
       banner.after(stripN.el)
       aiBody.before(aiHead)
@@ -120,6 +128,7 @@ export function render(root, route, app) {
       review.toolbar.querySelector('.review-next').after(review.toggle)
       review.body.prepend(review.toolbar)
     }
+    showName()
   }
   phone.addEventListener('change', arrangeReview)
 
@@ -142,9 +151,28 @@ export function render(root, route, app) {
   wide.addEventListener('change', layout)
   layout()
 
+  // Never seed the public rename field (or the tab title) with a private name.
+  function showName() {
+    const compact = panels.notes.classList.contains('reading')
+    const proposed = draft && !draft.stale && !draft.keep_title && suggestion.value.trim()
+    privateHeading.hidden = !draft || (!compact && !proposed)
+    titleInput.hidden = !!proposed && !compact && document.activeElement !== titleInput
+    rename.hidden = compact
+    draftTime.hidden = !compact
+    draftName.textContent = proposed || m?.title || ''
+    draftTime.textContent = compact ? fmtDate(m.started_at || m.created_at) : ''
+  }
+  titleInput.addEventListener('blur', showName)
   titleInput.addEventListener('change', async () => {
     const t = titleInput.value.trim() || 'Untitled meeting'
-    try { await api.patch(`/meetings/${enc}`, { title: t }); m.title = t; app.setTitle(t); toast('Title saved', 'ok', 1800) } catch (e) { toast(e.message, 'error'); titleInput.value = m.title }
+    try {
+      await api.patch(`/meetings/${enc}`, { title: t })
+      if (!alive) return
+      m.title = t
+      if (draft) { draft.keep_title = true; paintAi() }
+      app.setTitle(t)
+      toast('Title saved', 'ok', 1800)
+    } catch (e) { toast(e.message, 'error'); titleInput.value = m.title }
   })
 
   // ---------- loading
@@ -306,6 +334,7 @@ export function render(root, route, app) {
 
   function updateSave() {
     if (!draft) return
+    showName()
     editor.readOnly = notesBusy || draft.stale
     review.update(draft)
     suggestion.readOnly = editor.readOnly || !!draft.keep_title

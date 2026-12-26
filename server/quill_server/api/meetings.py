@@ -92,7 +92,9 @@ def list_meetings(
 def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers['Cache-Control'] = 'no-store'
     return {'meetings': state.db.query(
-        'SELECT m.id, m.title, m.created_at, m.started_at FROM meetings m JOIN note_drafts d ON d.meeting_id=m.id '
+        "SELECT m.id, CASE WHEN m.default_title AND NOT d.stale AND trim(d.title) <> '' "
+        'THEN d.title ELSE m.title END AS title, m.created_at, m.started_at '
+        'FROM meetings m JOIN note_drafts d ON d.meeting_id=m.id '
         'ORDER BY COALESCE(m.started_at,m.created_at) DESC, m.rowid DESC'
     )}
 
