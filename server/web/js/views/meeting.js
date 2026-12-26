@@ -362,7 +362,16 @@ export function render(root, route, app) {
     try {
       while (dirty() && !notesBusy && !draft.stale) {
         const body = { ...reviewBody(), checked: review.checked }
-        draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+        try {
+          draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+        } catch (err) {
+          if (err.code !== 'notes_conflict') throw err
+          // The write may have committed before its reply was lost. Compare
+          // with the submitted snapshot, not edits typed during this request.
+          const { draft: current } = await api.get(draftPath, { quiet401: true })
+          if (!current || current.stale || current.markdown !== body.markdown || (current.title || '') !== body.title) throw err
+          draft = current
+        }
         review.saved(draft, body.checked)
         retryOnline = false
         if (connectionNotice && connectionNotice === notesGenError) {
