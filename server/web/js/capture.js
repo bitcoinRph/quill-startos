@@ -42,7 +42,7 @@ export function missingAudio(surface, mode) {
 export function captureError(ex, mode) {
   if (ex.name === 'NotAllowedError' || ex.name === 'SecurityError') {
     const help = mode === 'system' ? screenHelp : mode === 'tab' ? tabHelp : ''
-    return `Recording didn’t start. Allow access to your microphone. ${help}`.trim()
+    return `Recording didn’t start. Allow access to your microphone. Open the site controls beside the address bar, then set Microphone to Allow. ${help}`.trim()
   }
   if (ex.name === 'NotFoundError') return 'No microphone was found on this device.'
   if (ex.name === 'NotReadableError') return 'Could not read the sound. Check your microphone and sharing settings.'

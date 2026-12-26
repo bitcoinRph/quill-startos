@@ -44,8 +44,10 @@ export function watchRecorderAlerts(recorder) {
   let current
   const notices = new Map()
   function paintTitle() {
-    const title = (!recorder.paused && warning) || [...notices.values()].at(-1) || pageTitle
-    const text = title ? `${title} · Quill` : 'Quill'
+    const reconnecting = recorder.phase === 'recording' && recorder.conn === 'reconnecting'
+    const title = (!recorder.paused && warning) || [...notices.values()].at(-1) || (reconnecting ? '' : pageTitle)
+    const prefix = reconnecting ? 'Reconnecting · ' : ''
+    const text = prefix + (title ? `${title} · Quill` : 'Quill')
     if (document.title !== text) document.title = text
   }
   recorder.addEventListener('change', () => {

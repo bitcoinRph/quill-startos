@@ -299,6 +299,7 @@ dialog.drawer .chat { padding: 0; }
 }
 @media (max-width: 860px) {
   .home-grid, .person-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .start-tabs .tab { flex: 1 1 0; padding-inline: 4px; white-space: normal; text-wrap: balance; }
   .mpage, .room { height: calc(100dvh - 53px - var(--bottom) - env(safe-area-inset-bottom)); min-height: 0; }
   /* Leave room for the real header, capture notices and bottom navigation.
      A recorder warning can stay open until dismissed, even during review. */

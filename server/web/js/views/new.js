@@ -7,17 +7,29 @@ import { preferredMode, prompt, startCall } from '../recordStart.js'
 import { alertPermission, alertsEnabled, setAlertsEnabled } from '../recorderAlerts.js'
 import { createTranscriptList } from '../components/transcriptList.js'
 
-const TABS = [{ id: 'bot', label: 'Jitsi bot' }, { id: 'recorder', label: 'Browser recorder' }, { id: 'upload', label: 'Upload' }]
+const TABS = [{ id: 'recorder', label: 'Record here' }, { id: 'bot', label: 'Join a meeting for me' }, { id: 'upload', label: 'Upload a file' }]
 const defaultTitle = () => `Meeting ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
 
 export function render(root, route, app) {
-  app.setTitle('New meeting')
-  const tab = TABS.some((t) => t.id === route.parts[1]) ? route.parts[1] : (recorder.active ? 'recorder' : 'bot')
+  const tab = !recorder.active && TABS.some(t => t.id === route.parts[1]) ? route.parts[1] : 'recorder'
   const panel = h('div', { role: 'tabpanel', 'aria-label': TABS.find((t) => t.id === tab).label })
-  const tabs = tabList({ label: 'Ways to start a meeting', tabs: TABS, selected: tab, onSelect: (id) => { location.hash = `#/new/${id}` } })
-  root.append(h('div', { class: 'page-head' }, h('h1', null, 'New meeting'), h('button', { class: 'btn', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')), tabs.el, panel)
+  const tabs = tabList({ label: 'Ways to start a meeting', cls: 'start-tabs', tabs: TABS, selected: tab, onSelect: (id) => { location.hash = `#/new/${id}` } })
+  const heading = h('h1')
+  const room = h('button', { class: 'btn', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')
+  function paintHeader() {
+    const status = { recording: 'Recording', stopping: 'Saving recording', unsaved: 'Check your recording' }[recorder.phase]
+    const title = status || 'New meeting'
+    tabs.el.hidden = room.hidden = !!status
+    if (heading.textContent !== title) {
+      heading.textContent = title
+      app.setTitle(title)
+    }
+  }
+  paintHeader()
+  recorder.addEventListener('change', paintHeader)
+  root.append(h('div', { class: 'page-head' }, heading, room), tabs.el, panel)
   const dispose = { bot: botPanel, recorder: recorderPanel, upload: uploadPanel }[tab](panel)
-  return () => dispose && dispose()
+  return () => { recorder.removeEventListener('change', paintHeader); dispose?.() }
 }
 
 // ---------------------------------------------------------------- Jitsi bot
@@ -198,7 +210,7 @@ function recorderPanel(panel) {
     fill(els.pause, icon(recorder.paused ? 'play' : 'pause'), recorder.paused ? 'Resume' : 'Pause')
     clear(els.status).append(h('span', { class: `dot ${bad ? '' : 'pulse'}`, style: `color:var(${bad ? '--warn' : '--danger'})` }), label)
     clear(els.notice)
-    if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound per track. Keep it open.'))
+    if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
     if (label === 'Waiting for call sound') {
       const retry = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
