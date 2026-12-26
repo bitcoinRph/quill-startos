@@ -51,6 +51,7 @@ for (const [surface, hint] of [['browser', /share tab audio/i], ['window', /wind
     assert.equal(options.video.displaySurface, 'monitor')
     assert.equal(options.systemAudio, 'include')
     assert.equal(options.selfBrowserSurface, 'exclude')
+    assert.equal(options.audio.restrictOwnAudio, true)
     for (const key of ['echoCancellation', 'noiseSuppression', 'autoGainControl', 'suppressLocalAudioPlayback']) {
       assert.equal(options.audio[key], false, key)
     }
@@ -63,5 +64,32 @@ test('tab mode asks for a tab, not computer sound', async () => {
   assert.equal(opts.video.displaySurface, 'browser')
   assert.equal(opts.systemAudio, 'exclude')
   assert.equal(opts.selfBrowserSurface, 'exclude')
+  assert.equal(opts.audio.restrictOwnAudio, true)
   assert.equal(opts.audio.suppressLocalAudioPlayback, false)
+})
+
+test('a share lost during mic permission aborts before creating a meeting and releases the mic', async (t) => {
+  const audio = { readyState: 'live', stop() { this.readyState = 'ended' } }
+  const display = {
+    get active() { return audio.readyState === 'live' },
+    getVideoTracks: () => [], getAudioTracks: () => [audio], getTracks: () => [audio],
+  }
+  const mic = { stop: t.mock.fn() }
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: {
+    async getDisplayMedia() { return display },
+    async getUserMedia() {
+      assert.ok(display.active)
+      audio.stop()
+      return { getTracks: () => [mic] }
+    },
+  } } })
+  const { api } = await import('../web/js/api.js')
+  // Let a missing guard reach the request spy even in Node without WebRTC.
+  globalThis.MediaStream = class {}
+  t.after(() => { delete globalThis.MediaStream })
+  const post = t.mock.method(api, 'post', () => assert.fail('unexpected meeting'))
+  await assert.rejects(recorder.start({ mode: 'system', title: 'Lost share' }), /sharing stopped/i)
+  assert.equal(mic.stop.mock.callCount(), 1)
+  assert.equal(post.mock.callCount(), 0)
+  assert.ok(!recorder.active && !recorder.meetingId)
 })

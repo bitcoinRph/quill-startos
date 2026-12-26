@@ -97,6 +97,24 @@ test('sound on either side cancels the stop, even on the last frame', () => {
   assert.ok(w.stopped)
 })
 
+test('ending the share leaves the mic clock in charge of automatic stop', async (t) => {
+  globalThis.document = { baseURI: 'http://quill.test/', addEventListener() {} }
+  globalThis.window = { addEventListener() {} }
+  const { recorder } = await import('../web/js/recorder.js')
+  t.after(() => recorder.reset())
+  recorder.phase = 'recording'
+  recorder.tracks = ['mic', 'system'].map(kind => ({ kind, track_id: kind, active: true }))
+  recorder.silence = new SilenceWatch(true)
+  t.mock.method(recorder, 'sendBinary', () => {})
+  const stop = t.mock.method(recorder, 'stop', () => {})
+  const tick = () => recorder.onFrame({ id: 'mic', rms: room, pcm: new ArrayBuffer(0) })
+  recorder.onTrackEnded(recorder.tracks[1])
+  for (let i = 0; i < 8999; i++) tick()
+  assert.equal(stop.mock.callCount(), 0)
+  tick()
+  assert.equal(stop.mock.callCount(), 1)
+})
+
 test('a long pause advances neither clock and the recorder stops only once', async () => {
   globalThis.document = { baseURI: 'http://quill.test/', addEventListener() {} }
   globalThis.window = { addEventListener() {} }
