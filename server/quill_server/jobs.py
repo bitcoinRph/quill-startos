@@ -38,6 +38,7 @@ class JobRunner:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._stopping = False
+        self.resume_browser: Callable[[str], None] | None = None
 
     # --- queue ---
 
@@ -177,7 +178,13 @@ class JobRunner:
                     meeting["id"], track["id"], track["segments"], "complete",
                     max((s["end_offset_ms"] for s in track["segments"]), default=0),
                 )  # fmt: skip
-            if usable:
+            if meeting["source"] == "browser" and self.resume_browser:
+                # Repair lengths first: they are the deduplication cursors. Do not
+                # transcribe, compress or finalize files the recorder may extend.
+                self.db.execute("UPDATE meetings SET capture_status=COALESCE(capture_status,'recovered') WHERE id=?",
+                                (meeting["id"],))
+                self.resume_browser(meeting["id"])
+            elif usable:
                 self.db.execute("UPDATE meetings SET capture_status='recovered' WHERE id=?", (meeting["id"],))
                 log.info("recovering interrupted meeting %s", meeting["id"])
                 self.queue_transcription(meeting["id"])

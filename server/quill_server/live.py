@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import struct
 import time
 from collections import deque
 from concurrent.futures import Future
@@ -35,6 +36,7 @@ MAINTENANCE_S = 5.0
 # A meeting with no connected client and no activity is finalized after this
 # long, so a crashed browser or bot cannot leave it `live` forever.
 DISCONNECT_GRACE_S = 300.0
+BROWSER_GRACE_S = 660.0  # ten minutes of PCM plus room for a last retry
 MAX_FRAME_BYTES = 256 * 1024
 # Live partial transcript (docs/quill-0.2.md 3.1): re-decode the utterance in
 # progress at most this often, and only once it holds this much audio. Under
@@ -164,6 +166,9 @@ class LiveMeeting:
         self._maintenance: asyncio.Task | None = None
         self._grace: asyncio.TimerHandle | None = None
         self._finalizer: asyncio.Task | None = None
+        self.browser = hub.meetings.require(meeting_id)["source"] == "browser"
+        self.recovered = False
+        self.stored = stored_samples(hub.meetings, meeting_id)
 
     # --- clock and tracks ---
 
@@ -218,7 +223,7 @@ class LiveMeeting:
             hub.meetings.set_status(self.id, "live")
             hub.meetings.emit("meeting.started", self.id)
 
-    def on_frame(self, track_id: str, pcm: bytes) -> None:
+    def on_frame(self, track_id: str, pcm: bytes, at_ms: int | None = None) -> None:
         track = self.active.get(track_id)
         if track is None:
             raise LiveError("unknown_track", f"track {track_id!r} is not registered")
@@ -226,12 +231,17 @@ class LiveMeeting:
             if self.t0 is None:
                 self.t0 = time.monotonic()
                 self._start_maintenance()
-            track.offset_ms = self.clock_ms()
+            track.offset_ms = self.clock_ms() if at_ms is None else at_ms
             self._persist(track)
         usable = pcm[: len(pcm) - len(pcm) % 2]
         if not usable:
             return
         track.wav.write(usable)
+        if at_ms is not None:
+            # Make the samples visible outside Python before advancing the
+            # cursor. Crash recovery reconstructs it from actual WAV lengths.
+            track.wav.update_header()
+            self.stored[track_id] = self.stored.get(track_id, 0) + len(usable) // 2
         self._submit(track, track.cutter.feed(np.frombuffer(usable, dtype=np.int16)))
         self._maybe_partial(track)
 
@@ -490,6 +500,12 @@ class LiveMeeting:
             self.publish_status()
 
     def attach(self, conn: "LiveConnection") -> None:
+        if conn.replay:
+            # A black-holed socket can deliver its old messages much later.
+            # Only the replacement may append, re-register, pause or stop.
+            for old in list(self.connections):
+                if old.replay:
+                    self.connections.remove(old)
         self.connections.add(conn)
         if self._grace is not None:
             self._grace.cancel()
@@ -498,7 +514,8 @@ class LiveMeeting:
     def detach(self, conn: "LiveConnection") -> None:
         self.connections.discard(conn)
         try:
-            for track in [t for t in self.active.values() if t.owner is conn]:
+            # Keep the cutter across brief drops: don't split words mid-syllable.
+            for track in [t for t in self.active.values() if t.owner is conn and not conn.replay]:
                 self.end_track(track.id)
         finally:  # a track that cannot be closed (a full disk) must not cost the meeting its timer
             self._arm_grace()
@@ -506,13 +523,14 @@ class LiveMeeting:
     def _arm_grace(self) -> None:
         if not self.connections and not self.stopping and self._grace is None:
             self._grace = asyncio.get_running_loop().call_later(
-                DISCONNECT_GRACE_S, lambda: asyncio.ensure_future(self.stop())
+                BROWSER_GRACE_S if self.browser else DISCONNECT_GRACE_S,
+                lambda: asyncio.ensure_future(self.stop(expired=True)),
             )
 
     # --- stop ---
 
-    async def stop(self) -> None:
-        if self.stopping:
+    async def stop(self, *, expired: bool = False) -> None:
+        if self.stopping or (expired and self.connections):
             return
         self.stopping = True
         if self._grace is not None:
@@ -522,7 +540,13 @@ class LiveMeeting:
         try:
             if meetings.require(self.id)["status"] == "live":
                 meetings.emit("meeting.ended", self.id)
-            meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+            with meetings.db.transaction():
+                if self.browser:
+                    meetings.db.execute(
+                        "UPDATE meetings SET capture_end=?, capture_status=CASE WHEN ? THEN 'incomplete' "
+                        "ELSE capture_status END WHERE id=?", ("expired" if expired else "stopped", expired, self.id)
+                    )
+                meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
         except Exception:
             # The status could not be written (a full disk). Stay stoppable, and try again later:
             # otherwise every later stop returns at once and the meeting is live until a restart.
@@ -543,10 +567,10 @@ class LiveMeeting:
             if not tracks:
                 meetings.fail(self.id, "no audio received")
                 return
-            if self.dropped and self.hub.retranscribe is not None:
+            if (self.recovered or self.dropped) and self.hub.retranscribe is not None:
                 # Speech is missing from the live transcript, but its audio is saved: read the files
                 # again (as after a crash) instead of calling a transcript with holes ready.
-                log.warning("%s: %d live chunk(s) dropped, transcribing the saved audio again", self.id, self.dropped)
+                log.info("%s: recovery or missing live chunks, transcribing saved audio", self.id)
                 self.hub.retranscribe(self.id)
                 return
             end = max((t["ended_offset_ms"] or 0 for t in tracks), default=0)
@@ -584,11 +608,17 @@ class LiveError(Exception):
         self.message = message
 
 
+def stored_samples(meetings: MeetingService, meeting_id: str) -> dict[str, int]:
+    return {t["id"]: sum(s["frames_written"] for s in t["segments"]) for t in meetings.tracks(meeting_id)}
+
+
 class LiveConnection:
     """One WebSocket client's protocol state; transport-agnostic for testing."""
 
-    def __init__(self, meeting: LiveMeeting, send: SendJson) -> None:
+    def __init__(self, meeting: LiveMeeting, send: SendJson, *, replay: bool = False) -> None:
         self.meeting = meeting
+        self.replay = replay
+        self.descriptions: dict[str, dict[str, Any]] = {}
         self._send = send
         self._reported: set[str] = set()
         meeting.attach(self)
@@ -597,6 +627,8 @@ class LiveConnection:
         await self._send({"type": "error", "code": code, "message": message})
 
     async def on_text(self, raw: str) -> None:
+        if self not in self.meeting.connections:
+            return
         try:
             msg = json.loads(raw)
             kind = msg["type"]
@@ -605,10 +637,30 @@ class LiveConnection:
             return
         m = self.meeting
         try:
-            if kind == "track":
+            if self.replay and m.stopping:
+                await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})
+            elif kind == "track" and self.replay:
+                # Open the WAV only for new samples, not empty retries.
+                tid = str(msg.get("track_id") or "")
+                if not tid.strip() or len(tid) > 64 or tid != tid.strip():
+                    raise LiveError("bad_track", "invalid track id")
+                self.descriptions[tid] = msg
+                if "elapsed_ms" in msg:
+                    m.t0 = time.monotonic() - int(msg["elapsed_ms"]) / 1000
+                    m._start_maintenance()
+            elif kind == "gap" and self.replay:
+                gap = {"track": msg.get("track_id"), "at_ms": msg.get("at_ms")}
+                if gap["track"] in ("mic", "system") and isinstance(gap["at_ms"], int):
+                    m.hub.meetings.db.execute(
+                        "UPDATE meetings SET capture_gap=COALESCE(capture_gap,?),capture_status='incomplete' WHERE id=?",
+                        (json.dumps(gap), m.id),
+                    )
+            elif kind == "track":
                 m.register_track(msg, self)
             elif kind == "track_end":
-                m.end_track(str(msg.get("track_id") or ""))
+                tid = str(msg.get("track_id") or "")
+                self.descriptions.pop(tid, None)
+                m.end_track(tid)
             elif kind == "note":
                 m.hub.meetings.update(m.id, user_notes_md=str(msg.get("markdown") or ""))
             elif kind == "stop":
@@ -623,6 +675,8 @@ class LiveConnection:
             await self.error(exc.code, exc.message)
 
     async def on_binary(self, data: bytes) -> None:
+        if self not in self.meeting.connections:
+            return
         if len(data) > MAX_FRAME_BYTES:
             await self.error("frame_too_large", f"frames are limited to {MAX_FRAME_BYTES} bytes")
             return
@@ -632,11 +686,36 @@ class LiveConnection:
             return
         track_id = data[1 : 1 + n].decode("utf-8", "replace")
         try:
-            self.meeting.on_frame(track_id, data[1 + n :])
+            if self.replay:
+                await self._replay_frame(track_id, data[1 + n :])
+            else:
+                self.meeting.on_frame(track_id, data[1 + n :])
         except LiveError as exc:
             if track_id not in self._reported:  # one report per track, not one per 100 ms frame
                 self._reported.add(track_id)
                 await self.error(exc.code, exc.message)
+
+    async def _replay_frame(self, tid: str, body: bytes) -> None:
+        m = self.meeting
+        if m.stopping:
+            await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})
+            return
+        if tid not in self.descriptions or len(body) <= 12 or len(body) % 2:
+            raise LiveError("bad_frame", "expected a registered track, sample index, time and PCM16")
+        first, at_ms = struct.unpack_from(">QI", body)
+        cursor = m.stored.get(tid, 0)
+        # A crash can leave even a fraction of the last write. Trim that
+        # prefix. Never append past a hole: send the expected cursor instead.
+        skip = cursor - first
+        if 0 <= skip < (len(body) - 12) // 2:
+            at_ms += skip * 1000 // SAMPLE_RATE
+            track = m.active.get(tid)
+            if track and at_ms != m._segment_info(track)["end_offset_ms"]:
+                m.end_track(tid)  # pause or input gap, including during a drop
+            if tid not in m.active:
+                m.register_track(self.descriptions[tid], self)
+            m.on_frame(tid, body[12 + 2 * skip :], at_ms)
+        await self._send({"type": "ack", "track_id": tid, "samples": m.stored.get(tid, 0)})
 
     def close(self) -> None:
         self.meeting.detach(self)
@@ -693,11 +772,24 @@ class LiveHub:
         self.sessions[row["id"]] = session
         return session
 
+    def resume_browser(self, meeting_id: str) -> None:
+        meeting = self.session(meeting_id)
+        meeting.recovered = True  # in-flight recognition died with the process
+        meeting._arm_grace()
+
+    def closed_info(self, meeting_id: str) -> dict[str, Any]:
+        row = self.meetings.require(meeting_id)
+        session = self.sessions.get(row["id"])
+        stored = session.stored if session else stored_samples(self.meetings, row["id"])
+        return {"reason": row["capture_end"], "stored": stored}
+
     async def stop(self, meeting_id: str) -> None:
         row = self.meetings.require(meeting_id)
         session = self.sessions.get(row["id"])
         if session is None:
             if row["status"] == "scheduled":
+                if row["source"] == "browser":
+                    self.meetings.db.execute("UPDATE meetings SET capture_end='stopped' WHERE id=?", (row["id"],))
                 self.meetings.fail(row["id"], "stopped before any audio arrived")
                 return
             raise conflict(f"meeting is {row['status']}, not live", "not_live")

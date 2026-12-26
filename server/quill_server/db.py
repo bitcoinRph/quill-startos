@@ -138,6 +138,10 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX jobs_status ON jobs(status);
     """,
+    """
+    ALTER TABLE meetings ADD COLUMN capture_end TEXT;
+    ALTER TABLE meetings ADD COLUMN capture_gap TEXT;
+    """,
 ]
 
 
