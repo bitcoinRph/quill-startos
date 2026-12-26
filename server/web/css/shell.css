@@ -19,7 +19,8 @@
 .gs-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
 .gs-list { position: absolute; top: calc(100% + 6px); left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: var(--shadow); padding: 5px; max-height: 60vh; overflow: auto; z-index: 40; }
 .gs-foot { padding: 6px 10px 4px; }
-.new-room { margin-left: auto; }
+.quick-record, .topbar .rec-pill { margin-left: auto; }
+.topbar .rec-pill { min-width: 0; font-size: 14px; }
 main#app { flex: 1; min-width: 0; outline: 0; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 24px; }
 .wrap.full { max-width: none; padding: 0; }

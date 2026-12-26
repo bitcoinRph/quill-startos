@@ -4,7 +4,7 @@ import { h, icon, modal, debounce, fmtDate, clear } from '../util.js'
 import { searchAll, resultOption } from './search.js'
 
 export function openPalette(cmds) {
-  const input = h('input', { class: 'input pal-input', type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'pal-list', 'aria-autocomplete': 'list', placeholder: 'Type a command or search meetings and transcripts', autocomplete: 'off', 'aria-label': 'Command palette' })
+  const input = h('input', { class: 'input pal-input', type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'pal-list', 'aria-autocomplete': 'list', placeholder: 'Type a command or search meetings, notes and transcripts', autocomplete: 'off', 'aria-label': 'Command palette' })
   const list = h('div', { class: 'pal-list', id: 'pal-list', role: 'listbox', 'aria-label': 'Results' })
   const dlg = modal('Command palette', h('div', null, input, list), { kind: 'palette', label: 'Command palette' })
   dlg.querySelector('.dlg-head').hidden = true

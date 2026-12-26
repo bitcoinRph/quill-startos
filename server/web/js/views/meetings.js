@@ -1,4 +1,4 @@
-// Meetings: every meeting, with full-text search over titles and transcripts.
+// Meetings: search titles, transcripts, published notes and personal notes.
 import { api, listOf } from '../api.js'
 import { h, icon, debounce, fmtDate, fmtDuration, fmtClock, notice, fill, clear } from '../util.js'
 import { listSkeleton, empty } from '../components/states.js'
@@ -35,7 +35,7 @@ export function render(root, route, app) {
   let loadingMore = false
   let timer = null
 
-  const q = h('input', { class: 'input', id: 'q', type: 'search', value: saved.q, placeholder: 'Search titles and transcripts', 'aria-label': 'Search meetings', autocomplete: 'off' })
+  const q = h('input', { class: 'input', id: 'q', type: 'search', value: saved.q, placeholder: 'Search titles, notes and transcripts', 'aria-label': 'Search meetings', autocomplete: 'off' })
   const status = h('select', { class: 'select', 'aria-label': 'Filter by status' }, h('option', { value: '' }, 'All statuses'),
     ...['live', 'processing', 'ready', 'failed', 'scheduled'].map((s) => h('option', { value: s, selected: saved.status === s }, s[0].toUpperCase() + s.slice(1))))
   const source = h('select', { class: 'select', 'aria-label': 'Filter by source' }, h('option', { value: '' }, 'All sources'),

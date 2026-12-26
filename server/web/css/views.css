@@ -288,6 +288,8 @@ dialog.drawer .chat { padding: 0; }
   .room-notes { height: auto; flex: 1; }
   .room-bar { padding: 8px 12px; }
   .rec-grid { grid-template-columns: minmax(0, 1fr); }
+  .rec-grid .rec-tr { order: 1; }
+  .rec-grid .textarea { height: 18dvh; }
 }
 @media (max-width: 860px) {
   .home-grid, .person-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }

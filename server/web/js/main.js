@@ -2,6 +2,7 @@
 import { api, onUnauthorized } from './api.js'
 import { h, icon, clear, debounce, modal, THEMES, currentTheme, applyTheme, fmtClock, confirmDialog, fill } from './util.js'
 import { recorder } from './recorder.js'
+import { recordButton, startError, prompt } from './recordStart.js'
 import { watchRecorderAlerts } from './recorderAlerts.js'
 import { newMeetingRoom } from './flows.js'
 import { NAV, commands } from './components/commands.js'
@@ -77,7 +78,7 @@ function themeButton(cls) {
 }
 
 function globalSearch() {
-  const input = h('input', { id: 'gsearch', class: 'gs-input', type: 'search', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'gs-list', 'aria-autocomplete': 'list', placeholder: 'Search meetings and transcripts', 'aria-label': 'Search meetings and transcripts', 'aria-keyshortcuts': '/', autocomplete: 'off' })
+  const input = h('input', { id: 'gsearch', class: 'gs-input', type: 'search', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'gs-list', 'aria-autocomplete': 'list', placeholder: 'Search meetings, notes and transcripts', 'aria-label': 'Search meetings, notes and transcripts', 'aria-keyshortcuts': '/', autocomplete: 'off' })
   const list = h('div', { class: 'gs-list', id: 'gs-list', role: 'listbox', 'aria-label': 'Search results', hidden: true })
   let items = []
   let active = -1
@@ -153,7 +154,8 @@ function buildShell() {
         globalSearch(),
         h('button', { class: 'btn ghost icon-btn search-phone', type: 'button', 'aria-label': 'Search', onclick: () => openPalette(cmds()) }, icon('search')),
         pill(),
-        h('button', { class: 'btn primary new-room', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')),
+        recordButton),
+      startError,
       main),
     h('nav', { class: 'bottomnav', 'aria-label': 'Main' },
       link(NAV[0]), link(NAV[1]),
@@ -165,11 +167,11 @@ function buildShell() {
 function updateRecPills() {
   for (const p of recPills) {
     p.hidden = !recorder.active
-    const live = recorder.label === 'Recording'
-    p.setAttribute('aria-label', `${recorder.label}. Open the recorder.`)
+    const live = recorder.soundLabel === 'Recording'
+    p.setAttribute('aria-label', `${recorder.soundLabel}. Open the recorder.`)
     p.querySelector('.dot').classList.toggle('pulse', live)
     const t = p.querySelector('.rec-time')
-    t.textContent = live ? fmtClock(recorder.elapsedMs()) : recorder.label
+    t.textContent = live ? `${recorder.soundLabel} · ${fmtClock(recorder.elapsedMs())}` : recorder.soundLabel
   }
 }
 recorder.addEventListener('change', updateRecPills)
@@ -278,6 +280,8 @@ async function route() {
   const key = { library: '#/meetings', meeting: '#/meetings', room: '#/', new: '' }[r.name] ?? `#/${r.name}`
   for (const [hash, els] of Object.entries(navEls)) for (const el of els) { if (hash === key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current') }
   clear(main)
+  clear(startError)
+  recordButton.title = prompt()
   app.setTitle('')
   const holder = h('div', { class: bare ? 'bare-wrap' : 'wrap' })
   main.append(holder)

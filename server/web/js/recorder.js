@@ -90,6 +90,18 @@ class Recorder extends EventTarget {
     }
     return 'Recording'
   }
+  // ACKs prove delivery, not sound. Check the selected source, not the
+  // microphone on its own when the person asked for the other side too.
+  get soundLabel() {
+    const label = this.label
+    if (label !== 'Recording') return label
+    const id = this.mode === 'mic' ? 'mic' : 'system'
+    const track = this.tracks.find(t => t.track_id === id)
+    if (!track?.active || !track.heard || performance.now() - track.heard > 3000) {
+      return id === 'mic' ? 'Waiting for mic sound' : 'Waiting for call sound'
+    }
+    return label
+  }
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })) }
   change() { this.emit('change') }
 
@@ -104,15 +116,10 @@ class Recorder extends EventTarget {
     this.change()
     try {
       // getDisplayMedia needs a fresh user gesture, so ask for it before anything else awaits.
-      let display = null
-      if (mode === 'tab' || mode === 'system') {
-        display = await navigator.mediaDevices.getDisplayMedia(displayOptions(mode))
+      const display = mode === 'mic' ? null : await this.pickShare()
+      if (display) {
         this.streams = [display]
         check()
-        const video = display.getVideoTracks()
-        const surface = video[0]?.getSettings?.().displaySurface
-        video.forEach((t) => t.stop())
-        if (!display.getAudioTracks().some((t) => t.readyState !== 'ended')) throw new Error(missingAudio(surface, mode))
       }
       const mic = await navigator.mediaDevices.getUserMedia(micOptions)
       this.streams = [mic, display].filter(Boolean)
@@ -153,6 +160,55 @@ class Recorder extends EventTarget {
     }
   }
 
+  async pickShare() {
+    const mode = this.mode
+    let display
+    try { display = await navigator.mediaDevices.getDisplayMedia(displayOptions(mode)) }
+    catch (e) {
+      if (e.name === 'NotAllowedError') throw new Error(missingAudio('', mode))
+      throw e
+    }
+    const video = display.getVideoTracks()
+    const surface = video[0]?.getSettings?.().displaySurface
+    video.forEach(t => t.stop())
+    if (!display.getAudioTracks().some(t => t.readyState !== 'ended')) throw new Error(missingAudio(surface, mode))
+    return display
+  }
+
+  async retryShare() {
+    const track = this.tracks.find(t => t.kind === 'system')
+    if (!track || this.phase !== 'recording' || track.picking) return
+    track.picking = true
+    let next
+    try {
+      // Keep the mic, meeting, and old source running through the picker.
+      next = await this.pickShare()
+      const current = () => this.phase === 'recording' && this.tracks.includes(track)
+      if (!current()) return
+      const old = this.nodes.find(n => n.id === 'system')
+      if (old) {
+        await this.drain(old)
+        if (!current()) return
+        this.disconnectInput(old)
+      }
+      track.stream.getTracks().forEach(t => t.stop())
+      track.stream = new MediaStream(next.getAudioTracks())
+      this.attachInput(track)
+      this.streams[1] = next
+      next = null
+      const q = this.queue('system')
+      this.reportGap('system', q.nextMs)
+      q.nextMs = Math.max(q.nextMs, this.elapsedMs())
+      q.lastAck = null
+      this.silence.time.system = this.silence.now
+      this.notice = 'Sound sharing restarted. Some call audio may be missing.'
+      this.change()
+    } finally {
+      track.picking = false
+      next?.getTracks().forEach(t => t.stop())
+    }
+  }
+
   attachInput(t) {
     const stream = t.stream
     if (!stream.active) throw new Error('The sound source stopped. Please try again.')
@@ -178,6 +234,7 @@ class Recorder extends EventTarget {
     this.nodes.push(input)
     t.lastFrame = performance.now()
     t.received = false
+    t.heard = null
     t.active = true
     stream.getAudioTracks().forEach(mt => mt.addEventListener('ended', () => {
       if (t.stream === stream) this.onTrackEnded(t)
@@ -240,6 +297,7 @@ class Recorder extends EventTarget {
     if (t) {
       t.lastFrame = performance.now()
       t.received = true
+      if (rms > 0) t.heard = t.lastFrame
       if (t.stalled) {
         const q = this.queue(id)
         q.nextMs = Math.max(q.nextMs, this.elapsedMs() - pcm.byteLength / 32)
@@ -416,8 +474,8 @@ class Recorder extends EventTarget {
       this.pump()
       if (now - this.lastPing >= 4000) { this.lastPing = now; this.sendJSON({ type: 'ping' }) }
     }
-    if (this.run.label !== this.label) {
-      this.run.label = this.label
+    if (this.run.label !== this.soundLabel) {
+      this.run.label = this.soundLabel
       this.change()
     }
   }
@@ -475,6 +533,7 @@ class Recorder extends EventTarget {
       } else this.pauseBoundary(t, on ? null : this.elapsedMs())
       this.levels[t.track_id] = 0
       t.received = false
+      t.heard = null
       t.lastFrame = performance.now()
     }
     this.emit('level')

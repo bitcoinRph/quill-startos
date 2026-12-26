@@ -1,8 +1,9 @@
 // Home: what is live, what is coming up, recent meetings and open action items.
 import { api, listOf, isMissing } from '../api.js'
 import { h, icon, fmtDate, fmtDuration, fmtDay, fmtTime, switchEl, toast, getPref, busy, fill } from '../util.js'
-import { newMeetingRoom, joinWithBot } from '../flows.js'
+import { joinWithBot } from '../flows.js'
 import { recorder } from '../recorder.js'
+import { prompt } from '../recordStart.js'
 import { listSkeleton, empty, skeleton } from '../components/states.js'
 import { actionList } from '../components/actionItems.js'
 import { statusBadge, captureWarning } from './meetings.js'
@@ -15,13 +16,13 @@ export function render(root, route, app) {
   const upcoming = h('div')
   const actions = h('div')
   const recent = h('div')
+  const drafts = h('section', { 'aria-label': 'Drafts to review', hidden: true })
 
   root.append(
     h('div', { class: 'page-head' }, h('h1', null, 'Home'),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn primary home-new', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room'),
-        h('a', { class: 'btn', href: '#/new/recorder' }, icon('mic'), 'Record in person'))),
-    live,
+      h('a', { class: 'btn', href: '#/new/recorder' }, icon('mic'), 'More ways to record')),
+    !recorder.active && h('p', { class: 'muted' }, 'Tell everyone first. ', prompt()),
+    live, drafts,
     h('div', { class: 'home-grid' },
       h('section', { 'aria-labelledby': 'h-up' }, h('h2', { id: 'h-up', class: 'section-title' }, 'Upcoming'), upcoming),
       h('section', { 'aria-labelledby': 'h-act' }, h('div', { class: 'row between' }, h('h2', { id: 'h-act', class: 'section-title' }, 'Open action items'), h('a', { class: 'small', href: '#/actions' }, 'See all')), actions)),
@@ -30,7 +31,7 @@ export function render(root, route, app) {
 
   async function loadLive() {
     const slots = []
-    if (recorder.active) slots.push(banner(recorder.label, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
+    if (recorder.active) slots.push(banner(recorder.soundLabel, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     try {
       for (const m of listOf(await api.get('/meetings', { query: { status: 'live', limit: 5 } }), 'meetings')) {
         let room = ''
@@ -107,12 +108,27 @@ export function render(root, route, app) {
           h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
           captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
           h('span', { class: 'mmeta small muted' }, fmtDate(m.started_at || m.created_at), m.duration_ms ? ` · ${fmtDuration(m.duration_ms)}` : '')))))
-        : empty('No meetings yet', 'Start a meeting room, record in person or upload audio.', { onclick: newMeetingRoom, label: 'New meeting room', icon: 'video' }))
+        : empty('No meetings yet', 'Choose Record a call to start.'))
     } catch (e) { fill(recent, empty('Could not load meetings', e.message, { onclick: loadRecent, label: 'Try again' })) }
   }
 
-  loadLive(); loadUpcoming(); loadActions(); loadRecent()
-  timer = setInterval(() => { if (!document.hidden) loadLive() }, 10000)
+  let previous = ''
+  async function loadDrafts() {
+    try {
+      const items = listOf(await api.get('/meetings/drafts'), 'meetings')
+      const key = JSON.stringify(items)
+      if (!alive || key === previous) return
+      previous = key
+      drafts.hidden = !items.length
+      fill(drafts, h('h2', { class: 'section-title' }, `${items.length} ${items.length === 1 ? 'draft' : 'drafts'} to review`),
+        h('ul', { class: 'list' }, items.map(m => h('li', { class: 'link' },
+          h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
+            h('span', { class: 'mtitle trunc' }, m.title), h('span', { class: 'small muted' }, fmtDate(m.started_at || m.created_at)))))))
+    } catch { /* Keep the last list during an outage. */ }
+  }
+
+  loadLive(); loadDrafts(); loadUpcoming(); loadActions(); loadRecent()
+  timer = setInterval(() => { if (!document.hidden) { loadLive(); loadDrafts() } }, 10000)
   const onRec = () => loadLive()
   recorder.addEventListener('change', onRec)
   return () => { alive = false; clearInterval(timer); recorder.removeEventListener('change', onRec) }

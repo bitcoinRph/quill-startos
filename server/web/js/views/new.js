@@ -2,7 +2,8 @@ import { api, listOf, upload } from '../api.js'
 import { h, icon, clear, fmtClock, fmtBytes, toast, notice, field, busy, tabList, getPref, fill, switchEl } from '../util.js'
 import { parseJitsiUrl, roomHash, rememberRoom, newMeetingRoom } from '../flows.js'
 import { recorder } from '../recorder.js'
-import { captureChoices, captureError } from '../capture.js'
+import { captureChoices } from '../capture.js'
+import { preferredMode, prompt, startCall } from '../recordStart.js'
 import { alertPermission, alertsEnabled, setAlertsEnabled } from '../recorderAlerts.js'
 import { createTranscriptList } from '../components/transcriptList.js'
 
@@ -117,7 +118,7 @@ function recorderPanel(panel) {
   const secure = window.isSecureContext
   const choices = captureChoices(navigator)
   const canMic = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
-  let mode = choices.defaultMode
+  let mode = preferredMode()
   let view = null // 'idle' | 'live'
   let tr = null
   const els = {}
@@ -135,16 +136,14 @@ function recorderPanel(panel) {
     const help = h('div', { 'aria-live': 'polite' })
     function showHelp() {
       clear(help)
-      if (mode === 'mic') return
-      help.append(notice('info', choices[mode], ' Quill keeps only the sound. Use headphones so the other side is not recorded twice.'))
+      help.append(notice('info', prompt(mode), mode === 'system' ? ' This includes alerts.' : ''))
     }
     showHelp()
     start.addEventListener('click', async () => {
       clear(err)
       busy(start, true, 'Starting')
-      try {
-        await recorder.start({ title: title.value.trim(), mode })
-      } catch (ex) { err.append(notice('error', captureError(ex, mode))) } finally { busy(start, false); start.prepend(icon('mic')) }
+      await startCall(mode, title.value.trim(), err)
+      busy(start, false)
     })
     return h('div', { class: 'card' },
       h('h2', null, 'Record in this browser'),
@@ -193,7 +192,7 @@ function recorderPanel(panel) {
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.label
+    const label = recorder.soundLabel
     const bad = label !== 'Recording'
     els.pause.disabled = els.mark.disabled = els.stop.disabled = recorder.phase !== 'recording'
     els.stop.hidden = recorder.phase === 'unsaved'
@@ -202,6 +201,15 @@ function recorderPanel(panel) {
     clear(els.notice)
     if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound per track. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
+    if (label === 'Waiting for call sound') {
+      const retry = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+        retry.disabled = true
+        try { await recorder.retryShare() }
+        catch (e) { toast(e.message, 'error') }
+        finally { retry.disabled = false }
+      } }, 'Try again')
+      els.notice.append(notice('warn', `No call sound yet. ${prompt(recorder.mode)} `, retry))
+    }
     els.timer.textContent = fmtClock(recorder.elapsedMs())
   }
 
