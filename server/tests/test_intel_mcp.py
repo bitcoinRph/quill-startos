@@ -6,8 +6,9 @@ import httpx
 import httpx2
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import TextContent
 
-from .conftest import API_KEY
+from .conftest import API_KEY, sign_in
 
 TOOLS = {"list_action_items", "update_action_item", "find_person", "get_brief_context", "add_highlight"}
 
@@ -17,7 +18,7 @@ async def test_the_intelligence_tools_work_over_mcp(live_server):
     with httpx.Client(base_url=base, headers={"Authorization": f"Bearer {API_KEY}"}) as rest:
         mid = rest.post(
             "/api/v1/meetings",
-            json={"title": "Acme renewal", "attendees": [{"name": "Ann Lee", "email": "ann@acme.com"}]},
+            json={"attendees": [{"name": "Ann Lee", "email": "ann@acme.com"}]},
         ).json()["id"]
         state.meetings.replace_segments(mid, [{"track_id": "", "speaker": "Ann Lee", "start_ms": 5000, "end_ms": 6000, "text": "send the quote"}])
         state.meetings.complete(mid, engine="fake", model="m")
@@ -36,7 +37,18 @@ async def test_the_intelligence_tools_work_over_mcp(live_server):
 
             notes = "## Action items\n- [ ] **Ann Lee**: send the quote (due 2026-12-24) [0:05]\n"
             saved = await client.call_tool("save_notes", {"meeting_id": mid, "markdown": notes, "title": "Acme renewal call"})
-            assert saved.content[0].text == "ok"
+            receipt = saved.content[0]
+            assert not saved.is_error and isinstance(receipt, TextContent) and 'review in Quill' in receipt.text
+            assert state.meetings.require(mid)['title'].startswith('Meeting ')
+            before = (await client.call_tool('list_action_items', {})).content[0]
+            assert isinstance(before, TextContent) and before.text == 'no action items'
+            with httpx.Client(base_url=base) as reviewer:
+                sign_in(reviewer)
+                path = f'/api/v1/meetings/{mid}/notes/draft'
+                draft = reviewer.get(path).json()['draft']
+                assert draft['source'] == 'agent' and draft['title'] == 'Acme renewal call'
+                assert draft['markdown'] == notes
+                assert reviewer.post(path + '/publish', json={'version': draft['version'], 'markdown': notes}).is_success
             assert state.meetings.require(mid)["title"] == "Acme renewal call"
 
             listed = (await client.call_tool("list_action_items", {})).content[0].text

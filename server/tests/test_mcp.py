@@ -6,6 +6,7 @@ import pytest
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import TextContent
 
 from quill_server.mcp_server import QuillTools
 
@@ -159,7 +160,8 @@ async def test_mcp_end_to_end_over_http(live_server):
             tr = await client.call_tool("get_transcript", {"meeting_id": mid})
             assert tr.content[0].text == "[0:00:05] Ann: budget approved\n"
             saved = await client.call_tool("save_notes", {"meeting_id": mid, "markdown": "## Summary\nok"})
-            assert "review in Quill" in saved.content[0].text
+            receipt = saved.content[0]
+            assert not saved.is_error and isinstance(receipt, TextContent) and 'review in Quill' in receipt.text
             err = await client.call_tool("get_meeting", {"meeting_id": "not_aaaaaaaaaaaaaa"})
             assert err.is_error and "not_found" in err.content[0].text
             prompt = await client.get_prompt("meeting_notes", {"meeting_id": mid, "template": "standup"})
