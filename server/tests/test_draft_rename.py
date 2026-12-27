@@ -72,13 +72,13 @@ def test_publish_waits_for_new_owner_flag(screen, when):
             box.fill('Speaker 1: Send it')
     m.rename_speakers(mid, {'Speaker 1': 'Ana'})
     if when != 'idle':
-        if not held:
+        if when != 'saving':
             box = edit(page, 2)
         box.fill('Speaker 1: Send the signed lease')
         if when == 'saved':
             saved(page)
     save.click()
-    if held:
+    if when == 'saving':
         held[0].continue_()
     expect(page.get_by_text('A speaker name changed', exact=False)).to_be_visible()
     expect(page.locator('[data-line="2"] .review-reason')).to_contain_text('Ana said')
@@ -107,6 +107,19 @@ def test_rename_during_autosave_keeps_typing_and_caret(screen):
     assert box.evaluate('el => el.selectionStart') == len('Please ')
     expect(page.locator('[data-line="2"]')).to_contain_text('Ana said')
     assert 'Please Read the terms today' in state.meetings.note_draft(mid)['markdown']
+
+
+def test_unchanged_flag_keeps_check_when_following_turn_gets_a_name(client):
+    m = state_of(client).meetings
+    mid = m.create('Lease', 'import')['id']
+    m.replace_segments(mid, [*ROWS, dict(ROWS[0], start_ms=9000, end_ms=10000, text='Thanks.')])
+    draft = m.save_notes(mid, TEXT, 'agent')
+    assert draft is not None
+    checked = m.edit_draft(mid, draft['version'], TEXT, checked=[draft['review_keys']['4']])
+    m.rename_speakers(mid, {'Speaker 1': 'Ana'})
+    saved = m.edit_draft(mid, checked['version'], TEXT + ' today')
+    assert saved['checked'] == [saved['review_keys']['4']]
+    assert '2' in saved['review_keys']
 
 
 @pytest.mark.parametrize('change', ['text', 'title', 'replacement', 'words', 'times'])
