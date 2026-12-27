@@ -6,12 +6,13 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import date
+from decimal import Decimal
 from typing import NamedTuple
 
 from . import _note_claims as claims
 from . import _note_events as events
 from ._note_repair import split_owner
-from ._note_turns import (action_text, chatter, close, commitment_sentences, delivery, low_priority,
+from ._note_turns import (_YES, action_text, chatter, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
 from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
@@ -35,7 +36,7 @@ _NONE = re.compile(r'^(?:[^:]{1,60}:\s*)?(?:none\b|nothing (?:was )?(?:stated|no
                    r'(?:there (?:are|were) )?no (?:open |new |further )?(?:questions|tasks|actions|action items|decisions|issues|updates|next steps)\b)|'
                    r'\b(?:not (?:stated|mentioned|recorded)|do not exist)\.?$', re.I)
 _TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
-_AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|works(?: for me)?$|sounds good|is fine$)\b|'
+_AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|yes$|works(?: for me)?$|sounds good|is fine$)\b|'
                      r"^(?:yes|yep|ok(?:ay)?|fine|sure|great|perfect|done|that works|let[’']s do (?:it|that))\b", re.I)
 _WORD = re.compile(r'\w+')
 _ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
@@ -153,10 +154,21 @@ def _ends_with_day(sentence, days, due, base):
     return True
 
 
+_RESULTS = {'send': 'sent', 'pay': 'paid', 'write': 'written', 'make': 'made', 'build': 'built',
+            'do': 'done', 'give': 'given', 'buy': 'bought', 'take': 'taken', 'run': 'run', 'set': 'set'}
+
+
 def _result_matches(action, verb, objects):
     """A promised result can name the task's verb after its object."""
-    if verb == 'sign':
-        match = re.fullmatch(r'have (.+?) signed by', action.strip(), re.I)
+    match = re.fullmatch(r'have (.+?) (\w+) by', action.strip(), re.I)
+    if match:
+        result = match[2].casefold()
+        regular = verb.removesuffix('e') + 'ed'
+        if re.search(r'[^aeiou]y$', verb):
+            regular = verb[:-1] + 'ied'
+        if result != _RESULTS.get(verb, regular) and not (
+                re.search(r'[aeiou][bdgmnprt]$', verb) and result == verb + verb[-1] + 'ed'):
+            return False
     elif verb in {'return', 'send', 'give', 'deliver', 'mail', 'email'}:
         match = re.fullmatch(r'get (.+?) back to you(?: by| on)?', action.strip(), re.I)
     else:
@@ -259,12 +271,12 @@ def _evidence(segment):
     return dict(at_ms=segment['start_ms'], speaker=segment['speaker'], quote=segment['text'][:300])
 
 
-def _old_days(segments, facts):
+def _old_days(segments, facts, questions):
     """Index explicit replacements, including a later denial of the old day number."""
     retired = {}
     previous = defaultdict(list)
     for i, f in enumerate(facts):
-        if not f.days:
+        if not f.days or i in questions:
             continue
         text = segments[i]['text']
         change = _REVISION.search(text) or _CORRECTION.search(text)
@@ -312,48 +324,156 @@ class Replacements(NamedTuple):
     targeted: set[int]
 
 
-def _objections(parts, segments, gone, retired):
-    """Follow a refusal through a sentence break to the same speaker's counter."""
-    counters = {}
-    for j, (_, row, fact) in enumerate(parts):
-        objection = claims.OBJECTION.search(row['text'])
-        if not j or not objection or not close(segments, j-1, j):
-            continue
-        i, prior, old = parts[j-1]
-        if prior['speaker'] == row['speaker'] or len(old.numbers) != 1:
-            continue
-        number, = old.numbers
-        if any(':' in key for key in number.readings):
-            continue
-        before = row['text'][:objection.start()]
-        if any(n.words in before and number.key not in n.readings for n in fact.numbers):
-            continue
-        retired.add(j-1)
-        gone[i].update(dict.fromkeys(number.readings, parts[j][0]))
-        counter = j
-        if not fact.values - old.values:
-            retired.add(j)
-            counter += 1
-            if not close(segments, j, counter) or segments[counter]['speaker'] != row['speaker']:
-                continue
-        if len(parts[counter][2].values - old.values) == 1:
-            counters[counter] = j-1
-    return counters
+class Move(NamedTuple):
+    before: Number | Day
+    after: Number | Day
+    proposal: int
+    answer: int
+    quote: dict
+    question: str
+    context: str
+
+    def matches(self, source, written):
+        value = _single(written, self.before)
+        if not value or not _same(self.before, value):
+            return False
+        if not (topic := _offer_topic(written)):
+            return True
+        if _scheduled(self.before):
+            return events.topic_of(source).matches(events.topic_of(written))
+        return not _offer_topic(source) or bool(_offer_topic(source) & topic)
 
 
-def _replacements(parts, gone, reports):
+def _scheduled(value):
+    return isinstance(value, Day) or ':' in value.key
+
+
+def _single(f, prior=None):
+    """Interpret a short answer in the units of a single preceding claim."""
+    if len(f.numbers) + len(f.days) != 1 or prior and bool(f.days) != isinstance(prior, Day):
+        return None
+    if f.days:
+        day, = f.days
+        return day if day.when or day.ordinal else None
+    n, = f.numbers
+    if n.words.lower().endswith(('%', 'percent', 'per cent')):
+        return None
+    clock = next(events.clocks(f, shorthand=bool(prior and _scheduled(prior))), None)
+    if not prior or _scheduled(prior):
+        return clock if prior else clock or n
+    if clock or n.currency and n.currency != (prior.currency or prior.display[:1]):
+        return None
+    return n._replace(currency=prior.currency) if prior.currency else n
+
+
+def _same(before, after):
+    return not set(events._keys(before, spoken=True)).isdisjoint(events._keys(after, spoken=False))
+
+
+def _duration(text, value):
+    if isinstance(value, Number) and not value.currency and re.fullmatch(r'\d{1,9}(?:\.\d{1,6})?', value.key):
+        unit = re.match(r'\s+(minute|hour|day|week)s?\b', text.partition(value.words)[2], re.I)
+        if unit:
+            return unit[0], Decimal(value.key) * {'minute': 1, 'hour': 60, 'day': 1440, 'week': 10080}[unit[1].lower()]
+
+
+def _assent(text, echo, topic):
+    """Require the entire reply to be an echo or a short affirmation."""
+    if '?' in text or len(text) > 120 or len(text.split()) > 10:
+        return False
+    if echo:
+        text = ' '.join(w for w in text.replace(echo.words, '', 1).lower().split() if w.strip(' ,.!') not in topic)
+    rest = text.strip(' ,.!').casefold().removesuffix(' for me')
+    if not rest:
+        return bool(echo)
+    return all(_YES.fullmatch(part) or echo and _AGREED.fullmatch(part) or
+               re.fullmatch(r'ye[ap]|yeah|yup|sure thing|all ?right|will do|done|deal|definitely|works|(?:is )?good', part)
+               for part in re.split(r'\s*[,!.]+\s*', rest))
+
+
+def _counters(parts, segments, lookup, base):
+    """Read the last clause of a nearby question, then check who answered it."""
+    rows = [s for _, s, _ in parts]
+    moves, aside, withheld = {}, set(), {}
+    for i, (start, source, old) in enumerate(parts[:-1]):
+        other = rows[i+1]['speaker']
+        if i in aside or not other or not source['speaker'] or source['speaker'] == other:
+            continue
+        before = _single(old)
+        if not before or claims.unsafe(source['text'], paired=True) or not close(rows, i, i+1):
+            continue
+        j = i+1
+        while (close(rows, i, j+1) and parts[j+1][0] <= start+3 and rows[j+1]['speaker'] == other
+               and '?' not in rows[j]['text']):
+            j += 1
+        k = j+1
+        text = rows[j]['text'].strip()
+        if text.endswith('?'):
+            text = re.split(r'(?<!\d)[,:;—–]|[,:;—–](?!\d| \d{4}\b)', text)[-1].strip()
+        elif _scheduled(before) or not claims.OBJECTION.search(rows[i+1]['text']):
+            continue
+        elif j == i+1 and not parts[j][2].values - old.values:
+            withheld[i] = parts[j][0]  # standalone rejection, not a negotiation
+            continue
+        fact = lookup(text)
+        if not (fact.days or fact.numbers) or k < len(parts) and parts[k][0] == parts[j][0]:
+            continue
+        after = _single(fact, before)
+        topic = _offer_topic(old)
+        span, proposed = _duration(source['text'], before), _duration(text, after)
+        if span and proposed:
+            topic.discard(span[0].strip().lower())
+            topic.add(proposed[0].strip().lower())
+        if (not after or _same(before, after) or span and proposed and span[1] == proposed[1]
+                or len(text.split()) > 9 or _offer_topic(fact) - topic
+                or events.topic_of(fact).roles - events.topic_of(old).roles or claims.unsafe(text, paired=True)
+                or re.search(r'\b(?:who|what|when|where|why|which|how)\b(?! about\b)', text, re.I)):
+            if text.endswith('?') and not _REVISION.search(text):
+                aside.update(range(i+1, k))  # not an independent correction either
+            continue
+        if isinstance(after, Day) and after.when and after.when < base:
+            continue
+        if not re.match(r'^(?:maybe|perhaps)\b', text, re.I):
+            aside.update(range(i+1, k))
+            if not _scheduled(before):
+                withheld[i] = None
+        if not close(rows, j, k):
+            continue
+        stamp = parts[k][0]
+        reply = segments[stamp]
+        answer = lookup(reply['text'])
+        echo = _single(answer, after)
+        if echo and _same(after, echo):
+            aside.add(k)
+        elif answer.numbers or answer.days:
+            continue
+        if reply['speaker'] != source['speaker'] or not _assent(reply['text'], echo, topic):
+            continue
+        if proposed and echo and not _duration(reply['text'], echo):
+            echo = None  # retain the unit in the question rather than quoting a bare number
+        label = before.words + (span[0] if span and proposed else '')
+        context = source['text'].replace(label, '…', 1).strip(' .,;:!')
+        quote = reply if echo else dict(rows[j], text=f'[{context}] {text}')
+        moves[i] = Move(before, echo or after, parts[j][0], stamp, quote, text, context)
+        aside.update(range(i+1, k+1))
+        withheld.pop(i, None)
+    return moves, aside, withheld
+
+
+def _replacements(parts, gone, reports, moves, withheld):
     """Pair a counteroffer with its source, not every number in the vicinity."""
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
     retired, offers, targeted = set(reports), {}, {parts[p][0] for p in reports}
-    counters = _objections(parts, segments, gone, retired)
+    retired.update(withheld)
+    for i, target in withheld.items():
+        if target is not None:
+            gone[parts[i][0]].update(dict.fromkeys(facts[i].values, target))
     for j, later in enumerate(facts):
-        if not j or not later.numbers or j in offers or j in retired:
+        if not j or not later.numbers or j in offers or j in retired or j in moves:
             continue
         text = segments[j]['text']
         denied = claims.denied(text, later.numbers)
-        if j in counters:
-            denied.update(facts[counters[j]].values)
         active = [n for n in later.numbers if n.key not in denied]
         if len(active) != 1:
             continue  # a repeat with an additional figure isn't a revision
@@ -363,24 +483,14 @@ def _replacements(parts, gone, reports):
         topic = _offer_topic(later)
         correction = _CORRECTION.search(text) or _REVISION.search(text) or _agreement(text)
         uncertain = _TENTATIVE.search(text)
+        # Questions are resolved by the speaker-aware exchange above, never by adjacency alone.
         confirmed = False
-        if close(segments, j, j+1) and _agreement(segments[j+1]['text']):
+        if '?' not in text and close(segments, j, j+1) and _agreement(segments[j+1]['text']):
             reply = facts[j+1]
             if reply.numbers:
                 confirmed = len(reply.numbers) == 1 and new.key in reply.values
             else:
-                reply_topic = _offer_topic(reply)
-                confirmed = not reply_topic or bool(reply_topic & topic)
-        if j in counters:
-            source = counters[j]
-            if not confirmed or segments[j+1]['speaker'] != segments[source]['speaker']:
-                retired.add(j)
-            elif facts[j+1].numbers:
-                retired.add(j)
-                offers[j+1] = Offer(facts[j+1].numbers[0], confirmed=True)
-            else:
-                offers[j] = Offer(new, confirmed=True)
-            continue
+                confirmed = not (named := _offer_topic(reply)) or bool(named & topic)
         if not (correction or uncertain or confirmed):
             continue
         for i in range(j - 1, max(-1, j - 4), -1):
@@ -394,22 +504,17 @@ def _replacements(parts, gone, reports):
                 break
             prior_topic = _offer_topic(old)
             shared = prior_topic & topic
-            if not shared and topic and prior_topic and prior.key not in later.values:
+            repeated = prior.key in later.values
+            if not shared and not repeated and (i != j-1 or topic and prior_topic):
                 continue  # a nearer price for a different subject
-            if not shared and i != j-1 and prior.key not in later.values:
-                continue
             if denied and prior.key not in denied:
                 continue
-            # A scheduling question can follow a settled count in the very
-            # next turn. “At nine?” is not a counteroffer of nine calls.
-            if any(':' in k for k in prior.readings):
-                break
-            if prior.currency and new.currency and prior.currency != new.currency:
+            if any(':' in k for k in prior.readings) or (prior.currency and new.currency and prior.currency != new.currency):
                 break
             # Don't retire an unrelated topic on the strength of a bare 'actually'.
             if not (prior.display or i in offers or confirmed or shared):
                 break
-            if not (shared or confirmed or prior.key in later.values or not topic
+            if not (shared or confirmed or repeated or not topic
                     or re.match(r"^(?:let['’]s say|make (?:it|that)|correction|no[,.:])", text, re.I)):
                 break
             retired.add(i)
@@ -421,13 +526,13 @@ def _replacements(parts, gone, reports):
                 offers[j+1] = Offer(facts[j+1].numbers[0], confirmed=True)
             else:
                 earlier = _evidence(segments[i]) if uncertain and not confirmed else None
-                offers[j] = Offer(new, earlier, prior.key in later.values, confirmed)
+                offers[j] = Offer(new, earlier, repeated, confirmed)
             break
     return Replacements(retired, offers, targeted)
 
 
 def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, schedule, obsolete, replacements,
-               rejected_parts, reports):
+               rejected_parts, reports, moves):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
@@ -437,7 +542,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
     retired, offers, targeted = replacements
-    slots, blocked = events.slots(parts, base)
+    slots, blocked = events.slots(parts, base, moves)
     retired.update(blocked)
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
@@ -480,7 +585,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
                 if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))):
                     item['no_add'] = True
-                if said and (said != detail or not any(c.isdigit() for c in said)):
+                if said and (confirmed or said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
                 if said and said not in item['quote']:
                     start = max(0, segment['text'].find(said) - 60)
@@ -490,6 +595,28 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
     for i, (segment, f) in enumerate(zip(segments, facts)):
         stamp = segment['start_ms'] // 1000 * 1000
         topic = claims.subject(f)
+        if i in moves and i not in retired:
+            covered.add(stamp)
+            move = moves[i]
+            quote = move.quote
+            # An added echo need not name its subject. Only count that exact
+            # quotation at its own timestamp, not the same words elsewhere.
+            at = quote['start_ms'] // 1000 * 1000
+            spoken = quote['text'].removeprefix(f'[{move.context}] ')
+            saved = f'{quote["speaker"]}: "{spoken}"'
+            if any(s.replace('[', '［').replace(']', '］') in used.get(at, ())
+                   for s in (saved, f'[{move.context}] {saved}')):
+                continue
+            value = move.after
+            extra = dict(confirmed=True, context=move.context)
+            if _scheduled(value):
+                slot = events.Slot(events.topic_of(f), (value,))
+                if list(schedule.missing(slot)):
+                    add(0, ('deadline', slot), quote, 'deadline', value.words, value.words, **extra)
+            elif not present(value, _offer_topic(f)):
+                add(0, ('revision', value.key, frozenset(_offer_topic(f))), quote, 'number',
+                    value.display or value.key, value.words, **extra)
+            continue
         if i in retired or i in offers:
             covered.add(stamp)  # no second Add via a commitment or a digest
             if i not in retired:
@@ -547,7 +674,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                 add(4 if low else 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
     for line in digest.splitlines():
         body, times = _links(line)
-        if not body or not times or used.intersection(times) or _terms(body) <= terms:
+        if not body or not times or not used.keys().isdisjoint(times) or _terms(body) <= terms:
             continue
         source = next((by_time[t] for t in times if t in by_time and t not in covered), None)
         if source:
@@ -724,7 +851,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     own = lookup(personal)
     own_keys = {k for n in own.numbers for k in n.keys(source=True)}
     known_days = own.days + [day for f in facts for day in f.days]
-    used, mentioned, terms = set(), defaultdict(list), set()
+    used, mentioned, terms = defaultdict(set), defaultdict(list), set()
     schedule = events.Index()
     warnings = list({(r['line'], r['kind'], r['detail']): dict(r) for r in repairs}.values())
     repaired = defaultdict(set)
@@ -738,13 +865,33 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
     parts = list(claims.statements(segments, facts, lookup))
+    moves, dialogue, withheld = _counters(parts, segments, lookup, base)
+    questions = {parts[p][0] for p in dialogue}
+    changes = defaultdict(list)
+    readings = defaultdict(set)
+    moved_days = defaultdict(list)
+    for p, move in moves.items():
+        i, _, old = parts[p]
+        changes[i].append((old, move))
+        if isinstance(move.after, Day):
+            moved_days[i].append(move.after)
+        else:
+            for j in {i, move.proposal, move.answer}:
+                readings[j].update(move.after.keys(source=True))
+    # Keep timestamps and adjacency but do not index the exchange a second
+    # time as a rejection, cancellation, fresh offer or explicit revision.
+    for p in dialogue:
+        i, row, _ = parts[p]
+        parts[p] = i, dict(row, text=''), lookup('')
+        if refused.get(i-1) == i:
+            del refused[i-1]
     rejected_parts = rejected([s for _, s, _ in parts], [f for _, _, f in parts])
     reports = claims.rejected_reports(parts, rejected_parts)
     # A rejected quotation can share a timestamp with the actual correction.
     # Check the surviving statements separately; keep the whole row as evidence.
-    asides = {parts[p][0] for p in reports}
+    asides = {parts[p][0] for p in reports} | questions
     surviving = defaultdict(list)
-    if reports:
+    if asides:
         for p, (i, row, f) in enumerate(parts):
             if i in asides and p not in reports:
                 surviving[i].append((row['text'], f))
@@ -761,8 +908,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 continue
             corrections[i].append((i, text, part))
     obsolete = _obsolete(parts, segments, revisions, reports)
-    replacements = _replacements(parts, obsolete, reports)
-    old_days = _old_days(segments, facts)
+    replacements = _replacements(parts, obsolete, reports, moves, withheld)
+    old_days = _old_days(segments, facts, questions)
     names = None
     for line, original in enumerate(lines, 1):
         raw = original.strip()
@@ -782,7 +929,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             owner, body = split_owner(task[1])
         body = re.sub(r'^\d+[.)]\s+', '', body)
         written = lookup(body)
-        used.update(times)
+        for t in times:
+            used[t].add(plain)
         if not email:
             schedule.record(body, lookup)
         if written.numbers:
@@ -795,6 +943,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         near = {j for i in linked for j in range(max(0, i - 2), min(len(facts), i + 3))
                 if abs(j - i) <= 1 or abs(segments[j]['start_ms'] - segments[i]['start_ms']) <= 8000}
         nearby = {k for j in near for n in facts[j].numbers for k in n.keys(source=True)}
+        for j in linked:
+            nearby.update(readings.get(j, ()))
         if written.numbers and linked:
             scale_words = {word for i in linked for j in range(max(0, i-2), i+1) for word in facts[j].terms}
             scale_words.update(word for j in near for word in facts[j].terms)
@@ -864,6 +1014,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         # A range in the linked line outranks a partial repeat next door.
         if len(_dates(exact_days)) > 1:
             support = exact_days
+        elif linked & moved_days.keys():
+            support = support + [d for j in linked for d in moved_days.get(j, ())]
         dates_to_check = [d for d in written.days if d.when or d.problem or
                           not any(p.endswith(' ' + d.words.casefold()) and p in body.casefold() for p in roster)]
         if email and re.fullmatch(r'(?:thanks|thank you) for today[.!]?', body, re.I):
@@ -874,7 +1026,10 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         months = nearby_months(d for j in near for d in facts[j].days) if partial else set()
         missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial, months) if dates_to_check else ''
         past = history or _PAST.search(body) or claims.denied(body, written.numbers)
-        later = None if past else _changed(linked, written, facts, segments, corrections, revisions)
+        later = move = None
+        if not past:
+            move = next((m for i in linked for old, m in changes.get(i, ()) if m.matches(old, written)), None)
+            later = segments[move.answer] if move else _changed(linked, written, facts, segments, corrections, revisions)
         if not past and written.days and not later:
             for i in linked:
                 if i in old_days and not _missing_date(written.days, facts[i].days, set()):
@@ -890,7 +1045,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 if disputed:
                     break
         if later:
-            warn('changed_after', body, later)
+            warn('changed_after', body, later, **({'proposal': move.question} if move else {}))
         elif disputed:
             warn('value_rejected', body, disputed)
         elif (not past and len(written.numbers) == 1 and not re.search(r'\b(?:up to|at least|from|max|min|under|over)\b', body, re.I)
@@ -909,7 +1064,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                     break
         if missing:
             warn('date_not_in_line', missing)
-        if not task or not exact_days or missing or later or disputed or (unknown and source) or linked.intersection(refused):
+        if (not task or not exact_days or missing or later or disputed or (unknown and source)
+                or linked.intersection(refused) or linked & moved_days.keys()):
             continue
         due, problem = _deadline(exact_days, base)
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))
@@ -972,5 +1128,5 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
                                                  base, refused, schedule, obsolete, replacements,
-                                                 rejected_parts, reports)
+                                                 rejected_parts, reports, moves)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

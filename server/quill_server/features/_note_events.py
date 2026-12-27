@@ -47,17 +47,20 @@ _BREAK = re.compile(r'(?<=[.!?;])\s+|,?\s+(?:and|but)\s+', re.I)
 class Topic(NamedTuple):
     names: frozenset
     roles: frozenset
+    additional: bool = False
 
     def matches(self, other):
         # Shared scheduling verbs alone don't identify two named events.
         if self.roles and other.roles and self.roles.isdisjoint(other.roles):
             return False
+        if (self.additional or other.additional) and self.names != other.names:
+            return False  # a shared role or a shorter name cannot cover a second event
         if self.names and other.names:
             return self.names <= other.names or other.names <= self.names
-        return bool(self.roles & other.roles or self == other)
+        return bool(self.roles & other.roles or (self.names, self.roles) == (other.names, other.roles))
 
 
-def _topic(f):
+def topic_of(f):
     words = claims.subject(f) - _GENERIC
     roles = {_ROLES[w] for w in words if w in _ROLES}
     # Event nouns can also be search stopwords.
@@ -66,7 +69,7 @@ def _topic(f):
         roles.add('meet')
     if 'talk' in tokens:
         words.add('talk')
-    return Topic(frozenset(words - _ROLES.keys()), frozenset(roles))
+    return Topic(frozenset(words - _ROLES.keys()), frozenset(roles), bool(tokens & {'too', 'also'}))
 
 
 def clocks(f, *, shorthand=False):
@@ -77,7 +80,8 @@ def clocks(f, *, shorthand=False):
         if n.alternatives and money:
             continue  # a spoken group may be a price, not an hour and minutes
         key = next((k for k in n.readings if ':' in k), None)
-        if not key and shorthand and re.fullmatch(r'0?[1-9]|1[0-2]', n.key) and not n.display:
+        if (not key and shorthand and re.fullmatch(r'0?[1-9]|1[0-2]', n.key)
+                and (not n.display or 'works' in f.terms)):
             key = n.key + ':00'
         if key and int(key.partition(':')[0]) < 24:
             yield n._replace(key=key, alternatives=())
@@ -109,7 +113,7 @@ class Index:
             fact = lookup(clause)
             if not fact.days and not fact.numbers:
                 continue
-            topic = _topic(fact)
+            topic = topic_of(fact)
             self._remember(topic, (*fact.days, *clocks(fact, shorthand=True)))
 
     def _remember(self, topic, values):
@@ -143,7 +147,7 @@ class Slot(NamedTuple):
             no_add=bool(_REQUEST.match(row['text'])))
 
 
-def slots(parts, base):
+def slots(parts, base, moves):
     """Keep a short correction attached to its event. A distant change must name it."""
     active, last, blocked = {}, {}, set()
     repeats = defaultdict(list)
@@ -158,7 +162,7 @@ def slots(parts, base):
         cancel = _CANCEL.search(text)
         if not (days or times or cancel):
             continue
-        topic = _topic(f)
+        topic = topic_of(f)
         values = (*days, *times)
         replacement = False
         if len(values) == 2 and (not days or not times):
@@ -203,6 +207,9 @@ def slots(parts, base):
         if previous in active and active[previous].overlaps(values):
             repeats[i] = repeats.pop(previous, [])
             repeats[i].append(previous)
+        if i in moves:
+            blocked.update(repeats.pop(i, ()))
+            values = (moves[i].after,)
         active[i] = Slot(topic, values, replacement)
         for name in topic.names or {''}:
             last[name, ''] = i
