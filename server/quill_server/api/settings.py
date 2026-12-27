@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/v1/settings", tags=["settings"], dependencies=[D
 
 @router.get("")
 def all_settings(state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"settings": state.settings.all()}
+    return {"settings": state.settings.all(), "auto_notes": state.config.auto_notes and state.config.llm_enabled}
 
 
 @router.get("/{key}")
