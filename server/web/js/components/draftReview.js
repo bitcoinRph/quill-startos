@@ -143,7 +143,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   }
 
   function excerpt(row, pieces) {
-    const box = h('div', { class: 'review-source', role: 'region', 'aria-label': `Source for line ${row.number}` })
+    const box = h('div', { class: 'review-excerpt', role: 'region', 'aria-label': `Source for line ${row.number}` })
     const names = new Set()
     for (const s of pieces) {
       for (const word of nameOf(s).match(/\p{L}+/gu) || []) names.add(word.toLowerCase())
@@ -159,8 +159,9 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       const words = h('div', null, s.text)
       highlight(who, names)
       highlight(words, names)
-      box.append(h('div', null, h('div', { class: 'row small' }, h('span', { class: 'mono' }, fmtClock(s.start_ms)),
-        who, i === 0 && playAt(s.start_ms)), words))
+      const time = h('span', { class: 'mono' }, fmtClock(s.start_ms))
+      box.append(h('div', { class: i === 0 && 'review-source' },
+        h('div', { class: 'row small' }, time, who, i === 0 && playAt(s.start_ms)), words))
     }
     return box
   }
@@ -182,7 +183,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const data = segments()
     const index = row.link != null && time === row.link ? row.following.source
       : data.findIndex(s => Math.floor(s.start_ms / 1000) === time / 1000)
-    const pieces = index < 0 ? [] : data.slice(index, index + 3).filter((_, i) => !draft.hidden_turns?.includes(index + i))
+    // Unlike the automatic preview, the requested transcript includes every turn.
+    const pieces = index < 0 ? [] : data.slice(index, index + 3)
     opened = { row, time, pieces }
     cursor = row.number
     row.claim.setAttribute('aria-expanded', 'true')

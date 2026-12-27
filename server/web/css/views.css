@@ -101,11 +101,11 @@
 .review-context { margin: 3px 12px 6px; line-height: 1.45; }
 .review-reason { padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface-2); color: var(--muted); }
 .needs-check .review-reason { background: var(--warn-soft); color: var(--warn); }
-.review-source, .review-left { background: var(--surface-2); border-radius: var(--r-sm); margin: 8px 0; padding: 8px 12px; }
-.review-source { border-inline-start: 3px solid var(--accent); }
-.review-source > div, .review-left article { padding-block: 8px; }
-.review-source > div + div, .review-left article { border-top: 1px solid var(--border); }
-.review-source .row, .review-left .row { color: var(--muted); margin-bottom: 3px; }
+.review-excerpt, .review-left { background: var(--surface-2); border-radius: var(--r-sm); margin: 8px 0; padding: 8px 12px; }
+.review-source { border-inline-start: 3px solid var(--accent); margin-inline-start: -12px; padding-inline-start: 9px; }
+.review-excerpt > div, .review-left article { padding-block: 8px; }
+.review-excerpt > div + div, .review-left article { border-top: 1px solid var(--border); }
+.review-excerpt .row, .review-left .row { color: var(--muted); margin-bottom: 3px; }
 .review-source .btn { margin-left: auto; }
 .draft-review mark { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; border-radius: 3px; }
 .review-form textarea { font-size: 16px; }
