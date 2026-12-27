@@ -442,6 +442,8 @@ def _read_date(m, base):
         t = (m['weeks'] or 'two').lower().replace('-', ' ')
         weeks = int(t) if t.isdigit() else _WEEKS[t]
         days = (_WEEK[m['target'].lower()] - base.weekday()) % 7 if m['target'] else int(m['anchor'].lower() == 'tomorrow')
+        if m['target'] and not days:
+            return Day(words, None, base.weekday())  # the count could start today or next week
         return Day(words, base + timedelta(weeks=weeks, days=days))
     if m['partial']:
         return Day(words, None, ordinal=next(iter(ordinals(words))))

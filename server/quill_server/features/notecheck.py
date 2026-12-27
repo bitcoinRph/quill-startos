@@ -360,6 +360,15 @@ def _same(before, after):
     return not set(events._keys(before, spoken=True)).isdisjoint(events._keys(after, spoken=False))
 
 
+def _reports_change(source, written, value):
+    """Only the old value is retired in 'up/down from X to Y'."""
+    if len(written.numbers) != 2 or not written.numbers[0].endpoint:
+        return False
+    old, new = written.numbers
+    return any(a.endpoint and not b.endpoint and value in a.readings and _same(a, old) and _same(b, new)
+               for a, b in zip(source.numbers, source.numbers[1:]))
+
+
 _UNIT = re.compile(r'\s+(minute|hour|day|week)s?\b', re.I)
 _NEXT_WORD = re.compile(r'\s+(\w+)')
 
@@ -492,14 +501,15 @@ def _counters(parts, segments, lookup, base):
                and '?' not in rows[j]['text']):
             j += 1
         k = j+1
+        reply_turn = parts[i+1][0]
         text = rows[j]['text'].strip()
         if text.endswith('?'):
             text = re.split(r'(?<!\d)[,:;—–]|[,:;—–](?!\d| \d{4}\b)', text)[-1].strip()
         elif (_scheduled(before) or not claims.OBJECTION.search(rows[i+1]['text'])
-              or accepting(segments[parts[i+1][0]]['text'])):
+              or accepting(segments[reply_turn]['text'])):
             continue
-        elif j == i+1 and not parts[j][2].values - old.values:
-            withheld[i] = parts[j][0]  # standalone rejection, not a negotiation
+        elif parts[j][0] == reply_turn and not lookup(segments[reply_turn]['text']).values - old.values:
+            withheld[i] = reply_turn  # one reply without a counteroffer, even across sentences
             continue
         fact = lookup(text)
         if not (fact.days or fact.numbers) or claims.instructions(rows[j]['text']) or k < len(parts) and parts[k][0] == parts[j][0]:
@@ -969,6 +979,11 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         if refused.get(i-1) == i:
             del refused[i-1]
     rejected_parts = rejected([s for _, s, _ in parts], [f for _, _, f in parts])
+    # A bare “No.” can precede assent. A counterprice or date stands on its own.
+    for p, q in list(rejected_parts.items()):
+        i, _, reply = parts[q]
+        if parts[p][0] != i and not (reply.numbers or reply.days) and accepting(segments[i]['text']):
+            del rejected_parts[p]
     reports = claims.rejected_reports(parts, rejected_parts)
     # A rejected quotation can share a timestamp with the actual correction.
     # Check the surviving statements separately; keep the whole row as evidence.
@@ -1116,7 +1131,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         if not past and not later and written.values and linked:
             active = {v for k in linked for v in facts[k].values if v not in obsolete.get(k, ())}
             disputed = next((segments[obsolete[i][v]] for i in sorted(near)
-                             for v in written.values.intersection(obsolete.get(i, ())) if i in linked or v not in active), None)
+                             for v in written.values.intersection(obsolete.get(i, ())) if i in linked or v not in active
+                             if not (obsolete[i][v] == i and _reports_change(facts[i], written, v))), None)
         if later:
             warn('changed_after', body, later, **({'proposal': move.question} if move else {}))
         elif disputed:

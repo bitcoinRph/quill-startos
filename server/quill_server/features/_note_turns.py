@@ -16,7 +16,10 @@ _YES = re.compile(r"\b(?:yes|sure|okay|ok|absolutely|of course|fine|sounds good|
                   r"that works|let['’]s do (?:it|that)|perfect|right|deal|exactly|great)\b", re.I)
 _ANSWER = re.compile(r"^(?:yes|no|let['’]s do it|we (?:should|will|can)|go with that|wait|do it)[.! ]*$", re.I)
 _UNCLEAR = re.compile(r"\b(?:maybe|not sure|don['’]t know|haven['’]t decided|depends|undecided|perhaps)\b", re.I)
-_NEGATIVE = re.compile(r"^(?:nope\b|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
+_NEGATION = re.compile(r"\b(?:no|nope|not|never|cannot|\w+n['’]t)\b", re.I)
+_PROCEED = re.compile(r"\b(?:go ahead|book it)\b", re.I)
+_NEGATIVE = re.compile(r"^(?:no\b(?!\s+(?:problem|worries|trouble|bother|rush|hurry|objection|issue|doubt|later than)\b)|"
+                       r"nope\b|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
                        r"cancel (?:it|that)|please don['’]t|we won['’]t)|"
                        r"\b(?:no longer|off the table|not approved|rejected|withdrawn|just kidding|joking|only kidding)\b", re.I)
 _CHAT = re.compile(r"\b(?:(?:hear|see) (?:me|us|my|the screen)|sound check|mic(?:rophone)? check|test(?:ing)? the mic|"
@@ -209,7 +212,9 @@ def settled(linked, rows, facts, terms):
 
 
 def accepting(text):
-    return _YES.search(text) or _TAKE.search(text) or duty(text)
+    return any(not _NEGATION.search(clause) and
+               (_YES.search(clause) or _TAKE.search(clause) or duty(clause) or _PROCEED.search(clause))
+               for clause in re.split(r'[,.;!?]', text))
 
 
 def rejected(rows, facts):
