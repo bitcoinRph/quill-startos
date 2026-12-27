@@ -138,6 +138,13 @@ class BrowserBoundary:
                     token = request.query_params.get('token') or token
                 if not self.state.auth.check_token(token):
                     if socket:
+                        # A pre-upgrade refusal reaches browser JS as 1006, just
+                        # like a network drop. For PCM v2 return only a close
+                        # frame. Never dispatch, inspect cookies or read audio.
+                        if live.PCM_V2 in scope.get('subprotocols', []):
+                            if (await receive())['type'] != 'websocket.connect':
+                                return
+                            await send({'type': 'websocket.accept', 'subprotocol': live.PCM_V2})
                         await send({'type': 'websocket.close', 'code': 4403})
                     else:
                         await error_response(403, 'forbidden', 'Open Quill to make changes.')(scope, receive, send)

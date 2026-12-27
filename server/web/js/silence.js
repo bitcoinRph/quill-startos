@@ -6,12 +6,18 @@ const MIC_ACTIVITY = 0.01
 const FRAME_MS = 100
 const MISSING = 'Quill hears your mic but not the other side. Check that you’re sharing sound from the call.'
 const NO_MIC = 'Quill hears the call but not your microphone. Check that your mic is on.'
-const QUIET = 'No sound for 15 minutes. Quill is still recording. Check your sound or press Stop.'
+function quietWarning(ms) {
+  const total = Math.floor(ms / 60000)
+  const hours = Math.floor(total / 60), minutes = total % 60
+  const duration = [hours && `${hours} hour${hours === 1 ? '' : 's'}`,
+    minutes && `${minutes} minute${minutes === 1 ? '' : 's'}`].filter(Boolean).join(' ')
+  return `No sound for ${duration}. Quill is still recording. Check your sound or press Stop.`
+}
 
 export function warningTitle(warning) {
   if (warning === MISSING) return 'No sound from the other side'
   if (warning === NO_MIC) return 'No sound from your microphone'
-  if (warning === QUIET) return 'No sound for 15 minutes'
+  if (warning?.startsWith('No sound for ')) return warning.split('.')[0]
   return ''
 }
 
@@ -60,7 +66,7 @@ export class SilenceWatch {
 
   get warning() {
     if (!Number.isFinite(this.now)) return ''
-    if (this.quietMs >= 900_000) return QUIET
+    if (this.quietMs >= 900_000) return quietWarning(this.quietMs)
     if (!Number.isFinite(this.time.system) || !Number.isFinite(this.time.mic)) return ''
     // Digital mute is clear quickly. Give a listener with faint room noise
     // longer before suggesting a mic check.

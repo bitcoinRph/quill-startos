@@ -12,6 +12,7 @@ export function render(root, route, app) {
         ? 'Quill cannot save this call until you sign in. This tab holds up to 10 minutes of sound. Keep it open.'
         : recorder.paused ? 'Recording is paused. Sign in to resume.'
           : 'Sign in again to see this call. It is still being recorded.'
+      if (recorder.addressError) text = `This address cannot record. ${recorder.addressError} Sign in here to download unsaved sound.`
       if ([...recorder.queues.values()].some(q => q.full)) text += ' This tab is full. Quill is losing sound.'
       else if (recorder.tracks.some(t => !t.active || t.stalled)) text += ' Some sound is missing. Check your microphone and sound sharing.'
     } else if (recorder.phase === 'unsaved' || recorder.phase === 'stopping') {

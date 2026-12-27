@@ -193,7 +193,7 @@ function buildShell() {
 }
 
 function updateRecPills() {
-  const label = recorder.active ? recorder.soundLabel : ''
+  const label = recorder.active ? recorder.label : ''
   const time = fmtClock(recorder.elapsedMs())
   const timer = document.querySelector('.rec-bar .timer')
   if (timer) timer.textContent = time
@@ -278,7 +278,7 @@ recorder.addEventListener('change', () => {
     }
   }
   fill(saveWarning, recorder.notice, h('div', { class: 'row' },
-    !recorder.serverDone ? h('button', { class: 'btn sm', type: 'button', onclick: retry }, 'Try again') : null,
+    !recorder.serverDone && !recorder.addressError ? h('button', { class: 'btn sm', type: 'button', onclick: retry }, 'Try again') : null,
     recorder.queueBytes ? h('button', { class: 'btn sm', type: 'button', onclick: () => recorder.download() }, 'Download the unsaved audio') : null,
     h('button', { class: 'btn sm', type: 'button', onclick: discard }, 'Discard')))
 })

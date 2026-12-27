@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 from typing import Annotated, Any, AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -109,9 +110,13 @@ def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depe
         row = state.meetings.continue_browser(body.continued_from, body.recorder, body.title, fallback)
     else:
         row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    view = meeting_view(state, row)
     if body.source == 'browser':
         state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
-    return meeting_view(state, row)
+        public = urlsplit(state.config.public_url)
+        if public.scheme in ('http', 'https') and public.hostname and public.username is None:
+            view['recording_address'] = f'{public.scheme}://{public.netloc}'
+    return view
 
 
 @authed.get("/{meeting_id}")

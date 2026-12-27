@@ -55,7 +55,8 @@ export function watchRecorderAlerts(recorder) {
   }
   recorder.addEventListener('change', () => {
     const next = recorder.phase === 'recording' ? warningTitle(recorder.warning) : ''
-    const changed = next !== warning
+    // The elapsed time changes each minute, but it is the same silence.
+    const changed = next !== warning && !(next.startsWith('No sound for ') && warning.startsWith('No sound for '))
     warning = next
     paintTitle()
     if (changed || recorder.paused) {

@@ -203,16 +203,17 @@ function recorderPanel(panel) {
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.soundLabel
+    const label = recorder.label
     const bad = label !== 'Recording'
     els.pause.disabled = els.mark.disabled = els.stop.disabled = recorder.phase !== 'recording'
     els.stop.hidden = recorder.phase === 'unsaved'
     fill(els.pause, icon(recorder.paused ? 'play' : 'pause'), recorder.paused ? 'Resume' : 'Pause')
     clear(els.status).append(h('span', { class: `dot ${bad ? '' : 'pulse'}`, style: `color:var(${bad ? '--warn' : '--danger'})` }), label)
     clear(els.notice)
-    if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound. Keep it open.'))
+    if (recorder.addressError) els.notice.append(notice('warn', `${recorder.addressError} This tab holds up to 10 minutes. Press Stop to download the unsaved sound.`))
+    else if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
-    if (label === 'Waiting for call sound') {
+    if (label === 'Recording' && recorder.waitingForShare) {
       const retry = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
         retry.disabled = true
         try { await recorder.retryShare() }
