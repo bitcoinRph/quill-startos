@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..auth import COOKIE_NAME
 from ..errors import ApiError
-from ..live import LiveConnection
+from ..live import LiveConnection, LiveError
 
 router = APIRouter()
 PCM_V2 = "quill.pcm.v2"
@@ -53,11 +54,19 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
         await ws.close(code=4404 if exc.status == 404 else 4409)
         return
 
+    tag = next((s for s in ws.scope.get('subprotocols', []) if re.fullmatch(r'quill\.recorder\.[a-f0-9]{32}', s)), None)
+    try:
+        conn = LiveConnection(session, send, replay=replay, batch=True, run_id=tag if replay else None)
+    except LiveError as exc:
+        await send({'type': 'error', 'code': exc.code, 'message': exc.message})
+        await ws.close(code=4403)
+        return
     sub = state.bus.subscribe(session.id)
-    conn = LiveConnection(session, send, replay=replay, batch=True)
 
     async def forward() -> None:
         while (event := await sub.get()) is not None:
+            if conn not in session.connections:
+                return
             if cookie_socket and not state.auth.valid_cookie(cookie) and event['type'] != 'status':
                 continue  # audio delivery outlives read access, private text does not
             if event["type"] in ("segment", "status", "highlight", "partial"):

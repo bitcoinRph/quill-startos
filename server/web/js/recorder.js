@@ -370,7 +370,8 @@ class Recorder extends EventTarget {
     this.change()
     if (this.continuing) return this.createContinuation()
     this.lastReply = this.lastPing = performance.now()
-    const ws = new WebSocket(liveUrl(this.meetingId), 'quill.pcm.v2')
+    this.run.id ??= crypto.randomUUID().replaceAll('-', '')
+    const ws = new WebSocket(liveUrl(this.meetingId), ['quill.pcm.v2', `quill.recorder.${this.run.id}`])
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     const begin = (stored) => {
@@ -432,6 +433,14 @@ class Recorder extends EventTarget {
         this.emit('status', msg)
         if (['processing', 'ready', 'failed'].includes(msg.status)) this.closed(msg)
       } else if (msg.type === 'error') {
+        if (msg.code === 'recorder_busy') {
+          this.disconnect()
+          this.serverDone = true
+          this.notice = msg.message
+          this.emit('incident', { title: 'Another recorder is active', message: this.notice })
+          this.stop()
+          return
+        }
         if (msg.code === 'meeting_closed') return this.closed(msg)
         this.notice = msg.message || 'The server reported an error.'
         this.change()

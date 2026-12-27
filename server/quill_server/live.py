@@ -510,6 +510,19 @@ class LiveMeeting:
             self.publish_status()
 
     def attach(self, conn: "LiveConnection") -> None:
+        if self.browser or conn.replay:
+            # A run tag is not authorization: the socket has already passed
+            # the normal auth checks. Keep it through drops and restarts.
+            db = self.hub.meetings.db
+            busy = LiveError('recorder_busy', 'This call is already being recorded on another device.')
+            if self.connections and (not conn.run_id or any(c.run_id != conn.run_id for c in self.connections)):
+                raise busy
+            with db.transaction():
+                owner = db.scalar('SELECT run_id FROM browser_recorders WHERE meeting_id=?', (self.id,))
+                if owner and owner != conn.run_id:
+                    raise busy
+                if not owner and conn.run_id:
+                    db.execute('INSERT INTO browser_recorders VALUES (?, ?)', (self.id, conn.run_id))
         if conn.replay:
             # A black-holed socket can deliver its old messages much later.
             # Only the replacement may append, re-register, pause or stop.
@@ -699,8 +712,10 @@ class TrackWrites:
 class LiveConnection:
     """One WebSocket client's protocol state; transport-agnostic for testing."""
 
-    def __init__(self, meeting: LiveMeeting, send: SendJson, *, replay: bool = False, batch: bool = False) -> None:
+    def __init__(self, meeting: LiveMeeting, send: SendJson, *, replay: bool = False,
+                 batch: bool = False, run_id: str | None = None) -> None:
         self.meeting = meeting
+        self.run_id = run_id
         self.replay = replay
         self.batch = batch
         self.descriptions: dict[str, dict[str, Any]] = {}
@@ -852,6 +867,12 @@ class LiveHub:
         self.worker = worker
         self.sessions: dict[str, LiveMeeting] = {}
         self.waiting: dict[str, asyncio.TimerHandle] = {}
+        meetings.db.apply('browser_recorders_001', '''
+            CREATE TABLE browser_recorders (
+                meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+                run_id TEXT NOT NULL
+            );
+        ''')
         # The speakers feature sets this (it is a plugin: core never imports it).
         self.voices: VoiceTagger | None = None
         # Queues a pass over a meeting's saved audio (the job runner's; set by AppState).
