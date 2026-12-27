@@ -40,9 +40,11 @@ class Recorder extends EventTarget {
     this.levels = {}
     this.tracks = [] // {track_id, kind, speaker, label, sample_rate, active}
     this.conn = 'closed' // closed | connecting | open | reconnecting
+    this.addressError = ''
     this.attempt = 0
     this.notes = ''
     this.notice = ''
+    this.writeWarning = ''
     this.startedAt = null
     this.endedAt = null
     this.origin = 0
@@ -66,7 +68,7 @@ class Recorder extends EventTarget {
   }
 
   get active() { return this.phase !== 'idle' }
-  get sending() { return !this.serverDone && ['recording', 'stopping'].includes(this.phase) }
+  get sending() { return !this.serverDone && !this.addressError && ['recording', 'stopping'].includes(this.phase) }
   get queueBytes() { return [...this.queues.values()].reduce((n, q) => n + q.bytes, 0) }
   get secondsLeft() { return Math.ceil(Math.max(0, ...[...this.queues.values()].map(q => q.bytes)) / 32000) }
   get tail() { return this.secondsLeft === 1 ? 'last second' : `last ${this.secondsLeft} seconds` }
@@ -79,6 +81,7 @@ class Recorder extends EventTarget {
     if (this.phase === 'stopping') return this.queueBytes ? `Saving the ${this.tail}` : 'Finishing the meeting'
     if (this.phase === 'unsaved') return 'Not saved'
     if (this.phase !== 'recording') return 'Starting'
+    if (this.addressError) return 'This address cannot record'
     if (this.paused) return 'Paused'
     if (this.conn !== 'open') return this.attempt ? `Reconnecting (attempt ${this.attempt})` : 'Connecting'
     const now = performance.now()
@@ -88,22 +91,15 @@ class Recorder extends EventTarget {
       const q = this.queue(t.track_id)
       if (q.lastAck == null || now - q.lastAck > 2000 || q.bytes > 64000) return 'Waiting for the server to save audio'
     }
+    // ACKs prove delivery, not sound. Only a new share resets heard.
+    if (live.some(t => t.track_id === 'system' && !t.heard)) return 'Waiting for call sound'
     return 'Recording'
   }
-  // ACKs prove delivery, not sound. Check the selected source, not the
-  // microphone on its own when the person asked for the other side too.
-  get soundLabel() {
-    const label = this.label
-    if (label !== 'Recording') return label
-    const id = this.mode === 'mic' ? 'mic' : 'system'
-    const track = this.tracks.find(t => t.track_id === id)
-    if (!track?.active || !track.heard || performance.now() - track.heard > 3000) {
-      return id === 'mic' ? 'Waiting for mic sound' : 'Waiting for call sound'
-    }
-    return label
-  }
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })) }
-  change() { this.emit('change') }
+  change() {
+    this.run.label = this.label
+    this.emit('change')
+  }
 
   async start({ title, mode }) {
     if (this.active) throw new Error('A recording is already running.')
@@ -131,6 +127,7 @@ class Recorder extends EventTarget {
       if (display) this.tracks.push({ track_id: 'system', kind: 'system', speaker: 'them', label: 'Them', sample_rate: 16000, active: true, stream: new MediaStream(display.getAudioTracks()) })
 
       const meeting = await api.post('/meetings', { title, source: 'browser' })
+      this.run.address = meeting.recording_address
       this.defaultTitle = !title.trim()
       this.title = meeting.title || title
       this.meetingId = meeting.id
@@ -296,7 +293,10 @@ class Recorder extends EventTarget {
     if (t) {
       t.lastFrame = performance.now()
       t.received = true
-      if (rms > 0) t.heard = t.lastFrame
+      if (!t.heard && rms > 0) {
+        t.heard = true
+        if (id === 'system') this.change()
+      }
       if (t.stalled) {
         const q = this.queue(id)
         q.nextMs = Math.max(q.nextMs, this.elapsedMs() - pcm.byteLength / 32)
@@ -365,6 +365,17 @@ class Recorder extends EventTarget {
     for (const q of this.queues.values()) q.pump(this.ws)
   }
 
+  confirm(q, samples) {
+    const advanced = samples > q.confirmed
+    if (!q.ack(samples, this.lastReply)) return false
+    if (advanced && this.writeWarning) {
+      if (this.notice === this.writeWarning) this.notice = ''
+      this.writeWarning = ''
+      this.change()
+    }
+    return true
+  }
+
   connect() {
     if (!this.sending || this.creating) return
     this.disconnect()
@@ -382,7 +393,7 @@ class Recorder extends EventTarget {
         for (const [id, q] of this.queues) {
           const samples = stored[id] ?? 0
           if (samples < q.confirmed) this.notice = 'The server lost some saved sound. Quill is sending what this tab still has.'
-          q.ack(samples, performance.now())
+          this.confirm(q, samples)
         }
       }
       for (const t of this.tracks) this.describe(t)
@@ -415,7 +426,7 @@ class Recorder extends EventTarget {
       }
       if (msg.type === 'ack') {
         const q = this.queues.get(msg.track_id)
-        if (q?.ack(msg.samples, this.lastReply)) {
+        if (q && this.confirm(q, msg.samples)) {
           this.attempt = 0
           this.progress = this.lastReply
           if (q.full && q.bytes <= 599 * 32000) {
@@ -449,11 +460,18 @@ class Recorder extends EventTarget {
         }
         if (msg.code === 'meeting_closed') return this.closed(msg)
         this.notice = msg.message || 'The server reported an error.'
+        if (msg.code === 'write_failed') this.writeWarning = this.notice
         this.change()
       }
     }
     ws.onclose = (e) => {
       if (this.ws !== ws) return
+      if (e.code === 4403) {
+        this.disconnect()
+        this.addressError = this.run.address ? `Open Quill at ${this.run.address}.` : 'Check the address for Quill.'
+        this.change()
+        return
+      }
       if (e.code === 4409 || e.code === 4404) return this.closed({})
       this.scheduleReconnect()
     }
@@ -496,10 +514,7 @@ class Recorder extends EventTarget {
       this.pump()
       if (now - this.lastPing >= 4000) { this.lastPing = now; this.sendJSON({ type: 'ping' }) }
     }
-    if (this.run.label !== this.soundLabel) {
-      this.run.label = this.soundLabel
-      this.change()
-    }
+    if (this.run.label !== this.label) this.change()
   }
 
   closed(msg) {
@@ -558,7 +573,6 @@ class Recorder extends EventTarget {
       } else this.pauseBoundary(t, on ? null : this.elapsedMs())
       this.levels[t.track_id] = 0
       t.received = false
-      t.heard = null
       t.lastFrame = performance.now()
     }
     this.emit('level')
@@ -653,7 +667,7 @@ class Recorder extends EventTarget {
     await this.teardownCapture()
     this.progress = performance.now()
     if (this.conn !== 'open') this.connect()
-    while (!this.serverDone && performance.now() - this.progress < 15000) {
+    while (this.sending && performance.now() - this.progress < 15000) {
       if (!this.queueBytes && !this.stopSent && this.conn === 'open') {
         for (const t of this.tracks) this.sendJSON({ type: 'track_end', track_id: t.track_id })
         if (this.notes) this.sendJSON({ type: 'note', markdown: this.notes })
@@ -663,12 +677,15 @@ class Recorder extends EventTarget {
     }
     this.disconnect()
     const id = this.meetingId
-    const message = this.stopReason === 'quiet' ? stopMessage(this.serverStatus) : this.stopReason
-    if (message) this.emit('autostop', { id, message })
+    if (this.stopReason) {
+      const result = stopMessage(this.queueBytes ? null : this.serverStatus)
+      this.emit('autostop', { id, message: `${this.stopReason} ${result}` })
+    }
     this.stopReason = ''
     if (!this.serverDone || this.queueBytes) {
       this.phase = 'unsaved'
-      if (this.serverDone) this.notice = `The meeting ended. The ${this.tail} of sound is still in this tab only. Download it before you leave.`
+      if (this.addressError) this.notice = `This address cannot record. ${this.addressError} Download any unsaved sound before leaving.`
+      else if (this.serverDone) this.notice = `The meeting ended. The ${this.tail} of sound is still in this tab only. Download it before you leave.`
       else if (this.queueBytes) this.notice = `Quill could not confirm the ${this.tail}. Keep this tab open to save the sound.`
       else this.notice = 'Sound was saved, but Quill could not confirm the meeting ended.'
       this.change()

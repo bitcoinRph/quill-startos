@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 from typing import Annotated, Any, AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -109,9 +110,13 @@ def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depe
         row = state.meetings.continue_browser(body.continued_from, body.recorder, body.title, fallback)
     else:
         row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    view = meeting_view(state, row)
     if body.source == 'browser':
         state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
-    return meeting_view(state, row)
+        public = urlsplit(state.config.public_url)
+        if public.scheme in ('http', 'https') and public.hostname and public.username is None:
+            view['recording_address'] = f'{public.scheme}://{public.netloc}'
+    return view
 
 
 @authed.get("/{meeting_id}")
@@ -254,6 +259,8 @@ async def meeting_events(
             yield {"event": "status", "data": json.dumps({"type": "status", "status": current["status"], "lag_ms": 0})}
             replay = state.meetings.segments(row["id"], since_seq=sent, by_seq=True, with_words=False)
             for seg in replay if last is not None else []:
+                if cookie_stream and not signed_in(request):
+                    return
                 sent = seg["seq"]
                 yield _sse_segment(seg)
             while True:
@@ -303,6 +310,12 @@ def get_draft(meeting_id: str, request: Request, response: Response, state: AppS
         job = state.notes.job_status(mid)
         auto = state.config.auto_notes and state.config.llm_enabled
         return {'draft': state.meetings.note_draft(mid), 'auto_notes': auto, **job}
+
+
+@authed.post('/{meeting_id}/notes/draft/left-out', dependencies=[Depends(require_session)])
+def more_left_out(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'items': state.meetings.more_omissions(meeting_id, body.version, body.markdown)}
 
 
 @authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])

@@ -25,7 +25,7 @@ from .config import Config
 from .errors import ApiError, conflict
 from .meetings import MeetingService
 from .models import ModelManager
-from .storage import WavWriter, next_segment_file
+from .storage import PIECE_FRAMES, WavWriter, next_segment_file
 from .util import parse_iso, slug, utcnow
 
 log = logging.getLogger("quill.live")
@@ -230,19 +230,30 @@ class LiveMeeting:
         track = self.active.get(track_id)
         if track is None:
             raise LiveError("unknown_track", f"track {track_id!r} is not registered")
+        usable = pcm[: len(pcm) - len(pcm) % 2]
+        if not usable:
+            return
+        start = at_ms
+        if track.wav.frames and track.wav.frames + len(usable) // 2 > PIECE_FRAMES:
+            # Rotate between batches. Pending recognition still references the
+            # old track and its original clock; the next cutter starts at zero.
+            start = self._segment_info(track)['end_offset_ms']
+            self.end_track(track_id)
+            self.register_track({'track_id': track.id, 'kind': track.kind, 'speaker': track.speaker,
+                                 'label': track.label, 'participant_id': track.participant_id}, track.owner)
+            track = self.active[track_id]
+            if at_ms is not None:
+                track.first = self.stored[track_id]
         if track.offset_ms is None:
             if self.t0 is None:
                 self.t0 = time.monotonic() - self.prior_end.get(track_id, 0) / 1000
                 self._start_maintenance()
-            track.offset_ms = max(self.prior_end.get(track_id, 0), self.clock_ms()) if at_ms is None else at_ms
+            track.offset_ms = max(self.prior_end.get(track_id, 0), self.clock_ms()) if start is None else start
             try:
                 self._persist(track)
             except Exception:
                 track.offset_ms = None  # retry the offset before writing any samples
                 raise
-        usable = pcm[: len(pcm) - len(pcm) % 2]
-        if not usable:
-            return
         if at_ms is None:
             track.wav.write(usable)
         else:

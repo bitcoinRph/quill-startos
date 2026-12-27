@@ -138,6 +138,13 @@ class BrowserBoundary:
                     token = request.query_params.get('token') or token
                 if not self.state.auth.check_token(token):
                     if socket:
+                        # A pre-upgrade refusal reaches browser JS as 1006, just
+                        # like a network drop. For PCM v2 return only a close
+                        # frame. Never dispatch, inspect cookies or read audio.
+                        if live.PCM_V2 in scope.get('subprotocols', []):
+                            if (await receive())['type'] != 'websocket.connect':
+                                return
+                            await send({'type': 'websocket.accept', 'subprotocol': live.PCM_V2})
                         await send({'type': 'websocket.close', 'code': 4403})
                     else:
                         await error_response(403, 'forbidden', 'Open Quill to make changes.')(scope, receive, send)
@@ -151,10 +158,10 @@ class BrowserBoundary:
         async def renew(message: Message) -> None:
             if (message['type'] == 'http.response.start' and 200 <= message['status'] < 300
                     and not bearer_token(request) and same_origin(request, self.state.config.public_url)):
-                age = self.state.auth.cookie_age(request.cookies.get(COOKIE_NAME))
-                if age is not None and (age >= 86400 or getattr(request.state, 'recording_start', False)):
+                session = self.state.auth.session(request.cookies.get(COOKIE_NAME))
+                if session and (session.cookie_age >= 86400 or getattr(request.state, 'recording_start', False)):
                     cookie = Response()
-                    system.set_session(request, cookie, self.state)
+                    system.set_session(request, cookie, self.state.auth.issue_cookie(session))
                     message['headers'] = [*message.get('headers', []), (b'set-cookie', cookie.headers['set-cookie'].encode())]
             await send(message)
 

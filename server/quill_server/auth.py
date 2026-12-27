@@ -19,10 +19,17 @@ from .util import iso, new_id
 
 COOKIE_NAME = "quill_session"
 COOKIE_MAX_AGE = 30 * 24 * 3600
+SESSION_LIFETIME = 90 * 24 * 3600
 KEY_PREFIX = "qk_"
 LOGIN_ATTEMPTS = 10
 LOGIN_WINDOW_S = 300
 _TOUCH_INTERVAL_S = 60
+
+
+@dataclass(frozen=True)
+class Session:
+    number: str
+    cookie_age: float
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,13 @@ class Auth:
         # secret stays put. Neither the password nor its hash goes in a cookie.
         key = hmac.digest(config.session_secret.encode(), config.admin_password.encode(), 'sha256')
         self._signer = URLSafeTimedSerializer(key, salt="quill-session")
+        db.apply('admin_sessions_001', '''
+            CREATE TABLE admin_sessions (id TEXT PRIMARY KEY, expires REAL NOT NULL, generation BLOB NOT NULL);
+        ''')
+        # Remove old rows even if an earlier password is later restored.
+        self._generation = hmac.digest(key, b'quill-session-generation', 'sha256')
+        db.execute('DELETE FROM admin_sessions WHERE generation != ? OR expires <= ?',
+                   (self._generation, time.time()))
         self._touched: dict[str, float] = {}
 
     @property
@@ -81,22 +95,42 @@ class Auth:
             return False
         return hmac.compare_digest(candidate.encode(), self.config.admin_password.encode())
 
-    def issue_cookie(self) -> str:
-        return self._signer.dumps({"u": "admin"})
+    def issue_cookie(self, session: Session | None = None) -> str:
+        if session is None:  # only password login creates a session
+            number = secrets.token_hex(16)
+            now = time.time()
+            with self.db.transaction():
+                self.db.execute('DELETE FROM admin_sessions WHERE expires <= ?', (now,))
+                self.db.execute('INSERT INTO admin_sessions(id, expires, generation) VALUES (?, ?, ?)',
+                                (number, now + SESSION_LIFETIME, self._generation))
+        else:
+            number = session.number  # never recreate a row on a late renewal
+        return self._signer.dumps({'u': 'admin', 'sid': number})
 
     def valid_cookie(self, value: str | None) -> bool:
-        return self.cookie_age(value) is not None
+        return self.session(value) is not None
 
-    def cookie_age(self, value: str | None) -> float | None:
+    def session(self, value: str | None) -> Session | None:
         if not value or not self.signin_enabled:
             return None
         try:
             data, issued = self._signer.loads(value, max_age=COOKIE_MAX_AGE, return_timestamp=True)
-            if data.get('u') == 'admin':
-                return time.time() - issued.timestamp()
+            number = data.get('sid')
+            now = time.time()
+            if data.get('u') == 'admin' and number and self.db.scalar(
+                'SELECT 1 FROM admin_sessions WHERE id=? AND expires>?', (number, now)
+            ):
+                return Session(number, now - issued.timestamp())
         except (BadSignature, SignatureExpired):
             pass
         return None
+
+    def sign_out(self, value: str | None) -> bool:
+        session = self.session(value)
+        if not session:
+            return False
+        self.db.execute('DELETE FROM admin_sessions WHERE id=?', (session.number,))
+        return True
 
     # --- bearer tokens ---
 

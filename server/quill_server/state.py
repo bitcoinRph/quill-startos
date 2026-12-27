@@ -126,7 +126,8 @@ class AppState:
         self.worker.start()
         self.jobs.start()
         for row in self.db.query("SELECT id,created_at FROM meetings WHERE source='browser' AND status='scheduled'"):
-            self.hub.expect_browser(row['id'], row['created_at'])
+            with self.jobs.recovering(row['id']):
+                self.hub.expect_browser(row['id'], row['created_at'])
         loop = asyncio.get_running_loop()
         self._tasks.append(loop.create_task(housekeeping.retention_loop(self.config, self.meetings)))
         if self.config.asr_engine == "openai":

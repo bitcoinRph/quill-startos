@@ -73,6 +73,13 @@ tracks that connection registered; a meeting with no connected client for 5 minu
 over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track`, `bad_sample_rate`,
 `model_not_ready`, `unknown_track`, `bad_frame`, `frame_too_large`, `meeting_closed`.
 
+Quill starts a new WAV at or before six hours per track. Each piece uses the same call clock.
+On restart, Quill skips missing or empty pieces and leaves unknown files alone. If saved sound
+is lost, Quill marks the gap and keeps later words at their original times.
+Quill splits an old WAV that is too large for its header. It keeps the original in
+the meeting folder, so leave room for another copy. If a meeting cannot be repaired, Quill
+marks it incomplete, logs the meeting ID and moves on to the next one.
+
 ## Decisions and deviations
 
 - **IDs** are `not_`/`fol_`/`whe_` + 14 base62 characters (spec 5), jobs/keys/templates use `job_`/`key_`/`tpl_`.
@@ -84,6 +91,8 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 - **Auth**: `GET /api/v1/auth/me` (unauthenticated) tells the UI whether sign-in is enabled and whether the
   cookie is valid. `/api/v1/keys` accepts the admin cookie only. The login limiter (10 failures per 5 minutes) keys
   on the TCP peer address, so behind a reverse proxy all clients share one bucket.
+  A sign-in lasts at most 90 days. The 30-day cookie can renew, but signing out ends that session
+  and all copies of its cookie. An open recorder can still send sound, not read the call.
 - **Audio**: `GET .../audio/{track_id}?segment=N` serves one segment file; `X-Quill-Offset-Ms` is its start on the
   session clock. Tracks with several segments (a rejoin) are not mixed.
 - **Search** marks matches with `**bold**` in `snippet`.
