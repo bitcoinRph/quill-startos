@@ -167,7 +167,9 @@ class LiveMeeting:
         self._maintenance: asyncio.Task | None = None
         self._grace: asyncio.TimerHandle | None = None
         self._finalizer: asyncio.Task | None = None
-        self.browser = hub.meetings.require(meeting_id)["source"] == "browser"
+        row = hub.meetings.require(meeting_id)
+        self.browser = row["source"] == "browser"
+        self.replay_tails = json.loads(row['replay_tails'] or '{}')
         self.recovered = False
         self.stored = stored_samples(hub.meetings, meeting_id)
         self.prior_end = {t['id']: t['ended_offset_ms'] or 0 for t in hub.meetings.tracks(meeting_id)}
@@ -260,6 +262,12 @@ class LiveMeeting:
             await asyncio.to_thread(track.wav.checkpoint, usable, self.hub.config.db_path)
             first_write = not self.stored.get(track_id)
             self.stored[track_id] = (track.first or 0) + track.wav.frames
+            if track_id in self.replay_tails:
+                meetings = self.hub.meetings
+                with meetings.db.transaction():
+                    self._persist(track)
+                    meetings.advance_replay(self.replay_tails, track_id, self._segment_info(track))
+                    meetings.save_replay_tails(self.id, self.replay_tails)
             if first_write:
                 # A link alone doesn't prove any sound made it across.
                 self.hub.meetings.db.execute(
@@ -597,6 +605,10 @@ class LiveMeeting:
                 meetings.emit("meeting.ended", self.id)
             with meetings.db.transaction():
                 if self.browser:
+                    if self.replay_tails:
+                        for tid, tail in self.replay_tails.items():
+                            meetings.record_gap(self.id, {'track': tid, 'at_ms': tail['at_ms']})
+                        meetings.save_replay_tails(self.id, {})
                     meetings.db.execute(
                         "UPDATE meetings SET capture_end=?, capture_status=CASE WHEN ? THEN 'incomplete' "
                         "ELSE capture_status END WHERE id=?", ("expired" if expired else "stopped", expired, self.id)

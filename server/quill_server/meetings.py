@@ -124,6 +124,7 @@ class MeetingService:
                 following TEXT NOT NULL UNIQUE REFERENCES meetings(id) ON DELETE CASCADE
             );
         ''')
+        db.apply('replay_tails_001', 'ALTER TABLE meetings ADD COLUMN replay_tails TEXT;')
         self.bus = bus
         self.webhooks = webhooks
         self.folders = folders
@@ -207,18 +208,45 @@ class MeetingService:
             return row
 
     @staticmethod
-    def gaps(row: Row) -> list[Row]:
+    def gaps(row: Row, *, pending: bool = True) -> list[Row]:
+        """Disk coverage includes missing tails. Only permanent holes are public."""
         value = json.loads(row['capture_gap']) if row.get('capture_gap') else []
-        return [value] if isinstance(value, dict) else value  # older calls have one object
+        gaps = [value] if isinstance(value, dict) else value  # older calls have one object
+        if pending and row.get('replay_tails'):
+            for tid, tail in json.loads(row['replay_tails']).items():
+                gaps.append({'track': tid, 'at_ms': tail['at_ms']})
+            gaps.sort(key=lambda g: g['at_ms'])
+        return gaps
+
+    @staticmethod
+    def capture_status(row: Row) -> str | None:
+        if row['status'] == 'live' and row.get('replay_tails') and not row.get('capture_gap'):
+            return 'recovered'
+        return row['capture_status']
 
     def record_gap(self, mid: str, gap: Row) -> None:
         with self.db.transaction():
-            gaps = self.gaps(self.require(mid))
+            gaps = self.gaps(self.require(mid), pending=False)
             if gap not in gaps:
                 gaps.append(gap)
                 gaps.sort(key=lambda g: g['at_ms'])
                 self.db.execute("UPDATE meetings SET capture_gap=?,capture_status='incomplete' WHERE id=?",
                                 (json.dumps(gaps), mid))
+
+    @staticmethod
+    def advance_replay(tails: dict[str, Row], tid: str, piece: Row) -> None:
+        if piece['first_sample'] + piece['frames_written'] >= tails[tid]['confirmed']:
+            del tails[tid]
+        else:
+            # A whole file may be missing after a pause. The preceding
+            # piece's end then predates the start of the missing sound.
+            tails[tid]['at_ms'] = max(tails[tid]['at_ms'], piece['end_offset_ms'])
+
+    def save_replay_tails(self, mid: str, tails: dict[str, Row]) -> None:
+        # Keep the disk diagnosis separate from capture_gap until Stop.
+        self.db.execute("UPDATE meetings SET replay_tails=?, capture_status=CASE WHEN capture_gap IS NULL "
+                        "THEN ? ELSE 'incomplete' END WHERE id=?",
+                        (json.dumps(tails) if tails else None, 'incomplete' if tails else 'recovered', mid))
 
     def update(self, meeting_id: str, **fields: Any) -> Row:
         row = self.require(meeting_id)
@@ -384,7 +412,7 @@ class MeetingService:
             "ai_notes_source": row["ai_notes_source"],
             "engine": row["engine"],
             "model": row["model"],
-            "capture_status": row["capture_status"],
+            "capture_status": self.capture_status(row),
             "error": row["error"],
         }
         if row['source'] == 'browser':
@@ -393,7 +421,7 @@ class MeetingService:
                     out['continued_in'] = link['following']
                 else:
                     out['continued_from'] = link['previous']
-        if gaps := self.gaps(row):
+        if gaps := self.gaps(row, pending=False):
             out['capture_gaps'] = gaps
             out['capture_gap'] = gaps[0]
         if row.get("capture_end") == "expired":

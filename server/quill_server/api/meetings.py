@@ -242,7 +242,7 @@ def get_transcript(
         return Response(json.dumps(doc, ensure_ascii=False), media_type="application/json")
     text = transcripts.render_text(
         format, segs, title=row["title"], engine=row["engine"] or "", model=row["model"] or "",
-        capture_status=row["capture_status"],
+        capture_status=state.meetings.capture_status(row),
     )  # fmt: skip
     return Response(text, media_type=transcripts.CONTENT_TYPES[format])
 

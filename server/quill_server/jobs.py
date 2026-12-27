@@ -9,6 +9,7 @@ the recognizer thread is the real bottleneck anyway.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import contextmanager
 from typing import Any, Callable
@@ -200,7 +201,10 @@ class JobRunner:
         if directory.parent != self.config.sessions_dir.resolve():
             raise ValueError('invalid session directory')
         usable = False
+        resumable = meeting['source'] == 'browser' and self.resume_browser is not None
+        tails = json.loads(meeting['replay_tails'] or '{}')
         for track in self.meetings.tracks(mid):
+            tid = track['id']
             pieces = []
             logical = 0
             for seg in track['segments']:
@@ -217,12 +221,24 @@ class JobRunner:
                 saved = sum(p['frames_written'] for p in repaired)
                 logical = seg.get('first_sample', logical) + max(saved, seg['frames_written'])
                 if saved < seg['frames_written']:
-                    self.meetings.record_gap(mid, {'track': track['id'],
-                                                   'at_ms': seg['start_offset_ms'] + saved * 1000 // SAMPLE_RATE})
+                    at = seg['start_offset_ms'] + saved * 1000 // SAMPLE_RATE
+                    if resumable and seg is track['segments'][-1]:
+                        # The browser can still fill this suffix. Never lower the
+                        # confirmed cursor on a second crash during replay.
+                        confirmed = max(logical, tails.get(tid, {}).get('confirmed', 0))
+                        tails[tid] = {'confirmed': confirmed, 'at_ms': at}
+                    else:
+                        self.meetings.record_gap(mid, {'track': tid, 'at_ms': at})
                 pieces.extend(repaired)
             usable |= bool(pieces)
-            self.meetings.save_track_segments(mid, track['id'], pieces, 'complete',
-                                              max((s['end_offset_ms'] for s in pieces), default=0))
+            with self.db.transaction():
+                if tid in tails:
+                    # A checkpoint can reach the WAV before the database.
+                    if pieces:
+                        self.meetings.advance_replay(tails, tid, pieces[-1])
+                    self.meetings.save_replay_tails(mid, tails)
+                self.meetings.save_track_segments(mid, tid, pieces, 'complete',
+                                                  max((s['end_offset_ms'] for s in pieces), default=0))
         # Repair lengths before resuming: they are the deduplication cursors.
         self.db.execute("UPDATE meetings SET capture_status=COALESCE(capture_status,'recovered') WHERE id=?", (mid,))
         if meeting['source'] == 'browser' and self.resume_browser:
