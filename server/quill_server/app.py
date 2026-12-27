@@ -234,6 +234,39 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
         status = 400 if request.url.path.startswith(GRANOLA_PREFIXES) else 422
         return error_response(status, "bad_request" if status == 400 else "validation_error", message)
 
+    web = _web_dir(state.config)
+    files = None
+    if web is not None:
+        headers = web_security_headers(state.config.jitsi_domains)
+        digest = hashlib.sha256()
+        assets = {}
+        for path in sorted(web.rglob('*')):
+            relative = path.relative_to(web)
+            if path.suffix not in ('.html', '.js', '.css') or 'dev' in relative.parts or path.is_symlink():
+                continue
+            data = path.read_bytes()
+            digest.update(data)
+            if relative.parts[0] in ('js', 'css') and path.suffix in ('.js', '.css'):
+                assets[relative.as_posix()] = data
+        headers['X-Quill-UI'] = digest.hexdigest()
+        files = SpaFiles(directory=web, html=True, headers=headers)
+
+        # Serve the small public modules already read for this UI revision.
+        # Avoid a full API route scan and file thread-pool trips per import.
+        async def asset(request: Request) -> Response:
+            name = files.get_path(request.scope)
+            if name not in assets or 'range' in request.headers:
+                return await files.get_response(name, request.scope)
+            mime = 'text/javascript' if name.endswith('.js') else 'text/css'
+            response = Response(assets[name], media_type=mime, headers=headers)
+            response.headers['ETag'] = f'"{headers["X-Quill-UI"]}"'
+            if files.is_not_modified(response.headers, request.headers):
+                return Response(status_code=304, headers={**headers, 'ETag': response.headers['ETag']})
+            return response
+
+        for prefix in ('js', 'css'):
+            app.add_route(f'/{prefix}/{{asset:path}}', asset, methods=['GET', 'HEAD'])
+
     for module in (system, meetings, live, admin, imports, bot, openai_compat, granola, settings):
         app.include_router(module.router)
     for feature in state.feature_modules:
@@ -249,13 +282,9 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
     except ImportError as exc:
         log.info("bot page not available: %s", exc)
 
-    web = _web_dir(state.config)
-    if web is not None:
-        headers = web_security_headers(state.config.jitsi_domains)
-        digest = hashlib.sha256()
-        for path in sorted(web.rglob('*')):
-            if path.suffix in ('.html', '.js', '.css') and 'dev' not in path.relative_to(web).parts:
-                digest.update(path.read_bytes())
-        headers['X-Quill-UI'] = digest.hexdigest()
-        app.mount("/", SpaFiles(directory=web, html=True, headers=headers), name="web")
+    if files is not None:
+        app.mount("/", files, name="web")
+        # The UI mount follows every API router. Build their lazy dependency
+        # trees at startup, not on the event loop during the first page load.
+        app.url_path_for('web', path='index.html')
     return app

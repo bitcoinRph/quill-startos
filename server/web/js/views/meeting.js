@@ -43,6 +43,11 @@ export function render(root, route, app) {
   let notesGenError = null
   let connectionNotice = null
   const draftPath = `/meetings/${enc}/notes/draft`
+  // Fetch the two independent snapshots while building the panes. The draft
+  // is still applied only after the meeting opens and the view is current.
+  const meetingInfo = () => api.get(`/meetings/${enc}`, { query: { include: 'notes,tracks' } })
+  const opening = meetingInfo()
+  const initialDraft = api.get(draftPath).catch(() => null)
   const editor = createNotesArea('AI draft')
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200, autocomplete: 'off' })
   let draft = null
@@ -176,9 +181,9 @@ export function render(root, route, app) {
   })
 
   // ---------- loading
-  async function load({ keepNotes = false, transcript = false } = {}) {
+  async function load({ keepNotes = false, transcript = false, initial = false } = {}) {
     try {
-      const res = await api.get(`/meetings/${enc}`, { query: { include: 'notes,tracks' } })
+      const res = await (initial ? opening : meetingInfo())
       if (!alive) return
       m = res
       tracks = new Map(listOf(res.tracks).map((t) => [t.id ?? t.track_id, t]))
@@ -188,9 +193,16 @@ export function render(root, route, app) {
       paintHeader()
       if (!keepNotes) notesBox.set(m.user_notes_md)
       if (first || statusChanged) job = null
-      if (first || statusChanged || transcript) loadDraft(true)
+      if (first || statusChanged || transcript) loadDraft(true, initial ? initialDraft : null)
       paintAi()
-      if (first || statusChanged || transcript) { await loadTranscript(); paintAi() }
+      if (first || statusChanged || transcript) {
+        await loadTranscript()
+        // Don't detach an open review (and lose focus) as its sources arrive.
+        if (draft) {
+          updateSave()
+          paintAiHead()
+        } else paintAi()
+      }
       paintSpeakers()
       paintPlayer()
       if (first) {
@@ -454,11 +466,11 @@ export function render(root, route, app) {
     draftTimer = setTimeout(loadDraft, delay)
   }
 
-  async function loadDraft(refresh = false) {
+  async function loadDraft(refresh = false, pending = null) {
     if (!alive || (!generating && (notesBusy || (draft && !refresh)))) return
     const request = ++draftRequest
     try {
-      const res = await api.get(draftPath)
+      const res = (pending && await pending) || await api.get(draftPath)
       if (!alive || request !== draftRequest) return
       const last = job?.state
       job = res
@@ -492,7 +504,7 @@ export function render(root, route, app) {
     }
   }
 
-  function paintAi() {
+  function paintAiHead() {
     const ready = m.status === 'ready'
     const hasNotes = !!(m.ai_notes_md && m.ai_notes_md.trim())
     if (!sel2.length && templates.length) fill(sel2, templates.map(t => h('option', { value: t.id }, t.name)))
@@ -506,6 +518,11 @@ export function render(root, route, app) {
       aiHead.append(btn)
       if (hasNotes) aiHead.append(h('button', { class: 'btn ghost sm icon-btn', type: 'button', title: 'Copy notes', 'aria-label': 'Copy notes', onclick: () => copyText(m.ai_notes_md, 'Notes copied') }, icon('copy')))
     }
+    return { ready, hasNotes, statusOnly }
+  }
+
+  function paintAi() {
+    const { ready, hasNotes, statusOnly } = paintAiHead()
     fill(aiBody, notesGenError || '')
     progress.textContent = !ready && job?.state !== 'waiting' ? 'Notes come after the transcript.' : statusText()
     if (!notesGenError && (generating || !draft || job?.state === 'failed')) aiBody.append(progress)
@@ -655,8 +672,8 @@ export function render(root, route, app) {
     f: () => { select('transcript'); tp.search.focus() }, a: () => { select('ask'); chat.focus() },
   })
 
-  load()
-  api.get('/templates').then((r) => { templates = listOf(r, 'templates'); if (m) paintAi() }).catch(() => {})
+  load({ initial: true })
+  api.get('/templates').then((r) => { templates = listOf(r, 'templates'); if (m) paintAiHead() }).catch(() => {})
 
   return () => {
     alive = false

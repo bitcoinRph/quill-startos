@@ -399,3 +399,10 @@ dialog.drawer .chat { padding: 0; }
   body:has(.mpage .reading) { padding-bottom: env(safe-area-inset-bottom); }
   body:has(.reading) .bottomnav { display: none; }
 }
+@media print {
+  /* Let the notes flow across pages instead of printing one scroll window. */
+  body:has(.draft-review), .mpage:has(.draft-review), .mpage:has(.draft-review) :is(.mcols, .mcol, .mpanel) {
+    position: static; display: block; height: auto; overflow: visible;
+  }
+  .review-line { break-inside: avoid; }
+}

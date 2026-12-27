@@ -227,7 +227,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     row.claim.setAttribute('aria-expanded', 'true')
     row.el.classList.add('is-open')
     decorate(row)
-    fill(row.evidence, excerpt(row, pieces))
+    fill(evidence(row), excerpt(row, pieces))
     row.el.scrollIntoView({ block: 'start' })
   }
 
@@ -260,13 +260,23 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     undo.hidden = !deleted || readOnly
   }
 
+  // Most lines never need a source panel or a warning. Keep the claim and
+  // all its keyboard controls in the document; attach details only when used.
+  function evidence(row) {
+    if (!row.evidence) {
+      row.evidence = h('div')
+      row.el.append(row.evidence)
+    }
+    return row.evidence
+  }
+
   function context(row, warnings) {
     const info = row.raw === source[row.number - 1] && !draft.stale && following?.[row.number]
     row.following = info
     const anchor = info && transcript[info.source]
     row.link = anchor ? Math.floor(anchor.start_ms / 1000) * 1000 : null
     if (opened?.row === row) return opened.pieces
-    fill(row.evidence)
+    if (row.evidence) fill(row.evidence)
     if (!anchor || editing?.row === row || !transcript[info.source + info.spans.length]) return []
     const turns = transcript.slice(info.source + 1, info.source + 1 + info.spans.length)
     // An existing exchange mark already gives both quotations.
@@ -278,7 +288,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       const words = chars.slice(start, end).join('')
       return { ...s, text: (start ? '... ' : '') + words + (end < chars.length ? ' ...' : '') }
     })
-    row.evidence.append(h('div', { class: 'review-context small muted' }, h('div', null, 'Said right after'),
+    evidence(row).append(h('div', { class: 'review-context small muted' }, h('div', null, 'Said right after'),
       shown.map(s => h('div', null, h('strong', null, nameOf(s)), ': ', s.text))))
     return shown
   }
@@ -289,12 +299,13 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const done = active && checked.includes(info.key)
     const shown = context(row, active && !done ? info.items : [])
     row.el.classList.toggle('needs-check', !!active && !done)
-    row.reason.hidden = !active
     if (!active) {
       row.claim.removeAttribute('aria-describedby')
-      fill(row.reason)
+      row.reason?.remove()
       return
     }
+    if (!row.reason) row.reason = h('div', { id: `review-reason-${row.number}`, class: 'review-reason small' })
+    if (!row.reason.parentNode) row.main.after(row.reason)
     const label = done ? 'Checked' : 'Check this line'
     const control = button(done ? 'Check again' : 'It’s right, keep it', () => {
       checked = done ? checked.filter(k => k !== info.key) : [...checked, info.key]
@@ -340,8 +351,6 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     }
     if (!claim.textContent) claim.textContent = 'Source'
     claim.setAttribute('aria-expanded', 'false')
-    const reason = h('div', { id: `review-reason-${number}`, class: 'review-reason small' })
-    const evidence = h('div')
     const edit = button('Edit', () => begin(row), 'ghost sm')
     edit.disabled = readOnly
     const bullet = task ? h('span', { 'aria-label': /x/i.test(prefix) ? 'Done' : 'Task' }, /x/i.test(prefix) ? '☑' : '☐')
@@ -352,8 +361,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       b.setAttribute('aria-label', `Show source at ${fmtClock(ms)}`)
       return b
     }), edit)
-    const el = h(prefix && !heading ? 'li' : 'div', { class: 'review-line', dataset: { line: number } }, main, reason, evidence)
-    const row = { el, number, heading, raw, prefix, times, main, edit, claim, reason, evidence }
+    const el = h(prefix && !heading ? 'li' : 'div', { class: 'review-line', dataset: { line: number } }, main)
+    const row = { el, number, heading, raw, prefix, times, main, edit, claim }
     rows.set(number, row)
     decorate(row)
     return row
@@ -395,7 +404,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const { value, format } = lineEditor(row)
     const input = h('textarea', { class: 'textarea', rows: 3, autocomplete: 'off', 'aria-label': `Edit line ${row.number}`, value })
     editing = { row, input, original: editor.value }
-    if (opened?.row !== row) fill(row.evidence)
+    if (row.evidence && opened?.row !== row) fill(row.evidence)
     input.oninput = () => {
       const contents = input.value.split('\n').map(format)
       write([...lines.slice(0, row.number - 1), ...contents, ...lines.slice(row.number)].join('\n'))
@@ -593,11 +602,14 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
         showLeft(false)
         hints()
         mode(false)
-      } else if (readOnly !== editor.readOnly || transcript !== segments()) {
+      } else if (readOnly !== editor.readOnly) {
         readOnly = editor.readOnly
         for (const b of body.querySelectorAll('.review-main > .btn:last-child, .review-form button')) b.disabled = readOnly
         if (editing) editing.input.readOnly = readOnly
         hints()
+      } else if (transcript !== segments()) {
+        transcript = segments()
+        for (const row of rows.values()) if (following?.[row.number]) decorate(row)
       }
     },
     saved(current, sent) {
