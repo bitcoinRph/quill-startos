@@ -12,7 +12,7 @@ from typing import NamedTuple
 from . import _note_claims as claims
 from . import _note_events as events
 from ._note_repair import split_owner
-from ._note_turns import (_YES, accepting, action_text, close, commitment_sentences, delivery, low_priority,
+from ._note_turns import (_CHAT, _YES, accepting, action_text, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
 from ._note_values import _QUANTITY, Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
@@ -709,7 +709,13 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
 
     def add(k, rank, key, segment, kind, detail, said='', *, confirmed=False, **extra):
         text = segment['text']
-        rank = 4 if low_priority(text) else rank
+        # Judge the quoted sentence, not its turn. A weather aside doesn't
+        # turn a price or a promise into small talk.
+        if low_priority(text) and not claims.duty(text) and not any(
+                n.currency or n.display.startswith(('$', '£', '€')) for n in lookup(text).numbers):
+            rank = 4
+            if kind == 'number' and _CHAT.search(text):
+                extra['no_add'] = True
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
