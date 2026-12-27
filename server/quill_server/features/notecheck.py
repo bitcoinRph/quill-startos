@@ -384,9 +384,9 @@ def _typed_values(text, fact, *, spoken=False, shorthand=False, price=False):
         if start < 0:
             continue
         end = start + len(n.words)
-        if n.words.lower().endswith(('%', 'percent', 'per cent')):
-            continue
-        if n.words.lower() in ('twice', 'quarter') or n.words.lower() == 'one' and not n.display and not n.alternatives:
+        word = n.words.lower()
+        if (word.endswith(('%', 'percent', 'per cent')) or word in ('twice', 'quarter')
+                or word == 'one' and not n.display and not n.alternatives):
             continue
         if span := _duration(text, n, end):
             yield 'duration', (span[1],)
@@ -425,10 +425,7 @@ def _following(body, written, times, index, rows, lookup, task, hidden):
     if not (values or task):
         return
     cited = set(times)
-    for time in times:
-        group = index.get(time)
-        if not group:
-            continue
+    for group in (index[t] for t in times if t in index):
         # A link has only second precision. Prefer the speaker who said the
         # line's value, otherwise start after the whole cited moment.
         i = group[-1]
@@ -898,12 +895,9 @@ def check(markdown, segments, meeting_date, people, own_text, *, digest='', emai
 
 def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), digest='', add_dates=False, email=False):
     """Keep a parser failure separate from storage, access and version errors."""
-    scanned = {}
     try:
-        for segment in segments:
-            text = segment['text']
-            if text not in scanned:
-                scanned[text] = previous[text] if previous and text in previous else scan(text, day)
+        scanned = {t: previous[t] if previous and t in previous else scan(t, day)
+                   for t in dict.fromkeys(s['text'] for s in segments)}
         text, result = review(markdown, segments, day, people, own, digest=digest, repairs=repairs,
                               add_dates=add_dates, scanned=scanned, email=email)
         for item in result['left_out']:
@@ -951,11 +945,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     repaired = defaultdict(set)
     for w in warnings:
         repaired[w['line']].add(w['kind'])
-    lines = markdown.split('\n')
-    section = ''
-    ignored = set()
-    tasks = defaultdict(list)
-    summaries, references = [], defaultdict(dict)
+    lines, section, ignored = markdown.split('\n'), '', set()
+    tasks, summaries, references = defaultdict(list), [], defaultdict(dict)
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
     parts = list(claims.statements(segments, facts, lookup))
@@ -1025,9 +1016,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             schedule.record(body, lookup)
         if written.numbers:
             topic = claims.subject(written)
-            for n in written.numbers:
-                for key in n.keys():
-                    mentioned[key].append(topic)
+            for key in (k for n in written.numbers for k in n.keys()):
+                mentioned[key].append(topic)
         terms.update(written.terms)
         linked = {i for t in times for i in index.get(t, ())}
         near = {j for i in linked for j in range(max(0, i - 2), min(len(facts), i + 3))
