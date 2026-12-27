@@ -50,7 +50,8 @@ def test_distinct_purchase_or_repeat_keeps_add(first, reply):
 
 @pytest.mark.parametrize('reply', ['No problem.', 'There is no rush.', 'There will be no delay.',
                                    'Keep the receipt, please.', 'Leave it off.', "I can't change it.",
-                                   'Yes, forget that other offer.', 'Never mind, I will pay it.'])
+                                   'Yes, forget that other offer.', 'Never mind, I will pay it.',
+                                   'Never mind the paperwork, yes.', 'Never mind the form, we will pay.'])
 def test_no_guess_about_a_refusal(reply):
     assert not run(['The rental costs $95.', '>' + reply], 'Rental $95 [0:00]')[1]['warnings']
 
@@ -76,3 +77,4 @@ def test_destination_is_not_a_rejected_value_or_range_endpoint():
 def test_no_change_inferred_from_insistence_or_a_label():
     assert not run(['Rent $125.', '>The owner insists on $140.'], 'Rent $125 [0:00]')[1]['warnings']
     assert not run(['Rent $125 was the old figure.'], 'Rent $125 [0:00]')[1]['warnings']
+    assert run(['Rent $125 was the old figure.'], '')[1]['left_out'][0]['no_add']

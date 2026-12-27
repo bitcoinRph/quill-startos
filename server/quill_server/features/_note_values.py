@@ -347,7 +347,7 @@ def numbers(text: str) -> list[Number]:
                     prev = prev._replace(alternatives=(f'{prev.key}:00',))
                     number = number._replace(alternatives=(f'{key}:00',))
                 out[-1] = prev._replace(endpoint=True)
-                number = number._replace(endpoint=True)
+                number = number._replace(endpoint=not before_pair.endswith(('up from', 'down from')))
         out.append(number)
         last = b
     return out

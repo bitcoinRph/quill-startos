@@ -6,13 +6,12 @@ _END = re.compile(r'(?<=[.!?;])\s+')
 _JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i(?! mean)|you|our|they|use|keep)\b)', re.I)
 _REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i meant?|make that|scratch|cancel|forget|scrap|ignore)\b', re.I)
 _RESET = re.compile(r'[,—–]\s*(?=(?:no\b|sorry|correction|make (?:it|that)|i meant?|actually|not)\b)', re.I)
-_BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|system message|"
-                    r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
+_BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
                      r"don['’]t (?:pay|add|send|use)) (?:the |a )?$", re.I)
 OBJECTION = re.compile(r"\b(?:too (?:many|much|few|high|low|expensive|large)|no (?:room|space) for|"
                        r"(?:\w+n['’]t|cannot|not|never) (?:all )?(?:fit|work|afford|manage))\b", re.I)
-_AFTER = re.compile(r"^(?:\s+\w+){0,3}\s+(?:(?:is|was|were|are) (?:the )?)?(?:old (?:plan|price|figure)|"
+_AFTER = re.compile(r"^(?:\s+\w+){0,3}\s+(?:(?:is|was|were|are) (?:the )?)?(?:"
                     rf"withdrawn|rejected|wrong|not approved|{OBJECTION.pattern}|would have been)\b|"
                     r"^[^.!?;]{0,30}?,\s*(?:no,|sorry\b|i mean|make (?:that|it)|scratch that)", re.I)
 _CANCEL = re.compile(r"\b(?:cancel that|scratch that|i meant|i mean|was wrong|old (?:price|plan|figure)|"

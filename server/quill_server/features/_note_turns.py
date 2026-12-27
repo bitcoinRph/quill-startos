@@ -1,6 +1,8 @@
 """Bounded exchanges used by the private note checker. Never infer a reply across a long gap."""
 import re
 
+from ._note_claims import duty
+
 
 _REQUEST = re.compile(r"\b(?:(?:can|could|would|will) you|please|you (?:send|take|handle)|"
                       r"(?:send|mail|invoice|bring|tell|show) (?:me|us)|(?:need|want) you to|"
@@ -10,14 +12,13 @@ _DELIVERY = r"you(?:['’]ll| will) (?:get|have|receive)"
 _TAKE = re.compile(rf"\b(?:{_FUTURE}|{_DELIVERY}|i accept|will do|count me in|i['’]m on it|leave it (?:to|with) me|"
                    r"i(?:['’]ve| have) got (?:it|this))\b", re.I)
 _DECLINE = re.compile(r"\bi (?:can['’]t|cannot|won['’]t|will not|decline|am unable|can not)\b", re.I)
-_YES = re.compile(r"^(?:yes|sure|okay|ok|absolutely|of course|fine|sounds good|agreed|makes sense|"
+_YES = re.compile(r"\b(?:yes|sure|okay|ok|absolutely|of course|fine|sounds good|agreed|makes sense|"
                   r"that works|let['’]s do (?:it|that)|perfect|right|deal|exactly|great)\b", re.I)
 _ANSWER = re.compile(r"^(?:yes|no|let['’]s do it|we (?:should|will|can)|go with that|wait|do it)[.! ]*$", re.I)
 _UNCLEAR = re.compile(r"\b(?:maybe|not sure|don['’]t know|haven['’]t decided|depends|undecided|perhaps)\b", re.I)
-_NEGATIVE = re.compile(r"^(?:no(?:pe)?\b(?! later than)|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
-                       r"cancel (?:it|that)|please don['’]t|i (?:can['’]t|cannot) change|we won['’]t)|"
-                       r"\b(?:no longer|there (?:is|will be) no|off the table|not approved|leave it off|"
-                       r"keep the \w+[,;]|rejected|withdrawn|just kidding|joking|only kidding)\b", re.I)
+_NEGATIVE = re.compile(r"^(?:nope\b|not (?:that|anymore)|never mind|forget (?:it|that)|scratch (?:that|it)|"
+                       r"cancel (?:it|that)|please don['’]t|we won['’]t)|"
+                       r"\b(?:no longer|off the table|not approved|rejected|withdrawn|just kidding|joking|only kidding)\b", re.I)
 _CHAT = re.compile(r"\b(?:(?:hear|see) (?:me|us|my|the screen)|sound check|mic(?:rophone)? check|test(?:ing)? the mic|"
                    r"how are you|how was your|can you believe|half[ -]?time|score[ds]?|won (?:by|the|their|\d)|"
                    r"lost by|final score|nil|weather|degrees|sunny|rain(?:ing)?|snow(?:ing)?|forecast|minus \w+|"
@@ -51,7 +52,8 @@ _RESCHEDULE = re.compile(r'^(?:actually|correction|sorry|wait|rather|on|by|how a
 
 
 def _answer_body(answer):
-    return _YES.sub('', answer, count=1).lstrip(' ,.!')
+    yes = _YES.match(answer)
+    return answer[yes.end() if yes else 0:].lstrip(' ,.!')
 
 
 def action_text(sentence):
@@ -214,7 +216,7 @@ def rejected(rows, facts):
             continue
         for j in range(i+1, min(i+3, len(rows))):
             text = rows[j]['text'].strip()
-            if not close(rows, i, j) or not _NEGATIVE.search(text):
+            if not close(rows, i, j) or not _NEGATIVE.search(text) or _YES.search(text) or _TAKE.search(text) or duty(text):
                 continue
             if j == i+1 or ('joking' in facts[j].terms and f.terms & facts[j].terms):
                 refused[i] = j
@@ -222,9 +224,5 @@ def rejected(rows, facts):
     return refused
 
 
-def chatter(text):
-    return bool(_CHAT.search(text))
-
-
 def low_priority(text):
-    return bool(_SOCIAL.search(text))
+    return _CHAT.search(text) or _SOCIAL.search(text)

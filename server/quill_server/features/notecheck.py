@@ -12,7 +12,7 @@ from typing import NamedTuple
 from . import _note_claims as claims
 from . import _note_events as events
 from ._note_repair import split_owner
-from ._note_turns import (_YES, action_text, chatter, close, commitment_sentences, delivery, low_priority,
+from ._note_turns import (_YES, action_text, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
 from ._note_values import _QUANTITY, Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
@@ -25,7 +25,7 @@ _SELF = re.compile(r"\bi(?: will|['’]ll| can['’]t| cannot)\b", re.I)
 _REVISION = re.compile(r'\b(?:(?:move[sd]?|change[sd]?|cut|raised?|reduced?|push(?:ed)?) (?:\w+ ){0,4}to|'
                        r'(?:is|are) now|make (?:it|that)|rather than|instead of|not .{1,36}? but|, not)\b', re.I)
 _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)|correction|correct that|sorry|"
-                         r"was wrong|insists? on|^no[,.:]|now[,.:])", re.I)
+                         r"was wrong|^no[,.:]|now[,.:])", re.I)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
 _LOWER_BOUND = re.compile(r"\b(?:(?<!day )after|(?:once .{0,35}|when .{0,35})past|"
                           r"(?:cannot|can not|not|never|no|\w+n['’]t)(?:\s+\w+){0,6}\s+"
@@ -641,9 +641,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         candidate = f.numbers or f.days or claims.duty(text)
         if not (candidate or digest):
             continue
-        social = low_priority(text) or (chatter(whole) and not any(n.currency for n in f.numbers))
-        if (chatter(text) or social and not claims.duty(text) or claims.discarded(text)
-                or claims.instructions(whole)
+        if (low_priority(text) and not (claims.duty(text) or any(n.display or n.currency for n in f.numbers))
+                or claims.discarded(text) or claims.instructions(whole)
                 or (i in rejected_parts and parts[rejected_parts[i]][0] not in targeted)
                 or (k in refused and text == whole and refused[k] not in targeted)):
             retired.add(i)
