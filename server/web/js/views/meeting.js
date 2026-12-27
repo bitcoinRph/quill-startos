@@ -51,6 +51,7 @@ export function render(root, route, app) {
   const editor = createNotesArea('AI draft')
   const suggestion = h('input', { class: 'input', 'aria-label': 'Suggested title', maxlength: 200, autocomplete: 'off' })
   let draft = null
+  let reviewedSpeakers
   let draftTimer = null
   let job = null
   let generating = false
@@ -149,6 +150,11 @@ export function render(root, route, app) {
   }
   function select(pid) {
     const p = PANELS.find((x) => x.id === pid)
+    // Opening Notes after a panel refresh shows the current flags just like
+    // opening the meeting. A background save while typing does not.
+    if (pid === 'notes' && panels.notes.hidden && draft && !saving && !dirty()) {
+      reviewedSpeakers = draft.speaker_version
+    }
     sel[p.grp] = pid
     sel.n = pid
     layout()
@@ -194,7 +200,7 @@ export function render(root, route, app) {
       if (!keepNotes) notesBox.set(m.user_notes_md)
       if (first || statusChanged) job = null
       if (first || statusChanged || transcript) loadDraft(true, initial ? initialDraft : null)
-      paintAi()
+      if (!draft || !transcript) paintAi()
       if (first || statusChanged || transcript) {
         await loadTranscript()
         // Don't detach an open review (and lose focus) as its sources arrive.
@@ -375,23 +381,26 @@ export function render(root, route, app) {
 
   // Never write two versions at once. An acknowledgement advances the version,
   // not the textarea: the reviewer may already have typed the next correction.
-  async function saveEdits() {
+  async function saveEdits(beforeReview = false) {
     try {
-      while (dirty() && !notesBusy && !draft.stale) {
-        const body = { ...reviewBody(), checked: review.checked }
+      while (dirty() && (!notesBusy || beforeReview) && !draft.stale) {
+        const sent = review.checked
+        const body = reviewBody()
+        // A text edit should not send old check keys back over a rename.
+        if (review.dirty) body.checked = sent
         // Refresh the whole open list in checker order, including any promoted items.
         if (draft.left_out?.length > 12) body.left_out_limit = draft.left_out.length
         try {
           draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
         } catch (err) {
-          if (err.code !== 'notes_conflict') throw err
+          if (err.code !== 'notes_conflict' || !retryOnline) throw err
           // The write may have committed before its reply was lost. Compare
           // with the submitted snapshot, not edits typed during this request.
           const { draft: current } = await api.get(draftPath, { quiet401: true })
           if (!current || current.stale || current.markdown !== body.markdown || (current.title || '') !== body.title) throw err
           draft = current
         }
-        review.saved(draft, body.checked)
+        review.saved(draft, sent)
         retryOnline = false
         if (connectionNotice && connectionNotice === notesGenError) {
           connectionNotice.remove()
@@ -472,6 +481,7 @@ export function render(root, route, app) {
     if (!alive || (!generating && (notesBusy || (draft && !refresh)))) return
     const request = ++draftRequest
     try {
+      if (saving) await saving
       const res = (pending && await pending) || await api.get(draftPath)
       if (!alive || request !== draftRequest) return
       const last = job?.state
@@ -479,16 +489,17 @@ export function render(root, route, app) {
       // A speaker edit can change the review, not the person's text. Never
       // replace a local edit or adopt another tab's changes as our own.
       if (draft && !generating) {
-        if (!res.draft || saving || dirty() || saveError || editor.value !== res.draft.markdown ||
-            suggestion.value !== (res.draft.title || '')) return
+        if (!res.draft || saving || dirty() || saveError || draft.edit_version !== res.draft.edit_version) return
         if (draft.version === res.draft.version && draft.stale === res.draft.stale) return
         draft = res.draft
         review.saved(draft, review.checked)
-        paintAi()
+        if (draft.stale) paintAi()
+        else updateSave()
         return
       }
       if (res.draft && !generating) {
         draft = res.draft
+        reviewedSpeakers = draft.speaker_version
         editor.value = draft.markdown
         suggestion.value = draft.title || ''
         paintAi()
@@ -551,6 +562,35 @@ export function render(root, route, app) {
     }
   }
 
+  async function publishReviewed() {
+    // A name decision can arrive in a panel refresh, a PATCH reply, or only
+    // when the server rejects publication. Never retry a publish on its own.
+    if (reviewedSpeakers === draft.speaker_version) {
+      try {
+        await api.post(`${draftPath}/publish`, reviewBody(), { quiet401: true })
+        return true
+      } catch (err) {
+        if (err.code !== 'notes_conflict') throw err
+        const { draft: current } = await api.get(draftPath, { quiet401: true })
+        if (!current || current.stale || current.edit_version !== draft.edit_version ||
+            current.speaker_version === reviewedSpeakers) throw err
+        if (!dirty()) {
+          draft = current
+          review.saved(draft, review.checked)
+        }
+      }
+    }
+    if (dirty()) {
+      saveError = null
+      await saveEdits(true)
+    }
+    if (!saveError) {
+      reviewedSpeakers = draft.speaker_version
+      notesGenError = notice('warn', 'A speaker name changed, so check the flags before saving again.')
+    }
+    return false
+  }
+
   async function changeDraft(action, template) {
     if (notesBusy) return
     if (draft && action !== 'publish') {
@@ -574,11 +614,12 @@ export function render(root, route, app) {
       const version = draft?.version
       if (action === 'generate') {
         draft = await api.post(`/meetings/${enc}/notes/generate`, { template_id: template || undefined, version }, { quiet401: !!draft })
+        reviewedSpeakers = draft.speaker_version
         editor.value = draft.markdown
         suggestion.value = draft.title || ''
       } else {
         if (action === 'publish') {
-          await api.post(`${draftPath}/publish`, reviewBody(), { quiet401: true })
+          if (!await publishReviewed()) return
           if (alive) {
             published?.remove()
             published = toast('Reviewed notes published', 'ok')

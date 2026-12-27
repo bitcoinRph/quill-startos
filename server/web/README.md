@@ -62,7 +62,9 @@ part of a promise. Read the notes even when there are no marks. If the server re
 while notes are waiting or being written, it tries once more. If that run stops too,
 use **Try again**.
 
-Autosave sends `{version, markdown, title, checked}` to `PATCH` on that path, not to **My notes**.
+Autosave sends `{version, markdown, title}` to `PATCH` on that path, not to **My notes**.
+It adds `checked` when you change a check. A new speaker flag changes `speaker_version`
+but not `edit_version`, so the server can save your edits. Publishing needs the full `version`.
 **It’s right, keep it** applies only to that line and its source. It does not remove the warning from
 the text view. Each reply gives the next version. A 409 leaves the local text available to copy.
 Only **Save reviewed notes** posts to `notes/draft/publish`. Checks are private and never block it.

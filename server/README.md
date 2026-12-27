@@ -148,7 +148,9 @@ file. Keep the originals until you check the import. Use UTF-8, at most 4 MB per
   covers published notes and **My notes**, not drafts.
 - Once the draft is ready, you can edit **My notes**, rename a speaker or change the title
   without losing your review. Check the names in the draft yourself. They do not change with
-  the labels in the transcript.
+  the labels in the transcript. If a new speaker name changes a flag, Quill still saves your
+  edits. If you have not opened the updated review, **Save reviewed notes** shows the new
+  flags without publishing. Check them, then press again to publish.
 - Replacing the transcript or changing the published note or its source makes a pending
   draft **out of date**. You can read and copy your saved edits but cannot edit or publish
   that draft. Replace it and review it again, or discard it. Each saved edit, replacement,
@@ -157,7 +159,7 @@ file. Keep the originals until you check the import. Use UTF-8, at most 4 MB per
   open. Check your connection or sign in again in another tab, then choose **Retry draft save**.
   Quill also tries to save when you switch apps or reload. If the browser closes before the
   server gets your changes, you can lose edits that are still pending.
-- If a save conflicts (409), your edits are **not saved**. Choose **Select my edits**, then
+- If Quill says your edits are **not saved**, choose **Select my edits**, then
   copy and paste the text somewhere private before you reload or leave the page. Compare
   it with the latest draft and transcript. Quill does not store those edits in the browser.
 

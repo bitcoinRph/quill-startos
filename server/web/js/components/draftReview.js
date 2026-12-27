@@ -282,7 +282,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
 
   function decorate(row) {
     const info = issues.get(row.number)
-    const active = info && source[row.number - 1] === row.raw
+    // An open line keeps its original row for Cancel, even after autosave.
+    const active = info && (editing?.row === row ? editor.value === draft.markdown : source[row.number - 1] === row.raw)
     const done = active && checked.includes(info.key)
     const shown = context(row, active && !done ? info.items : [])
     row.el.classList.toggle('needs-check', !!active && !done)

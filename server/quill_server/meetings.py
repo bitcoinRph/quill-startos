@@ -780,18 +780,34 @@ class MeetingService:
         _, issues, omitted = self._check_draft(self.require(mid), text, repairs, old['digest_md'], fresh=False)
         result = json.loads(omitted)
         checked = json.loads(old['checked_json'])
-        kept = sorted(set(checked).intersection(result['review_keys'].values()))
+        previous = json.loads(old['omissions_json'])
+        updated = json.loads(issues)
+
+        # The key includes the next two turns. A new name there need not
+        # reopen an unchanged flag. Never carry a check to a new warning.
+        def by_line(items):
+            groups = defaultdict(list)
+            for item in items:
+                groups[str(item.get('line'))].append(item)
+            return groups
+
+        before, after = by_line(warnings), by_line(updated)
+        accepted = set(checked)
+        kept = sorted(key for line, key in result['review_keys'].items()
+                      if previous.get('review_keys', {}).get(line) in accepted and before[line] == after[line])
 
         def flags(items):
             return [{k: v for k, v in w.items() if k != 'speaker'} for w in items]
 
-        previous = json.loads(old['omissions_json'])
-        if (checked == kept and flags(warnings) == flags(json.loads(issues))
+        if (checked == kept and flags(warnings) == flags(updated)
                 and flags(previous.get('left_out', [])) == flags(result['left_out'])
                 and previous.get('left_out_more') == result['left_out_more']):
             return
+        # Keep the edit token across any number of name decisions. Publication
+        # and other destructive actions still require the entire version.
+        version = old['version'].partition('.')[0] + '.' + new_id('spk')
         self.db.execute('UPDATE note_drafts SET version=?, warnings_json=?, omissions_json=?, checked_json=? '
-                        'WHERE meeting_id=?', (new_id('drf'), issues, omitted, json.dumps(kept), mid))
+                        'WHERE meeting_id=?', (version, issues, omitted, json.dumps(kept), mid))
 
     def note_draft(self, meeting_id: str, *, left_out_limit=notecheck.OMISSION_PAGE_SIZE) -> Row | None:
         row = self.require(meeting_id)
@@ -799,6 +815,7 @@ class MeetingService:
                             "FROM note_drafts WHERE meeting_id=?", (row['id'],))
         if draft is None:
             return None
+        draft['edit_version'], _, draft['speaker_version'] = draft['version'].partition('.')
         draft["warnings"] = json.loads(draft.pop("warnings_json"))
         draft.update(json.loads(draft.pop('omissions_json')))
         if items := draft.get('left_out'):
@@ -814,7 +831,8 @@ class MeetingService:
             draft['keep_title'] = not row['default_title']
         return {**draft, "stale": bool(draft["stale"]), "status": "draft"}
 
-    def notes_snapshot(self, meeting_id: str, version: str | None = None, *, require_fresh: bool = False) -> Row:
+    def notes_snapshot(self, meeting_id: str, version: str | None = None, *, require_fresh: bool = False,
+                       editing: bool = False) -> Row:
         """None expects no draft. A stale draft may be replaced or discarded, not edited or published."""
         with self.db.transaction():
             row = self.require(meeting_id)
@@ -822,7 +840,8 @@ class MeetingService:
             if (draft["version"] if draft else None) != version:
                 if version is None:
                     raise conflict(REVIEW_NOTICE, 'notes_conflict')
-                raise conflict("Notes changed. Copy your edits before reloading the current draft.", "notes_conflict")
+                if not editing or not draft or draft['version'].partition('.')[0] != version.partition('.')[0]:
+                    raise conflict("Notes changed. Copy your edits before reloading the current draft.", "notes_conflict")
             if require_fresh and draft and draft["stale"]:
                 raise conflict("This draft is out of date. Replace or discard it.", "notes_conflict")
             return row
@@ -912,17 +931,19 @@ class MeetingService:
             raise bad_request("The draft cannot be empty.")
         try:
             with self.db.transaction():
-                row = self.notes_snapshot(meeting_id, version, require_fresh=True)
+                row = self.notes_snapshot(meeting_id, version, require_fresh=True, editing=True)
                 mid = row['id']
-                old = self.db.one('SELECT markdown, warnings_json, checked_json, digest_md FROM note_drafts WHERE meeting_id=?', (mid,))
+                old = self.db.one('SELECT version, markdown, warnings_json, checked_json, digest_md '
+                                  'FROM note_drafts WHERE meeting_id=?', (mid,))
                 assert old is not None
+                _, sep, speakers = old['version'].partition('.')
                 repairs = remaining_repairs(old['markdown'], markdown, json.loads(old['warnings_json']))
                 _, issues, omitted = self._check_draft(row, markdown, repairs, old['digest_md'], fresh=False)
                 requested = checked if checked is not None else json.loads(old['checked_json'])
                 kept = sorted(set(requested).intersection(json.loads(omitted)['review_keys'].values()))
                 self.db.execute('UPDATE note_drafts SET version=?, markdown=?, title=COALESCE(?,title), '
                                 'warnings_json=?, omissions_json=?, checked_json=? WHERE meeting_id=?',
-                                (new_id('drf'), markdown, title, issues, omitted, json.dumps(kept), mid))
+                                (new_id('drf') + sep + speakers, markdown, title, issues, omitted, json.dumps(kept), mid))
                 self._review_changed(mid)
                 draft = self.note_draft(mid, left_out_limit=left_out_limit)
                 assert draft is not None
