@@ -1,0 +1,111 @@
+"""Invented paired controls for scheduling, bargaining and quoted corrections."""
+import pytest
+
+from quill_server.features.notecheck import review
+
+
+def run(turns, note=''):
+    rows = [dict(speaker='Pia' if t.startswith('>') else 'Enzo', text=t.lstrip('>'), start_ms=i*4000)
+            for i, t in enumerate(turns)]
+    return review(note, rows, '2027-03-01', [], '', add_dates=True)
+
+
+def additions(turns, note=''):
+    return [item['quote'] for item in run(turns, note)[1]['left_out'] if not item.get('no_add')]
+
+
+@pytest.mark.parametrize('spoken,other,same', [
+    ('The archive opens at eight forty.', 'Cafe opens 08:40', 'Archive opens 8:40'),
+    ('The observatory closes at 21:45.', 'Observatory opens 21:45', 'Observatory closes at a quarter to ten pm'),
+    ('The audition is on the fifth of March.', 'Concert March 5', 'Audition 2027-03-05'),
+    ('The rehearsal is on Wednesday.', 'Audition Wednesday', 'Rehearsal March 3'),
+    ('The studio visit is on Tuesday.', 'Lab visit Tuesday', 'Studio visit tomorrow'),
+    ('The shipment arrives Friday.', 'Train arrives Friday', 'Shipment on March 5th'),
+    ('We meet at half past four.', 'Shuttle at 4:30', 'Meeting 16:30'),
+    ('The recital begins at noon.', 'Lunch at noon', 'Recital at 12 PM'),
+    ('The grant is due by Friday.', 'Tax due Friday', 'Grant deadline March 5'),
+    ('Pickup is at five.', 'Dropoff 5:00', 'Pickup at 5 PM'),
+    ('The tour starts Saturday at 14:20.', 'Tour Saturday', 'Tour March 6 at 2:20 pm'),
+    ('The tour starts Saturday at 14:20.', 'Tour 14:20', 'Tour Saturday 14:20'),
+    ('The audition is on Wednesday.', 'Audition moved. Concert Wednesday.', 'Audition Wed.'),
+    ('The ferry leaves at 6:05 am.', 'Ferry 6:05 pm', 'Ferry six oh five am'),
+])
+@pytest.mark.parametrize('missing', [True, False], ids=['right', 'wrong'])
+def test_subject_and_value(spoken, other, same, missing):
+    assert additions([spoken], (other if missing else same) + ' [0:00]') == ([spoken] if missing else [])
+
+
+@pytest.mark.parametrize('right,wrong', [
+    (['The train departs at 18:50.'], ['The train departed at 18:50.']),
+    (['The finals are on May 24.'], ['The finals are on February 24.']),
+    (['The workshop starts at four forty.'], ['This call starts at four forty.']),
+    (['We meet on Friday.'], ['We met on Friday.']),
+    (['The concert is tomorrow.'], ['Enjoy tomorrow!']),
+    (['The lab opens at eight.'], ['I woke at eight.']),
+    (['The broadcast is on Tuesday.'], ['The broadcast is on Tuesday.', '>Cancel the broadcast.']),
+    (['The clinic opens at eleven.'], ['The clinic opens at eleven.', '>Scratch that.']),
+    (['The webinar starts Friday.'], ['The webinar might start Friday.']),
+    (['The lift closes at 18:00.'], ['Does the lift close at 18:00?']),
+])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_event_or_noise(right, wrong, valid):
+    assert bool(run(right if valid else wrong)[1]['left_out']) is valid
+
+
+@pytest.mark.parametrize('turns,keep,drop', [
+    (['The dance starts Friday.', '>Actually the dance starts Saturday.'], 'Saturday', 'Friday'),
+    (['The shuttle leaves at noon.', '>Make that 13:15.'], '13:15', 'noon'),
+    (['The play is on Tuesday.', 'The play is now on Friday.'], 'Friday', 'Tuesday'),
+    (['The shuttle leaves at 11:00.', '>Correction, 11:40.'], '11:40', '11:00'),
+    (['The dance starts Friday.', 'The play starts Friday.'], 'play', 'dance'),
+])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_one_live_slot(turns, keep, drop, valid):
+    quotes = additions(turns, 'Dance Friday [0:00]' if drop == 'dance' else '')
+    assert any((keep if valid else drop) in q for q in quotes) is valid
+
+
+@pytest.mark.parametrize('reply,answer', [
+    ([">That won't fit. Eight?"], 'Yes.'),
+    (['>Too many.', '>Eight?'], 'Sure.'),
+    (['>That is too much. Try eight.'], 'Eight works.'),
+    (['>Too many, how about eight?'], 'Agreed.'),
+    (['>Fourteen is too many. Eight?'], 'Yes, eight.'),
+    ([">That doesn't fit. Eight kayaks."], 'Fine.'),
+    (['>Eight?'], 'Yes.'),
+])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_counter_requires_assent(reply, answer, valid):
+    turns = ['Reserve fourteen kayaks.', *reply, answer if valid else 'Let me think.']
+    quotes = additions(turns)
+    assert not any('fourteen' in q.lower() for q in quotes)
+    assert [q for q in quotes if 'eight' in q.lower()] == quotes
+    assert len(quotes) == int(valid)
+
+
+@pytest.mark.parametrize('source,denial', [
+    ('The manifest says 46 drums.', 'No, the manifest was wrong. We need 38 drums.'),
+    ('The ledger says 46 drums.', 'The ledger was wrong. Make it 38 drums.'),
+    ('The memo said 46.', 'Not 46. We need 38 drums.'),
+    ('The invoice says 46 drums.', 'Ignore the invoice. We need 38 drums.'),
+])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_discussed_source(source, denial, valid):
+    turns = ['We need 43 drums, no, sorry, 38 drums.', '>' + source, denial]
+    note = '38 drums [0:00]' if valid else '43 drums [0:00]'
+    result = run(turns, note)[1]
+    assert bool(result['warnings']) is not valid
+    assert not any('46' in q for q in additions(turns, note))
+
+
+@pytest.mark.parametrize('task,right,wrong', [
+    ('Sign the waiver', 'I’ll have the waiver signed by Friday.', 'I’ll have the release signed by Friday.'),
+    ('Sign the waiver', 'I will have the waiver signed by Friday.', 'I will have Pia sign the waiver by Friday.'),
+    ('Return the slides', 'I’ll get the slides back to you Friday.', 'I’ll get the slides back from you Friday.'),
+    ('Send the slides', 'I will get the slides back to you on Friday.', 'I will get the negatives back to you Friday.'),
+    ('Return the slides', 'I’ll get the slides back to you by Friday.', 'I’ll get the slides back to you after Friday.'),
+])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_result_promise(task, right, wrong, valid):
+    note = f'- [ ] **Enzo**: {task} [0:00]'
+    assert run([right if valid else wrong], note)[0] == note + (' (due 2027-03-05)' if valid else '')
