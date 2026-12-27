@@ -15,7 +15,7 @@ def test_quiet_after_first_sound_is_not_a_failed_share(recorder_page):
     p.evaluate('r.start({mode:"tab", title:"Test share"})')
     bar = p.locator('.rec-bar')
     expect(p.get_by_text('No call sound yet.', exact=False)).to_be_visible()
-    expect(bar.get_by_text('Recording', exact=True)).to_be_visible()
+    expect(bar.get_by_text('Waiting for call sound', exact=True)).to_be_visible()
     p.evaluate('r.onFrame({ id: "system", pcm: new ArrayBuffer(3200), rms: 0.04 })')
     expect(bar.get_by_text('Recording', exact=True)).to_be_visible()
     p.wait_for_timeout(3600)
@@ -26,6 +26,9 @@ def test_quiet_after_first_sound_is_not_a_failed_share(recorder_page):
     expect(bar.get_by_text('Recording', exact=True)).to_be_visible()
     p.evaluate('r.retryShare()')
     expect(p.get_by_text('No call sound yet.', exact=False)).to_be_visible()
+    expect(bar.get_by_text('Waiting for call sound', exact=True)).to_be_visible()
+    p.evaluate('r.onFrame({ id: "system", pcm: new ArrayBuffer(3200), rms: 0.04 })')
+    expect(bar.get_by_text('Recording', exact=True)).to_be_visible()
     p.get_by_text('Stop recording', exact=True).click()
 
 

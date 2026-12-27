@@ -213,7 +213,7 @@ function recorderPanel(panel) {
     if (recorder.addressError) els.notice.append(notice('warn', `${recorder.addressError} This tab holds up to 10 minutes. Press Stop to download the unsaved sound.`))
     else if (recorder.phase === 'recording' && (c !== 'open' || label.startsWith('Waiting for the server'))) els.notice.append(notice('warn', 'Waiting for the server. This tab can hold up to 10 minutes of sound. Keep it open.'))
     if (recorder.notice) els.notice.append(notice('warn', recorder.notice))
-    if (label === 'Recording' && recorder.waitingForShare) {
+    if (label === 'Waiting for call sound') {
       const retry = h('button', { class: 'btn sm', type: 'button', onclick: async () => {
         retry.disabled = true
         try { await recorder.retryShare() }

@@ -91,12 +91,9 @@ class Recorder extends EventTarget {
       const q = this.queue(t.track_id)
       if (q.lastAck == null || now - q.lastAck > 2000 || q.bytes > 64000) return 'Waiting for the server to save audio'
     }
+    // ACKs prove delivery, not sound. Only a new share resets heard.
+    if (live.some(t => t.track_id === 'system' && !t.heard)) return 'Waiting for call sound'
     return 'Recording'
-  }
-  // ACKs prove delivery, not sound. Check the selected source, not the
-  // microphone on its own when the person asked for the other side too.
-  get waitingForShare() {
-    return this.tracks.some(t => t.track_id === 'system' && t.active && !t.heard)
   }
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })) }
   change() {
