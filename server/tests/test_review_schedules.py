@@ -109,3 +109,19 @@ def test_discussed_source(source, denial, valid):
 def test_result_promise(task, right, wrong, valid):
     note = f'- [ ] **Enzo**: {task} [0:00]'
     assert run([right if valid else wrong], note)[0] == note + (' (due 2027-03-05)' if valid else '')
+
+
+@pytest.mark.parametrize('middle', ['No, the manifest says 43 drums.', 'The manifest said 43 drums, not 38.'])
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_challenge_then_reaffirmation(middle, valid):
+    turns = ['We need 43 drums.', '>No, sorry, 38 drums.', middle, '>The manifest was wrong. We need 38 drums.']
+    note = '38 drums [0:04]' if valid else '43 drums [0:08]'
+    assert bool(run(turns, note)[1]['warnings']) is not valid
+
+
+@pytest.mark.parametrize('valid', [True, False], ids=['right', 'wrong'])
+def test_slots_outrank_stock(valid):
+    turns = [f'{i} envelopes.' for i in range(20, 34)] + ['The market opens at 8:10.', 'Stall fee $68.']
+    quotes = additions(turns)
+    assert len(quotes) == 12
+    assert ((turns[-2] if valid else turns[0]) in quotes[:2]) is valid
