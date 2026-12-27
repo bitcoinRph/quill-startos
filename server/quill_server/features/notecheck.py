@@ -312,13 +312,13 @@ class Replacements(NamedTuple):
     targeted: set[int]
 
 
-def _replacements(parts, gone):
+def _replacements(parts, gone, reports):
     """Pair a counteroffer with its source, not every number in the vicinity."""
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
-    retired, offers, targeted = set(), {}, set()
+    retired, offers, targeted = set(reports), {}, {parts[p][0] for p in reports}
     for j, later in enumerate(facts):
-        if not j or not later.numbers or j in offers:
+        if not j or not later.numbers or j in offers or j in retired:
             continue
         text = segments[j]['text']
         denied = claims.denied(text, later.numbers)
@@ -382,7 +382,8 @@ def _replacements(parts, gone):
     return Replacements(retired, offers, targeted)
 
 
-def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete, replacements):
+def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete, replacements,
+               rejected_parts, reports):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
@@ -395,8 +396,9 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
     # value can disambiguate earlier propositions at the same timestamp.
-    rejected_parts = rejected(segments, facts)
     for i, (segment, f) in enumerate(zip(segments, facts)):
+        if i in reports:
+            continue
         text = segment['text']
         k = parts[i][0]
         whole = rows[k]['text']
@@ -495,15 +497,19 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
     return top, len(seen) - len(top)
 
 
-def _obsolete(parts, rows, revisions):
+def _obsolete(parts, rows, revisions, reports):
     """Index replaced values for both the checker and Add. Never retire a whole turn."""
     gone = defaultdict(dict)
     last = {}
     by_value = {}
     for pos, (i, segment, fact) in enumerate(parts):
         text = segment['text']
+        if pos in reports:
+            asserted = fact.values - claims.denied(text, fact.numbers)
+            gone[i].update(dict.fromkeys(asserted, reports[pos]))
+            continue
         target = claims.withdrawal(parts, pos)
-        if target is not None and parts[target][2].numbers:
+        if target is not None and target not in reports and parts[target][2].numbers:
             j, _, prior = parts[target]
             old = set(prior.numbers[-1].readings)
             if claims.discarded(text) and fact.values:
@@ -654,12 +660,6 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         facts.append(f)
         for key in (k for n in f.numbers for k in n.keys(source=True)):
             locations.setdefault(key, i)
-        if (f.values or f.days) and _CORRECTION.search(text):
-            corrections.add(i)
-        if (f.values or f.days) and _REVISION.search(text):
-            corrections.add(i)
-            for word in claims.subject(f):
-                revisions[word].append(i)
     initials = Counter(p.split()[0] for p in roster if p)
     speech = ' ' + '  '.join(f.spoken for f in facts) + ' '
     personal, marks = _links(own_text)
@@ -679,8 +679,25 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
     parts = list(claims.statements(segments, facts, lookup))
-    obsolete = _obsolete(parts, segments, revisions)
-    replacements = _replacements(parts, obsolete)
+    rejected_parts = rejected([s for _, s, _ in parts], [f for _, _, f in parts])
+    reports = claims.rejected_reports(parts, rejected_parts)
+    asides = {parts[p][0] for p in reports if parts[p][2].values == facts[parts[p][0]].values}
+    for i, f in enumerate(facts):
+        if i in asides:
+            if refused.get(i-1) == i:
+                del refused[i-1]
+            continue
+        if not (f.values or f.days):
+            continue
+        text = segments[i]['text']
+        if _REVISION.search(text):
+            corrections.add(i)
+            for word in claims.subject(f):
+                revisions[word].append(i)
+        elif _CORRECTION.search(text):
+            corrections.add(i)
+    obsolete = _obsolete(parts, segments, revisions, reports)
+    replacements = _replacements(parts, obsolete, reports)
     old_days = _old_days(segments, facts)
     names = None
     for line, original in enumerate(lines, 1):
@@ -889,5 +906,6 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if evidence:
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
-                                                 old_days, refused, noted_days, obsolete, replacements)
+                                                 old_days, refused, noted_days, obsolete, replacements,
+                                                 rejected_parts, reports)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)

@@ -19,9 +19,10 @@ _DUTY = re.compile(r"\b(?:(?:i|we)(?: will|['’]ll| must| have to| need to)|we 
 _GENERIC = set('yes okay agreed costs cost right price correct fine good dollars euros pounds percent '
                'thousand hundred million now cut make then actually only instead really noted sorry works per'.split())
 _UNIT = re.compile(r'\s+(people|staff|hours?|weeks?|months?|years?|seats?|units?|days?)\b', re.I)
-_DROP = re.compile(r"^(?:(?:actually|wait|please|no|let['’]s)[, ]+)*(?:forget|scrap|cancel|scratch|discard)\b(?! to)", re.I)
-_RETRACT = re.compile(r"^(?:(?:actually|wait|no)[, ]+)?(?:i meant|that was (?:the )?(?:old|wrong)|"
-                     r"(?:the |that )?(?P<source>\w+) was wrong)\b", re.I)
+_DROP = re.compile(r"^(?:(?:actually|wait|please|no|let['’]s)[, ]+)*(?:forget|scrap|cancel|scratch|discard|ignore)\b(?! to)", re.I)
+_RETRACT = re.compile(r"^(?:(?:actually|wait|no)[, ]+)?(?:i meant|wrong(?=[.!])|that was (?:the )?(?:old|wrong)|"
+                     r"(?:the |that )?(?P<source>\w+) (?:is|was) (?:wrong|outdated|incorrect))\b", re.I)
+_REPORT = re.compile(r'\b(?:says|said|shows|showed|lists|listed|reads|wrote|printed|according to)\b', re.I)
 
 
 def denied(text, numbers):
@@ -72,7 +73,7 @@ def withdrawal(parts, pos):
     if not pos or not (cue or drop):
         return None
     if drop:
-        topic = subject(fact) - {'forget', 'scrap', 'cancel', 'scratch', 'discard', 'wait'}
+        topic = subject(fact) - {'forget', 'scrap', 'cancel', 'scratch', 'discard', 'ignore', 'wait'}
     else:
         topic = {cue['source'].casefold()} if cue and cue['source'] else set()
     for j in range(pos-1, max(-1, pos-5), -1):
@@ -83,6 +84,20 @@ def withdrawal(parts, pos):
         elif not topic or topic & prior.terms:
             return j
     return None
+
+
+def rejected_reports(parts, refused):
+    """A repudiated quotation is evidence of the old value, not a new decision."""
+    reports = {}
+    for pos, (i, row, fact) in enumerate(parts):
+        target = withdrawal(parts, pos)
+        if target is not None:
+            prior = parts[target][1]['text']
+            if parts[target][2].numbers and _REPORT.search(prior) and not (discarded(row['text']) and fact.values):
+                reports[target] = i
+        if fact.numbers and pos in refused and _REPORT.search(row['text']):
+            reports[pos] = parts[refused[pos]][0]
+    return reports
 
 
 def duty(text):
