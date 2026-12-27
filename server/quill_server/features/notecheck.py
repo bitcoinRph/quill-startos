@@ -396,10 +396,12 @@ def _typed_values(text, fact, *, spoken=False, shorthand=False, price=False):
         end = start + len(n.words)
         if n.words.lower().endswith(('%', 'percent', 'per cent')):
             continue
-        if n.words.lower() == 'one' and not n.display and not n.alternatives:
-            continue  # The scanner supplies a display for a counted one, not a pronoun.
+        if n.words.lower() in ('twice', 'quarter') or n.words.lower() == 'one' and not n.display and not n.alternatives:
+            continue
         if span := _duration(text, n, end):
             yield 'duration', (span[1],)
+        elif price and n.alternatives and ':' in n.key and not re.search(r'\bat\b', fact.spoken):
+            yield 'bare', n.keys(source=spoken)
         elif n.words in clocks:
             yield 'clock', clocks[n.words].keys(source=spoken)
         else:
@@ -413,20 +415,24 @@ def _typed_values(text, fact, *, spoken=False, shorthand=False, price=False):
             yield kind, n.keys(source=spoken)
 
 
+def _values(body, written):
+    values = defaultdict(set)
+    for kind, keys in _typed_values(body, written):
+        values[kind].update(keys)
+    if 'money' in values:
+        values['bare'] = values['money'].union(values.get('count', ()))
+    return values
+
+
 def _different(written, text, fact):
-    if 'money' in written:
-        # A bare reply can repeat either value on a line with both a price and a count.
-        written = dict(written, bare=written['money'].union(written.get('count', ())))
     values = _typed_values(text, fact, spoken=True, shorthand='clock' in written, price='money' in written)
     return any(kind in written and written[kind].isdisjoint(keys) for kind, keys in values)
 
 
-def _following(body, written, times, index, rows, lookup):
+def _following(body, written, times, index, rows, lookup, task, hidden):
     """One window per line. Index the original transcript, not the checker's joined speech."""
-    values = defaultdict(set)
-    for kind, keys in _typed_values(body, written):
-        values[kind].update(keys)
-    if not values:
+    values = _values(body, written)
+    if not (values or task):
         return
     cited = set(times)
     for time in times:
@@ -442,35 +448,43 @@ def _following(body, written, times, index, rows, lookup):
                    for kind, keys in _typed_values(text, lookup(text), spoken=True)):
                 i = j
                 break
-        turns = [s['text'] for s in rows[i+1:i+3]]
-        changed = [_different(values, text, lookup(text)) and
-                   (j <= group[-1] or rows[j]['start_ms'] // 1000 * 1000 not in cited)
-                   for j, text in enumerate(turns, i+1)]
-        if not any(changed):
-            continue
-        spans = []
-        for text, match in zip(turns, changed):
-            start, end = 0, len(text)
-            if end > 160:
-                for sentence in claims._END.split(text):
-                    if not match or _different(values, sentence, lookup(sentence)):
-                        start = text.index(sentence)
-                        end = start + len(sentence)
-                        break
-            spans.append([start, end])
-        return dict(source=i, spans=spans)
+        spans, show, awaiting = [], False, task
+        for j, row in enumerate(rows[i+1:i+3], i+1):
+            if j in hidden:
+                spans.append(None)
+                continue
+            text = row['text']
+            reply = lookup(text)
+            changed = _different(values, text, reply)
+            if j <= group[-1] or row['start_ms'] // 1000 * 1000 not in cited:
+                show |= changed
+                if awaiting and row['speaker'] != rows[i]['speaker']:
+                    awaiting = False
+                    show |= not _assent(text, _single(reply), written.terms, task=written)
+            part = text if len(text) <= 160 else next((s for s in claims._END.split(text)
+                         if not changed or _different(values, s, lookup(s))), text)
+            start = text.index(part)
+            spans.append([start, start + len(part)])
+        if show:
+            return dict(source=i, spans=spans)
 
 
-def _assent(text, echo, topic):
+def _assent(text, echo, topic, *, task=None):
     """Require the entire reply to be an echo or a short affirmation."""
     if '?' in text or len(text) > 120 or len(text.split()) > 10:
         return False
+    if task:
+        if action_text(text).strip(' .!').casefold() == task.spoken:
+            return True
+        if echo and not any(_same(v, echo) for v in (*task.days, *task.numbers)):
+            return False
     if echo:
         text = ' '.join(w for w in text.replace(echo.words, '', 1).lower().split() if w.strip(' ,.!') not in topic)
     rest = text.strip(' ,.!').casefold().removesuffix(' for me')
     if not rest:
         return bool(echo)
     return all(_YES.fullmatch(part) or echo and _AGREED.fullmatch(part) or
+               task and re.fullmatch(r"thanks|thank you|i(?: will|['’]ll)(?: do it)?", part) or
                re.fullmatch(r'ye[ap]|yeah|yup|sure thing|all ?right|will do|done|deal|definitely|works|(?:is )?good', part)
                for part in re.split(r'\s*[,!.]+\s*', rest))
 
@@ -914,6 +928,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         return cache[text]
 
     transcript = segments
+    hidden = {i for i, row in enumerate(transcript) if claims.instructions(row['text'])}
     segments = join_numbers(segments)
     facts = []
     index = defaultdict(list)
@@ -1053,7 +1068,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if (task or written.values or len(claim.split()) > 1) and claim and claim not in own_text:
                 warn('no_source', claim)
         if linked and not email:
-            if context := _following(body, written, times, index, transcript, lookup):
+            if context := _following(body, written, times, index, transcript, lookup, task, hidden):
                 following[str(line)] = context
             for topic, value in _comparison(written, participants):
                 references[topic][value] = line, segments[min(linked)]
@@ -1219,4 +1234,6 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     result = dict(warnings=warnings, left_out=left, left_out_more=more)
     if following:
         result['following'] = following
+    if hidden and not email:
+        result['hidden_turns'] = sorted(hidden)
     return '\n'.join(lines), result

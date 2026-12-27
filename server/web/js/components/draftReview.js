@@ -97,7 +97,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   const feedback = h('span', { class: 'small', role: 'status' })
   const undo = button('Undo', restore, 'sm')
   const unlinked = h('span', { class: 'small muted' })
-  const header = h('div', { class: 'review-summary' }, summary, missing, unlinked,
+  const header = h('div', { class: 'review-summary' }, summary,
+    h('div', { class: 'small muted' }, 'No mark does not mean a line is right. Read the tasks and the numbers.'), missing, unlinked,
     h('div', { class: 'row between' }, heading, author))
   const toolbar = h('div', { class: 'row review-nav' }, back, jump, toggle, toSave, options, undo, feedback)
   const left = h('div', { class: 'review-left', hidden: true })
@@ -181,7 +182,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const data = segments()
     const index = row.link != null && time === row.link ? row.following.source
       : data.findIndex(s => Math.floor(s.start_ms / 1000) === time / 1000)
-    const pieces = index < 0 ? [] : data.slice(index, index + 3)
+    const pieces = index < 0 ? [] : data.slice(index, index + 3).filter((_, i) => !draft.hidden_turns?.includes(index + i))
     opened = { row, time, pieces }
     cursor = row.number
     row.claim.setAttribute('aria-expanded', 'true')
@@ -231,9 +232,12 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const turns = transcript.slice(info.source + 1, info.source + 1 + info.spans.length)
     // An existing exchange mark already gives both quotations.
     if (warnings.some(w => w.proposal && turns[0].text.includes(w.proposal) && turns[1]?.start_ms === w.at_ms)) return []
-    const shown = turns.map((s, i) => {
+    const shown = turns.flatMap((s, i) => {
+      if (!info.spans[i]) return []
       const [start, end] = info.spans[i]
-      return { ...s, text: Array.from(s.text).slice(start, end).join('') }
+      const chars = Array.from(s.text)
+      const words = chars.slice(start, end).join('')
+      return { ...s, text: (start ? '... ' : '') + words + (end < chars.length ? ' ...' : '') }
     })
     row.evidence.append(h('div', { class: 'review-context small muted' }, h('div', null, 'Said right after'),
       shown.map(s => h('div', null, h('strong', null, nameOf(s)), ': ', s.text))))

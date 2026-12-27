@@ -14,6 +14,8 @@ def test_cut_context_and_reminder_survive_switching_modes(screen):
     expect(context).to_contain_text('... Rental $80. ...')
     expect(context).not_to_contain_text('Ari')
     expect(context).not_to_contain_text('$999')
+    page.locator('.review-claim').click()
+    expect(page.locator('.review-source')).not_to_contain_text('$999')
     btn(page, 'Edit as text').click()
     expect(reminder).to_be_visible()
     btn(page, 'View notes').click()

@@ -26,6 +26,14 @@ def test_value_echo_and_different_value():
     task = TASK.replace('van', '12 crates')
     assert not run(['Load 12 crates.', '>Twelve.'], task)[1].get('following')
     assert run(['Load 12 crates.', '>Eleven.'], task)[1]['following']
+    assert run(['Load 12 crates.', '>Not twelve.'], task)[1]['following']
+    assert not run(['Load 12 crates.', '>Twelve crates.'], task)[1].get('following')
+
+
+def test_next_other_speaker_within_two_turns_only():
+    assert run([PROMISE, 'After lunch.', '>But the van is in the shop.'], TASK)[1].get('following')
+    assert not run([PROMISE, '>Okay.', '>What about lunch?'], TASK)[1].get('following')
+    assert not run([PROMISE, 'After lunch.', 'At the gate.', '>Is it open?'], TASK)[1].get('following')
 
 
 @pytest.mark.parametrize('reply', ['One fifty.', 'Three twenty?'])
