@@ -235,6 +235,24 @@ def test_objection_without_an_alternative_still_rejects_quantity():
     assert run(turns, 'Frame $370 [0:00]')[1]['warnings']
 
 
+def test_never_append_the_superseded_deadline():
+    turns = ['I will pack the sails by Tuesday.', '>Too soon. Thursday?', 'Agreed.']
+    task = '- [ ] **Enzo**: Pack the sails [0:00]'
+    assert run(turns, task)[0] == task
+
+
+def test_clock_reading_is_available_at_the_reply_after_a_split_turn():
+    turns = ['The courier arrives at four.', '>Too soon.', '>Six?', 'Six works.']
+    result = run(turns, 'Courier arrival 6:00 [0:12]')[1]
+    assert not result['warnings'] and not result['left_out']
+
+
+def test_counter_proposer_cannot_accept_their_own_price():
+    turns = ['Hire is $750.', '>Too much. $620?', '>$620, yes.']
+    assert not additions(turns)
+    assert not run(turns, 'Hire $750 [0:00]')[1]['warnings']
+
+
 @pytest.mark.parametrize('result,valid', [('printed', True), ('laminated', False), ('reprinted', False)])
 def test_match_action_to_promised_result(result, valid):
     task = '- [ ] **Enzo**: Print the badges [0:00]'
