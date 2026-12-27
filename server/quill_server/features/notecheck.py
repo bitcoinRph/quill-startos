@@ -35,8 +35,8 @@ _NONE = re.compile(r'^(?:[^:]{1,60}:\s*)?(?:none\b|nothing (?:was )?(?:stated|no
                    r'(?:there (?:are|were) )?no (?:open |new |further )?(?:questions|tasks|actions|action items|decisions|issues|updates|next steps)\b)|'
                    r'\b(?:not (?:stated|mentioned|recorded)|do not exist)\.?$', re.I)
 _TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
-_AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|works$|sounds good)\b|'
-                     r'^(?:yes|yep|ok(?:ay)?|fine|sure|great|perfect|that works|let[’\']s do (?:it|that))\b', re.I)
+_AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|works(?: for me)?$|sounds good|is fine$)\b|'
+                     r"^(?:yes|yep|ok(?:ay)?|fine|sure|great|perfect|done|that works|let[’']s do (?:it|that))\b", re.I)
 _WORD = re.compile(r'\w+')
 _ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
 
@@ -296,7 +296,7 @@ def _offer_topic(fact):
     return claims.subject(fact) - {'try', 'better', 'maybe', 'perhaps', 'let', 'use', 'need', 'order', 'want',
                                   'prefer', 'suggest', 'propose', 'less', 'fewer', 'keep', 'raise', 'lower',
                                   'rather', 'work', 'might', 'easier', 'sounds', 'just', 'stick',
-                                  'confirmed', 'final', 'settled', 'deal', 'correction', 'great', 'perfect', 'sure', 'yep'}
+                                  'confirmed', 'final', 'settled', 'deal', 'correction', 'great', 'perfect', 'sure', 'yep', 'done'}
 
 
 class Offer(NamedTuple):
@@ -402,7 +402,7 @@ def _replacements(parts, gone, reports):
                 continue
             # A scheduling question can follow a settled count in the very
             # next turn. “At nine?” is not a counteroffer of nine calls.
-            if any(':' in k for k in new.keys(source=True)) != any(':' in k for k in prior.keys(source=True)):
+            if any(':' in k for k in prior.readings):
                 break
             if prior.currency and new.currency and prior.currency != new.currency:
                 break
@@ -495,14 +495,15 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
             if i not in retired:
                 n, earlier, mixed, confirmed = offers[i]
                 topic = _offer_topic(f)
+                if confirmed and (objection := claims.OBJECTION.search(segment['text'])):
+                    rest = segment['text'][objection.end():].lstrip(' ,:;—-')
+                    if n.words in rest:
+                        segment = dict(segment, text=rest)
+                        topic &= _terms(rest)
+                    else:
+                        mixed = True
                 known = present(n, topic)
                 if (not known or earlier) and n.key not in denied[i]:
-                    if confirmed and (objection := claims.OBJECTION.search(segment['text'])):
-                        rest = segment['text'][objection.end():].lstrip(' ,:;—-')
-                        if n.words in rest:
-                            segment = dict(segment, text=rest)
-                        else:
-                            mixed = True
                     if not mixed and not earlier and (confirmed or n.display):
                         segment = claims.corrected_quote(segment)
                     add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,

@@ -10,7 +10,7 @@ _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?i
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
                      r"don['’]t (?:pay|add|send|use)) (?:the |a )?$", re.I)
-OBJECTION = re.compile(r"\b(?:too (?:many|much|few|high|low|expensive|large)|"
+OBJECTION = re.compile(r"\b(?:too (?:many|much|few|high|low|expensive|large)|no (?:room|space) for|"
                        r"(?:\w+n['’]t|cannot|not|never) (?:all )?(?:fit|work|afford|manage))\b", re.I)
 _AFTER = re.compile(r"^(?:\s+\w+){0,3}\s+(?:(?:is|was|were|are) (?:the )?)?(?:old (?:plan|price|figure)|"
                     rf"withdrawn|rejected|wrong|not approved|{OBJECTION.pattern}|would have been)\b|"
@@ -169,6 +169,7 @@ def statements(rows, facts, lookup):
 def unsafe(text, *, paired=False):
     return (instructions(text) or discarded(text) or _CANCEL.search(text) or len(text) > 300 or
             (not paired and ('?' in text or re.match(r'^maybe\b', text, re.I))) or
-            re.search(r'^no[,.:]|\b(?:could|can) (?:also )?(?:do|offer|include)\b', text, re.I) or
+            re.search(r'^no[,.:]', text, re.I) or
+            (not paired and re.search(r'\b(?:could|can) (?:also )?(?:do|offer|include)\b', text, re.I)) or
             re.search(r"\b(?:if|unless|not(?! more than)|no (?!more than|rush|problem)|never|won['’]t|can['’]t|cannot|"
                       r"sorry|correction|denied|isn['’]t|don['’]t|down from|up from)\b", text, re.I))
