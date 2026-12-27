@@ -268,7 +268,8 @@ def _missing_date(written, said, partial, months=()):
 
 
 def _evidence(segment):
-    return dict(at_ms=segment['start_ms'], speaker=segment['speaker'], quote=segment['text'][:300])
+    text = segment['text']
+    return dict(at_ms=segment['start_ms'], speaker=segment['speaker'], quote='' if claims.instructions(text) else text[:300])
 
 
 def _old_days(segments, facts, questions):
@@ -514,7 +515,7 @@ def _counters(parts, segments, lookup, base):
             withheld[i] = parts[j][0]  # standalone rejection, not a negotiation
             continue
         fact = lookup(text)
-        if not (fact.days or fact.numbers) or k < len(parts) and parts[k][0] == parts[j][0]:
+        if not (fact.days or fact.numbers) or claims.instructions(rows[j]['text']) or k < len(parts) and parts[k][0] == parts[j][0]:
             continue
         after = _single(fact, before)
         topic = _offer_topic(old)
@@ -1012,7 +1013,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             elif p in reports and refused.get(i-1) == i and segments[i]['text'].startswith(row['text']):
                 del refused[i-1]
     for i, f in enumerate(facts):
-        if not (f.values or f.days):
+        if i in hidden or not (f.values or f.days):
             continue
         for text, part in surviving[i] if i in asides else [(segments[i]['text'], f)]:
             if _REVISION.search(text):
@@ -1181,7 +1182,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         if missing:
             warn('date_not_in_line', missing)
         if (not task or not exact_days or missing or later or disputed or (unknown and source)
-                or linked.intersection(refused) or linked & moved_days.keys()):
+                or linked & hidden or linked.intersection(refused) or linked & moved_days.keys()):
             continue
         due, problem = _deadline(exact_days, base)
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))

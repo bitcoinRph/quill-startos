@@ -274,7 +274,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       if (w.proposal && shown.some(s => s.text.includes(w.proposal))) return warningText({ ...w, proposal: null })
       if (['owner_unknown', 'withdrawn', 'settled_question', 'other_date_in_line', 'summary_conflict'].includes(w.kind)) return warningText(w)
       if (w.kind === 'no_source') return 'This line has no time link.'
-      if (w.kind === 'changed_after') return w.proposal ? warningText(w) : `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
+      if (w.kind === 'changed_after') return w.proposal || !w.quote ? warningText(w) : `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
       return warningText(w.kind === 'number_elsewhere' ? w : { ...w, quote: null })
     })
     fill(row.reason, h('div', { class: 'row' }, icon(done ? 'check' : 'warn'),

@@ -151,10 +151,8 @@ def statements(rows, facts, lookup):
     """A correction or negative in one sentence need not silence its neighbours."""
     for i, (row, f) in enumerate(zip(rows, facts)):
         text = row['text']
-        if not (f.numbers or f.days or duty(text) or discarded(text)):
-            yield i, row, f
-            continue
-        if not _END.search(text) and not _JOIN.search(text) and not _RESET.search(text):
+        if (instructions(text) or not (f.numbers or f.days or duty(text) or discarded(text))
+                or not (_END.search(text) or _JOIN.search(text) or _RESET.search(text))):
             yield i, row, f
             continue
         corrected = _REPAIR.search(text)
