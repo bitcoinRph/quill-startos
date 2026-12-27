@@ -312,6 +312,12 @@ def get_draft(meeting_id: str, request: Request, response: Response, state: AppS
         return {'draft': state.meetings.note_draft(mid), 'auto_notes': auto, **job}
 
 
+@authed.post('/{meeting_id}/notes/draft/left-out', dependencies=[Depends(require_session)])
+def more_left_out(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'items': state.meetings.more_omissions(meeting_id, body.version, body.markdown)}
+
+
 @authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
 def edit_draft(meeting_id: str, body: EditDraft, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"

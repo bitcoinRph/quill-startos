@@ -325,6 +325,7 @@ export function render(root, route, app) {
   const saveState = h('div', { class: 'small muted', 'aria-live': 'polite' })
   const save = h('button', { class: 'btn primary', type: 'button', onclick: () => changeDraft('publish') }, 'Save reviewed notes')
   const review = createDraftReview({ editor, save, saveState, nameOf, segments: () => tp.list.items,
+    more: (version, markdown) => api.post(`${draftPath}/left-out`, { version, markdown }),
     showTools: () => { extras.scrollIntoView({ block: 'start' }); review.toggle.focus({ preventScroll: true }) },
     audio: () => m.has_audio && m.status === 'ready', play: ms => player?.seek(ms, true), flush: flushDraft })
   const sel2 = h('select', { class: 'select', 'aria-label': 'Notes template' })

@@ -726,12 +726,31 @@ class MeetingService:
     def meeting_day(self, row: Row) -> date:
         return parse_iso(row['started_at'] or row['created_at']).astimezone(self.zone).date()
 
-    def _check_draft(self, row, markdown, repairs, digest, *, fresh):
+    def _review_inputs(self, row):
         mid = row['id']
         segments = self.segments(mid, with_words=False)
         day = self.meeting_day(row)
         people = [a['name'] for a in json.loads(row['attendees_json'])]
         own = '\n'.join([row['title'], row['user_notes_md'], *self.note_context(mid)])
+        return segments, day, people, own
+
+    def more_omissions(self, meeting_id: str, version: str, covered: str) -> list[Row]:
+        """Preview the next batch as if the displayed quotes had been included.
+
+        Keep the whole conversation: splitting it can resurrect a withdrawn
+        offer. Never save this scratch text or hold the DB while checking it.
+        """
+        with self.db.transaction():
+            row = self.notes_snapshot(meeting_id, version, require_fresh=True)
+            draft = self.db.one('SELECT markdown, digest_md FROM note_drafts WHERE meeting_id=?', (row['id'],))
+            assert draft is not None
+            inputs = self._review_inputs(row)
+        _, result, _ = notecheck.preview(draft['markdown'] + '\n' + covered, *inputs, digest=draft['digest_md'])
+        return result['left_out']
+
+    def _check_draft(self, row, markdown, repairs, digest, *, fresh):
+        mid = row['id']
+        segments, day, people, own = self._review_inputs(row)
         # Only cache the last call's parsed speech, never results. Refresh the
         # sources (including names, marks and notes) in the same transaction.
         previous = self._scanned if self._scan_key == (mid, day) else {}
