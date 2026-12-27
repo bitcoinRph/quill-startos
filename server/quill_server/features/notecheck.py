@@ -153,10 +153,21 @@ def _ends_with_day(sentence, days, due, base):
     return True
 
 
+_RESULTS = {'send': 'sent', 'pay': 'paid', 'write': 'written', 'make': 'made', 'build': 'built',
+            'do': 'done', 'give': 'given', 'buy': 'bought', 'take': 'taken', 'run': 'run', 'set': 'set'}
+
+
 def _result_matches(action, verb, objects):
     """A promised result can name the task's verb after its object."""
-    if verb == 'sign':
-        match = re.fullmatch(r'have (.+?) signed by', action.strip(), re.I)
+    match = re.fullmatch(r'have (.+?) (\w+) by', action.strip(), re.I)
+    if match:
+        result = match[2].casefold()
+        regular = verb.removesuffix('e') + 'ed'
+        if re.search(r'[^aeiou]y$', verb):
+            regular = verb[:-1] + 'ied'
+        if result != _RESULTS.get(verb, regular) and not (
+                re.search(r'[aeiou][bdgmnprt]$', verb) and result == verb + verb[-1] + 'ed'):
+            return False
     elif verb in {'return', 'send', 'give', 'deliver', 'mail', 'email'}:
         match = re.fullmatch(r'get (.+?) back to you(?: by| on)?', action.strip(), re.I)
     else:
