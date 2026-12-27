@@ -22,10 +22,9 @@ export function warningTitle(warning) {
 }
 
 export function stopMessage(status) {
-  const why = 'Quill stopped recording after 45 minutes of silence.'
-  if (status === 'ready') return `${why} Quill saved the recording.`
-  if (status === 'processing') return `${why} Your server is finishing the recording.`
-  return `${why} Check the meeting. Quill could not confirm the save.`
+  if (status === 'ready') return 'Quill saved the recording.'
+  if (status === 'processing') return 'Your server is finishing the recording.'
+  return 'Check the meeting. Quill could not confirm the save.'
 }
 
 // Count captured audio, not wall time. A pause sends no frames here. When two

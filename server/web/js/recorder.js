@@ -44,6 +44,7 @@ class Recorder extends EventTarget {
     this.attempt = 0
     this.notes = ''
     this.notice = ''
+    this.writeWarning = ''
     this.startedAt = null
     this.endedAt = null
     this.origin = 0
@@ -367,6 +368,17 @@ class Recorder extends EventTarget {
     for (const q of this.queues.values()) q.pump(this.ws)
   }
 
+  confirm(q, samples) {
+    const advanced = samples > q.confirmed
+    if (!q.ack(samples, this.lastReply)) return false
+    if (advanced && this.writeWarning) {
+      if (this.notice === this.writeWarning) this.notice = ''
+      this.writeWarning = ''
+      this.change()
+    }
+    return true
+  }
+
   connect() {
     if (!this.sending || this.creating) return
     this.disconnect()
@@ -384,7 +396,7 @@ class Recorder extends EventTarget {
         for (const [id, q] of this.queues) {
           const samples = stored[id] ?? 0
           if (samples < q.confirmed) this.notice = 'The server lost some saved sound. Quill is sending what this tab still has.'
-          q.ack(samples, performance.now())
+          this.confirm(q, samples)
         }
       }
       for (const t of this.tracks) this.describe(t)
@@ -417,7 +429,7 @@ class Recorder extends EventTarget {
       }
       if (msg.type === 'ack') {
         const q = this.queues.get(msg.track_id)
-        if (q?.ack(msg.samples, this.lastReply)) {
+        if (q && this.confirm(q, msg.samples)) {
           this.attempt = 0
           this.progress = this.lastReply
           if (q.full && q.bytes <= 599 * 32000) {
@@ -451,6 +463,7 @@ class Recorder extends EventTarget {
         }
         if (msg.code === 'meeting_closed') return this.closed(msg)
         this.notice = msg.message || 'The server reported an error.'
+        if (msg.code === 'write_failed') this.writeWarning = this.notice
         this.change()
       }
     }
@@ -667,8 +680,10 @@ class Recorder extends EventTarget {
     }
     this.disconnect()
     const id = this.meetingId
-    const message = this.stopReason === 'quiet' ? stopMessage(this.serverStatus) : this.stopReason
-    if (message) this.emit('autostop', { id, message })
+    if (this.stopReason) {
+      const result = stopMessage(this.queueBytes ? null : this.serverStatus)
+      this.emit('autostop', { id, message: `${this.stopReason} ${result}` })
+    }
     this.stopReason = ''
     if (!this.serverDone || this.queueBytes) {
       this.phase = 'unsaved'
