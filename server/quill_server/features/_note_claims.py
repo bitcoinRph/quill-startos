@@ -9,8 +9,10 @@ _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?i
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
                      r"don['’]t (?:pay|add|send|use)) (?:the |a )?$", re.I)
+OBJECTION = re.compile(r"\b(?:too (?:many|much|few|high|low|expensive|large)|"
+                       r"(?:\w+n['’]t|cannot|not|never) (?:all )?(?:fit|work|afford|manage))\b", re.I)
 _AFTER = re.compile(r"^(?:\s+\w+){0,3}\s+(?:(?:is|was|were|are) (?:the )?)?(?:old (?:plan|price|figure)|"
-                    r"withdrawn|rejected|wrong|not approved|too much|would have been)\b|"
+                    rf"withdrawn|rejected|wrong|not approved|{OBJECTION.pattern}|would have been)\b|"
                     r"^[^.!?;]{0,30}?,\s*(?:no,|sorry\b|i mean|make (?:that|it)|scratch that)", re.I)
 _CANCEL = re.compile(r"\b(?:cancel that|scratch that|i meant|i mean|was wrong|old (?:price|plan|figure)|"
                      r"not approved|withdrawn|rejected|withdrew|no longer|instead of|rather than|would have been)\b", re.I)

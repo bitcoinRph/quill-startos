@@ -36,7 +36,7 @@ _NONE = re.compile(r'^(?:[^:]{1,60}:\s*)?(?:none\b|nothing (?:was )?(?:stated|no
                    r'\b(?:not (?:stated|mentioned|recorded)|do not exist)\.?$', re.I)
 _TENTATIVE = re.compile(r'\b(?:maybe|perhaps|what about|how about|could we|possibly)\b|\?', re.I)
 _AGREED = re.compile(r'\b(?:it is$|agreed|settled|final|confirmed|deal|go with|then$|works$|sounds good)\b|'
-                     r'^(?:yes|ok(?:ay)?|fine|sure|great|perfect)\b', re.I)
+                     r'^(?:yes|yep|ok(?:ay)?|fine|sure|great|perfect|that works|let[’\']s do (?:it|that))\b', re.I)
 _WORD = re.compile(r'\w+')
 _ROLE = re.compile(r'^(?:team lead|manager|director|dr\.?|professor) +')
 
@@ -296,7 +296,7 @@ def _offer_topic(fact):
     return claims.subject(fact) - {'try', 'better', 'maybe', 'perhaps', 'let', 'use', 'need', 'order', 'want',
                                   'prefer', 'suggest', 'propose', 'less', 'fewer', 'keep', 'raise', 'lower',
                                   'rather', 'work', 'might', 'easier', 'sounds', 'just', 'stick',
-                                  'confirmed', 'final', 'settled', 'deal', 'correction', 'great', 'perfect'}
+                                  'confirmed', 'final', 'settled', 'deal', 'correction', 'great', 'perfect', 'sure', 'yep'}
 
 
 class Offer(NamedTuple):
@@ -312,16 +312,48 @@ class Replacements(NamedTuple):
     targeted: set[int]
 
 
+def _objections(parts, segments, gone, retired):
+    """Follow a refusal through a sentence break to the same speaker's counter."""
+    counters = {}
+    for j, (_, row, fact) in enumerate(parts):
+        objection = claims.OBJECTION.search(row['text'])
+        if not j or not objection or not close(segments, j-1, j):
+            continue
+        i, prior, old = parts[j-1]
+        if prior['speaker'] == row['speaker'] or len(old.numbers) != 1:
+            continue
+        number, = old.numbers
+        if any(':' in key for key in number.readings):
+            continue
+        before = row['text'][:objection.start()]
+        if any(n.words in before and number.key not in n.readings for n in fact.numbers):
+            continue
+        retired.add(j-1)
+        gone[i].update(dict.fromkeys(number.readings, parts[j][0]))
+        counter = j
+        if not fact.values - old.values:
+            retired.add(j)
+            counter += 1
+            if not close(segments, j, counter) or segments[counter]['speaker'] != row['speaker']:
+                continue
+        if len(parts[counter][2].values - old.values) == 1:
+            counters[counter] = j-1
+    return counters
+
+
 def _replacements(parts, gone, reports):
     """Pair a counteroffer with its source, not every number in the vicinity."""
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
     retired, offers, targeted = set(reports), {}, {parts[p][0] for p in reports}
+    counters = _objections(parts, segments, gone, retired)
     for j, later in enumerate(facts):
         if not j or not later.numbers or j in offers or j in retired:
             continue
         text = segments[j]['text']
         denied = claims.denied(text, later.numbers)
+        if j in counters:
+            denied.update(facts[counters[j]].values)
         active = [n for n in later.numbers if n.key not in denied]
         if len(active) != 1:
             continue  # a repeat with an additional figure isn't a revision
@@ -337,6 +369,16 @@ def _replacements(parts, gone, reports):
             else:
                 reply_topic = _offer_topic(reply)
                 confirmed = not reply_topic or bool(reply_topic & topic)
+        if j in counters:
+            source = counters[j]
+            if not confirmed or segments[j+1]['speaker'] != segments[source]['speaker']:
+                retired.add(j)
+            elif facts[j+1].numbers:
+                retired.add(j)
+                offers[j+1] = Offer(facts[j+1].numbers[0], confirmed=True)
+            else:
+                offers[j] = Offer(new, confirmed=True)
+            continue
         if not (correction or uncertain or confirmed):
             continue
         for i in range(j - 1, max(-1, j - 4), -1):
@@ -450,10 +492,16 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
                 topic = _offer_topic(f)
                 known = present(n, topic)
                 if (not known or earlier) and n.key not in denied[i]:
+                    if confirmed and (objection := claims.OBJECTION.search(segment['text'])):
+                        rest = segment['text'][objection.end():].lstrip(' ,:;—-')
+                        if n.words in rest:
+                            segment = dict(segment, text=rest)
+                        else:
+                            mixed = True
                     if not mixed and not earlier and (confirmed or n.display):
                         segment = claims.corrected_quote(segment)
                     add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
-                        earlier=earlier, no_add=bool(known or mixed), confirmed=confirmed)
+                        earlier=earlier, no_add=bool(known or mixed or earlier), confirmed=confirmed)
             continue
         text = segment['text']
         if not text or denied[i]:
