@@ -125,3 +125,73 @@ def test_slots_outrank_stock(valid):
     quotes = additions(turns)
     assert len(quotes) == 12
     assert ((turns[-2] if valid else turns[0]) in quotes[:2]) is valid
+
+
+@pytest.mark.parametrize('subject,old,new', [
+    ('The dome opens at', 'six', 'Eight'),
+    ('The parade starts', 'Tuesday', 'Thursday'),
+    ('The regatta is on', 'March 12', 'March 19'),
+    ('The rental costs', '$160', '$135'),
+    ('Reserve seats for', 'twenty', 'Fifteen'),
+])
+@pytest.mark.parametrize('refusal', ["That won't work.", 'Too late.', 'No,', "I can't make it."])
+@pytest.mark.parametrize('answer', ['{}, yes.', '{} works.', 'Okay!', '', 'Possibly.', 'Yes, if we can.'])
+def test_short_exchange(subject, old, new, refusal, answer):
+    original = f'{subject} {old}.'
+    turns = [original, f'>{refusal} {new}?']
+    if answer:
+        turns.append(answer.format(new))
+    result = run(turns, original + ' [0:00]')[1]
+    if answer in ('', 'Possibly.', 'Yes, if we can.'):
+        assert not result['warnings']
+        assert not additions(turns, original + ' [0:00]')
+        if subject.startswith(('The dome', 'The parade', 'The regatta')):
+            assert additions(turns) == [original]
+        return
+    warning, = result['warnings']
+    assert (warning['kind'], warning['at_ms'], warning['quote']) == ('changed_after', 8000, turns[-1])
+    quote, = additions(turns)
+    assert new in quote and old not in quote and refusal not in quote
+    if '{}' not in answer:
+        assert subject.split()[1] in quote
+    assert additions(turns, original + ' [0:00]') == [quote]
+    current = run(turns, f'{subject} {new} [0:04]')[1]
+    assert not current['warnings'] and not current['left_out']
+
+
+@pytest.mark.parametrize('other', ['The east pier opens at 8:45', 'The west pier closes at 8:45'])
+@pytest.mark.parametrize('reply', ['Agreed.', '8:45 works.', '8:45, yes.'])
+def test_another_slot_is_not_a_counter(other, reply):
+    original = 'The west pier opens at 7:15.'
+    turns = [original, ">That doesn't work. " + other + '?', reply]
+    assert not run(turns, original + ' [0:00]')[1]['warnings']
+    assert original in additions(turns)
+
+
+@pytest.mark.parametrize('reply', ['>Agreed.', 'Noon works.', 'Maybe.', 'Yes, for the matinee.'])
+def test_counter_needs_same_speaker_value_and_subject(reply):
+    first = 'The premiere starts at seven.'
+    turns = [first, '>Too early.', '>Nine?', reply]
+    assert not run(turns, first + ' [0:00]')[1]['warnings']
+    assert additions(turns) == [first]
+
+
+def test_short_hour_resolves_in_context_without_touching_another_event():
+    turns = ['The dock opens at seven. The pool opens at seven.', '>Too early.', '>Nine?', 'Sure.']
+    notes = 'Dock opens 7:00 [0:00]\nPool opens 7:00 [0:00]'
+    warning, = run(turns, notes)[1]['warnings']
+    assert warning['line'] == 2 and warning['quote'] == turns[-1]
+    assert not run(turns, 'Pool opens 09:00 [0:08]')[1]['warnings']
+    assert additions(turns, 'Pool opens 09:00 [0:08]') == ['The dock opens at seven.']
+
+
+def test_parallel_event_with_shared_role_and_day():
+    turns = ['The south hall meeting is on March 18.', 'The north hall meeting is on March 18 too.']
+    assert additions(turns, 'South hall meeting March 18 [0:00]') == [turns[1]]
+
+
+@pytest.mark.parametrize('result,valid', [('printed', True), ('laminated', False), ('reprinted', False)])
+def test_match_action_to_promised_result(result, valid):
+    task = '- [ ] **Enzo**: Print the badges [0:00]'
+    words = f'I will have the badges {result} by Thursday.'
+    assert run([words], task)[0] == task + (' (due 2027-03-04)' if valid else '')
