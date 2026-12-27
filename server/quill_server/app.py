@@ -97,12 +97,30 @@ def same_origin(request: HTTPConnection, public_url: str) -> bool:
     origin = request.headers.get('origin')
     if origin is None:
         return True
-    # Compare complete origins, never host suffixes or arbitrary forwarded
-    # headers. The configured public URL covers a rewritten Host and scheme.
-    scheme = {'ws': 'http', 'wss': 'https'}.get(request.url.scheme, request.url.scheme)
-    own = f'{scheme}://{request.url.netloc}'
+    # Only the configured public URL can cover a rewritten Host.
     public = urlsplit(public_url)
-    return origin == own or bool(public.netloc and origin == f'{public.scheme}://{public.netloc}')
+    if public.netloc and origin == f'{public.scheme}://{public.netloc}':
+        return True
+
+    # TLS can end at the proxy. A forwarded scheme can narrow the match,
+    # but can never make an HTTP page acceptable over HTTPS/WSS.
+    scheme, _, authority = origin.lower().partition('://')
+    secure = request.scope.get('scheme') in ('https', 'wss')
+    forwarded = request.headers.get('x-forwarded-proto')
+    if scheme == 'https' and (secure or forwarded != 'http'):
+        default = ':443'
+    elif scheme == 'http' and not secure and forwarded != 'https':
+        default = ':80'
+    else:
+        return False
+
+    # Host is browser-facing: only the browser scheme's default can be omitted.
+    host = request.headers.get('host', '').lower()
+    if not host:
+        return False
+    if ':' not in host or host.endswith(']'):  # hostname or bracketed IPv6 without a port
+        return authority in (host, host + default)
+    return authority in (host, host.removesuffix(default))
 
 
 class BrowserBoundary:
