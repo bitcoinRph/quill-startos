@@ -412,8 +412,10 @@ def scaled_keys(numbers, words):
             yield from n._replace(key=n.key + '0'*power).keys(source=True)
 
 
+_ONES = '|'.join(w for w, n in _SMALL.items() if 0 < n < 10)
+_WEEKS = rf'a|\d{{1,3}}|{"|".join(_SMALL)}|(?:{"|".join(_TENS)})(?:[ -](?:{_ONES}))?'
 _DATE = re.compile(
-    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?:(?P<weeks>a|{"|".join(_SMALL)}|\d{{1,3}}) +weeks?|(?P<fortnight>a fortnight)) +'
+    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?:(?P<weeks>{_WEEKS}) +weeks?|(?P<fortnight>a fortnight)) +'
     rf'(?:from +(?P<anchor>today|tomorrow|now)|(?:on|from|come) +(?P<target>{"|".join(_WEEK)}))|'
     rf'(?P<rel>{"|".join(_REL)})|'
     rf'in (?P<count>{"|".join(_SMALL)}|\d{{1,3}}) (?P<unit>weeks?|days?)|'
@@ -438,7 +440,9 @@ def _read_date(m, base):
     words = m[0]
     if m['weeks'] or m['fortnight']:
         t = (m['weeks'] or 'two').lower()
-        weeks = int(t) if t.isdigit() else _SMALL.get(t, 1)
+        weeks = int(t) if t.isdigit() else _pair([*t.replace('-', ' ').split(), 'week'], 0)[0]
+        if t == 'a':
+            weeks = 1
         days = (_WEEK[m['target'].lower()] - base.weekday()) % 7 if m['target'] else int(m['anchor'].lower() == 'tomorrow')
         return Day(words, base + timedelta(weeks=weeks, days=days))
     if m['partial']:

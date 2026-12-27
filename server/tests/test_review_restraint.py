@@ -11,6 +11,7 @@ TASK = '- [ ] **Otis**: Deliver the uniforms [0:00]'
     ('a week on Monday', '2027-06-14'), ('two weeks on Friday', '2027-06-18'),
     ('a week come Thursday', '2027-06-10'), ('a fortnight from Sunday', '2027-06-20'),
     ('2 weeks come Friday', '2027-06-18'), ('a fortnight on Friday', '2027-06-18'),
+    ('twenty-two weeks on Friday', '2027-11-05'),
 ])
 def test_week_offset_belongs_to_weekday(when, date):
     text, hints = run([f"I'll deliver the uniforms {when}."], TASK)
@@ -27,6 +28,7 @@ def test_never_fall_back_to_nearest_weekday(when):
     ['I will drop the uniforms off on Friday.', 'Actually, scrap that, the coach has them.'],
     ['I will collect the kit.', 'Scratch that.'],
     ['I will collect the kit.', '>Thanks.', 'Actually, scrap that.'],
+    ['The shirts cost $127.', 'Actually, scrap that, I was looking at the wrong page.'],
     ['The game starts at noon.', '>The game starts at 2 pm.'],
     ['We need 38 pinnies.', '>36 pinnies.'],
     ['We need 38 pinnies.', '>Let me check.', '>36.'],
@@ -62,6 +64,7 @@ def test_limit_add_comparison_to_next_two_turns():
 @pytest.mark.parametrize('reply', ['No problem.', 'There is no rush.', 'There will be no delay.',
                                    'Keep the receipt, please.', 'Leave it off.', "I can't change it.",
                                    'Yes, forget that other offer.', 'Never mind, I will pay it.',
+                                   'Too expensive, but I will pay.', 'Too much for me, but yes.',
                                    'Never mind the paperwork, yes.', 'Never mind the form, we will pay.'])
 def test_no_guess_about_a_refusal(reply):
     assert not run(['The rental costs $95.', '>' + reply], 'Rental $95 [0:00]')[1]['warnings']

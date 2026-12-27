@@ -12,7 +12,7 @@ from typing import NamedTuple
 from . import _note_claims as claims
 from . import _note_events as events
 from ._note_repair import split_owner
-from ._note_turns import (_YES, action_text, close, commitment_sentences, delivery, low_priority,
+from ._note_turns import (_YES, accepting, action_text, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
 from ._note_values import _QUANTITY, Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
@@ -498,7 +498,8 @@ def _counters(parts, segments, lookup, base):
         text = rows[j]['text'].strip()
         if text.endswith('?'):
             text = re.split(r'(?<!\d)[,:;—–]|[,:;—–](?!\d| \d{4}\b)', text)[-1].strip()
-        elif _scheduled(before) or not claims.OBJECTION.search(rows[i+1]['text']):
+        elif (_scheduled(before) or not claims.OBJECTION.search(rows[i+1]['text'])
+              or accepting(segments[parts[i+1][0]]['text'])):
             continue
         elif j == i+1 and not parts[j][2].values - old.values:
             withheld[i] = parts[j][0]  # standalone rejection, not a negotiation

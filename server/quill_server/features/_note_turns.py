@@ -208,6 +208,10 @@ def settled(linked, rows, facts, terms):
     return None
 
 
+def accepting(text):
+    return _YES.search(text) or _TAKE.search(text) or duty(text)
+
+
 def rejected(rows, facts):
     """Map an offer to its refusal, not to an arbitrary later negative remark."""
     refused = {}
@@ -216,7 +220,7 @@ def rejected(rows, facts):
             continue
         for j in range(i+1, min(i+3, len(rows))):
             text = rows[j]['text'].strip()
-            if not close(rows, i, j) or not _NEGATIVE.search(text) or _YES.search(text) or _TAKE.search(text) or duty(text):
+            if not close(rows, i, j) or not _NEGATIVE.search(text) or accepting(text):
                 continue
             if j == i+1 or ('joking' in facts[j].terms and f.terms & facts[j].terms):
                 refused[i] = j
