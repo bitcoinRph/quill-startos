@@ -193,7 +193,7 @@ function buildShell() {
 }
 
 function updateRecPills() {
-  const label = recorder.active ? recorder.label : ''
+  const label = recorder.active ? recorder.soundLabel : ''
   const time = fmtClock(recorder.elapsedMs())
   const timer = document.querySelector('.rec-bar .timer')
   if (timer) timer.textContent = time

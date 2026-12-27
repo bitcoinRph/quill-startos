@@ -203,7 +203,7 @@ function recorderPanel(panel) {
   function paintStatus() {
     if (!els.status) return
     const c = recorder.conn
-    const label = recorder.label
+    const label = recorder.soundLabel
     const bad = label !== 'Recording'
     els.pause.disabled = els.mark.disabled = els.stop.disabled = recorder.phase !== 'recording'
     els.stop.hidden = recorder.phase === 'unsaved'

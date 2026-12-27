@@ -40,7 +40,7 @@ export function render(root, route, app) {
       }
     } catch { /* the banner is optional */ }
     // A share picker can close while the live-meetings request is in flight.
-    if (recorder.active) slots.unshift(banner(recorder.label, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
+    if (recorder.active) slots.unshift(banner(recorder.soundLabel, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     if (alive) fill(live, ...slots)
   }
 
