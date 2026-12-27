@@ -29,7 +29,7 @@ def test_all_counted_quotes_can_be_reached(screen):
     assert 'Order 136 units.' in state.meetings.note_draft(mid)['markdown']
 
 
-def test_close_and_add_restore_the_line_even_when_it_moves(screen):
+def test_add_stays_in_list_and_close_restores_the_shifted_line(screen):
     p, _, _ = long_draft(screen)
     missing = p.locator('.review-missing')
     claim = p.locator('[data-line="38"] .review-claim')
@@ -39,13 +39,22 @@ def test_close_and_add_restore_the_line_even_when_it_moves(screen):
     expect(claim).to_be_focused(timeout=1500)
     expect(claim).to_be_in_viewport(ratio=1)
     missing.click()
-    btn(p.get_by_role('article').last, 'Add').click()
-    saved(p)
-    shifted = p.locator('[data-line="39"] .review-claim')
+    left = p.locator('.review-left')
+    btn(left, 'Show more').click()
+    cards = left.get_by_role('article')
+    expect(cards).to_have_count(24)
+    for stamp, following in [('1:10', 115), ('1:15', 116)]:
+        btn(cards.nth(14), 'Add').click()
+        saved(p)
+        expect(cards.nth(14)).to_contain_text(f'Order {following} units.')
+        expect(btn(cards.nth(14), 'Add')).to_be_focused()
+        expect(btn(cards.nth(14), 'Add')).to_be_in_viewport(ratio=1)
+        expect(left.get_by_text(f'Added quote at {stamp}.', exact=True)).to_be_in_viewport(ratio=1)
+    btn(left, 'Close').click()
+    shifted = p.locator('[data-line="40"] .review-claim')
     expect(shifted).to_be_focused()
     expect(shifted).to_be_in_viewport(ratio=1)
-    expect(p.get_by_text('Added quote at 0:55.', exact=True)).to_be_in_viewport(ratio=1)
-    expect(p.locator('.review-left')).to_be_hidden()
+    expect(left).to_be_hidden()
 
 
 def test_page_boundary_in_one_quote_does_not_skip_the_other_amount(screen):
@@ -62,6 +71,16 @@ def test_page_boundary_in_one_quote_does_not_skip_the_other_amount(screen):
     expect(cards).to_have_count(13)
     expect(cards.last.locator('mark')).to_have_text('$300')
     assert state.meetings.note_draft(mid) == draft
+
+
+def test_add_at_page_end_focuses_newly_visible_quote(screen):
+    p, _, _ = long_draft(screen)
+    p.locator('.review-missing').click()
+    cards = p.get_by_role('article')
+    btn(cards.last, 'Add').click()
+    saved(p)
+    expect(cards.last).to_contain_text('Order 112 units.')
+    expect(btn(cards.last, 'Add')).to_be_focused()
 
 
 def test_more_is_private_and_bound_to_the_same_draft(client):

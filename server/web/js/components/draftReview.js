@@ -5,6 +5,7 @@ import { checkList, warningText } from './noteChecks.js'
 
 const button = (label, onclick, cls = '') => h('button', { type: 'button', class: `btn ${cls}`, onclick }, label)
 const pageSize = 12
+const quoteKey = i => JSON.stringify([i.kind, i.at_ms, i.speaker, i.quote, i.detail, i.context])
 const clock = /\[((?:\d+:)?\d+:\d\d(?:\s*,\s*(?:\d+:)?\d+:\d\d)*)\]/g
 const marker = /^(\s*(?:#{1,6}|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)/
 const value = /^(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|half|twice|dozen|quarter|couple|percent|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\w+teenth|\w+tieth|eleventh|twelfth|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow|yesterday|january|february|march|april|may|june|july|august|september|october|november|december)$/i
@@ -118,6 +119,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     h('div', { class: 'row between' }, heading, author))
   const toolbar = h('div', { class: 'row review-nav' }, back, jump, toggle, toSave, options, undo, feedback)
   const left = h('div', { class: 'review-left', hidden: true })
+  const added = h('div', { class: 'small', role: 'status' })
   const list = h('div', { class: 'review-lines' })
   const checks = h('div', { class: 'draft-checks', hidden: true })
   const body = h('div', { class: 'review-body' }, toolbar, saveState, left, list, checks, editor)
@@ -130,12 +132,14 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   let source = [], transcript, following
   let pending = false
   let extra = [], shown = pageSize, lastLine = 0, returnLine = 0
+  let pendingAdd = null
   list.addEventListener('focusin', e => {
     lastLine = Number(e.target.closest('[data-line]')?.dataset.line) || lastLine
   })
 
   function showLeft(open) {
     left.hidden = !open
+    added.textContent = ''
     missing.setAttribute('aria-expanded', String(open))
     if (open) {
       returnLine = editing?.row.number || lastLine || cursor || rows.keys().next().value
@@ -144,14 +148,10 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     }
   }
 
-  function returnToLine(message = '') {
+  function returnToLine() {
     showLeft(false)
     const row = editor.hidden && rows.get(returnLine)
     const target = !editor.hidden ? editor : editing?.input || row?.claim || (missing.hidden ? toggle : missing)
-    if (message) {
-      if (row) row.el.prepend(h('div', { class: 'small', role: 'status' }, message))
-      else feedback.textContent = message
-    }
     target.focus({ preventScroll: true })
     target.scrollIntoView({ block: 'center' })
   }
@@ -452,6 +452,20 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     flush()
   }
 
+  function focusAdd(index) {
+    const cards = [...left.querySelectorAll('article')]
+    const buttons = cards.map(card => card.querySelector('.review-add:enabled'))
+    const target = buttons.slice(index).find(Boolean) || buttons.findLast(Boolean) || left.querySelector('button')
+    if (added.textContent) {
+      const card = target.closest('article')
+      if (card) card.before(added)
+      else left.prepend(added)
+    }
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center' })
+    return target
+  }
+
   function paintLeft() {
     const loaded = [...(draft.left_out || []), ...extra]
     const items = loaded.slice(0, shown)
@@ -465,9 +479,8 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
           const covered = ['## From the call', ...items.map(coveredLine)]
           const result = await more(current.version, covered.join('\n'))
           if (draft !== current || !left.contains(nextPage)) return
-          const key = i => JSON.stringify([i.kind, i.at_ms, i.speaker, i.quote, i.detail, i.context])
-          const seen = new Set(items.map(key))
-          const page = result.items.filter(i => !seen.has(key(i))).slice(0, remaining)
+          const seen = new Set(items.map(quoteKey))
+          const page = result.items.filter(i => !seen.has(quoteKey(i))).slice(0, remaining)
           if (!page.length) {
             status.textContent = 'I couldn’t find the rest. Check the transcript.'
             return
@@ -487,10 +500,12 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       }
     })
     const focused = left.contains(document.activeElement)
-    const index = [...left.querySelectorAll('article')].findIndex(card => card.contains(document.activeElement))
-    if (!items.length) showLeft(false)
+    // At the page boundary the next Add may arrive only with the save reply.
+    const index = pendingAdd?.target === document.activeElement ? pendingAdd.index
+      : [...left.querySelectorAll('article')].findIndex(card => card.contains(document.activeElement))
+    pendingAdd = null
     fill(left, h('div', { class: 'row between' }, h('h3', null, 'Left out'),
-      button('Close', () => returnToLine(), 'ghost sm')), items.map(item => {
+      button('Close', returnToLine, 'ghost sm')), items.map(item => {
       const quote = sentence(item)
       const add = button('Add', () => {
         if (editing) finish(false)
@@ -500,9 +515,13 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
         if (inserted <= cursor) cursor++
         write(current.join('\n'))
         draw()
-        returnToLine(`Added quote at ${fmtClock(item.at_ms)}.`)
+        const card = add.closest('article')
+        const index = [...left.querySelectorAll('article')].indexOf(card)
+        card.remove()
+        added.textContent = `Added quote at ${fmtClock(item.at_ms)}.`
+        pendingAdd = { index, target: focusAdd(index) }
         flush()
-      }, 'sm')
+      }, 'sm review-add')
       add.disabled = readOnly || editor.value.includes(`${item.speaker}: "${quote}"`)
       const at = item.said ? quote.indexOf(item.said) : -1
       const words = at < 0 ? quote : [quote.slice(0, at), h('mark', null, item.said), quote.slice(at + item.said.length)]
@@ -514,11 +533,10 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       h('div', { class: 'row small' }, h('span', { class: 'mono' }, fmtClock(item.at_ms)),
         h('strong', { class: 'grow' }, item.speaker), playAt(item.at_ms), !item.no_add && add), h('div', null, '“', words, '”'))
     }), remaining > 0 && nextPage, status)
-    if (focused) {
-      const buttons = left.querySelectorAll('article button:last-child')
-      const next = buttons[Math.min(index, buttons.length - 1)]
-      const target = left.hidden ? toggle : next && !next.disabled ? next : left.querySelector('button')
-      target.focus({ preventScroll: true })
+    if (focused && index >= 0) focusAdd(index)
+    else if (focused) {
+      left.querySelector('button').focus({ preventScroll: true })
+      if (added.textContent) left.prepend(added)
     }
   }
 
@@ -577,8 +595,15 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       }
     },
     saved(current, sent) {
-      shown = pageSize
-      extra = []
+      // A save refreshes the first page. Keep the rest of the open list,
+      // minus added quotes and anything promoted to the first page.
+      if (added.textContent) {
+        const first = new Set((current.left_out || []).map(quoteKey))
+        extra = extra.filter(i => !first.has(quoteKey(i)) && !current.markdown.includes(quoteLine(i, sentence(i))))
+      } else {
+        shown = pageSize
+        extra = []
+      }
       draft = current
       if (sent === checked) {
         checked = draft.checked || []
