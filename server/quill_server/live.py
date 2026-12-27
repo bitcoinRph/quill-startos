@@ -26,7 +26,7 @@ from .errors import ApiError, conflict
 from .meetings import MeetingService
 from .models import ModelManager
 from .storage import WavWriter, next_segment_file
-from .util import slug
+from .util import parse_iso, slug, utcnow
 
 log = logging.getLogger("quill.live")
 
@@ -851,6 +851,7 @@ class LiveHub:
         self.models = models
         self.worker = worker
         self.sessions: dict[str, LiveMeeting] = {}
+        self.waiting: dict[str, asyncio.TimerHandle] = {}
         # The speakers feature sets this (it is a plugin: core never imports it).
         self.voices: VoiceTagger | None = None
         # Queues a pass over a meeting's saved audio (the job runner's; set by AppState).
@@ -886,6 +887,21 @@ class LiveHub:
         self.sessions[row["id"]] = session
         return session
 
+    def expect_browser(self, meeting_id: str, created_at: str | None = None) -> None:
+        """A tab can disappear between creating a meeting and opening its socket."""
+        def expire() -> None:
+            self.waiting.pop(meeting_id, None)
+            row = self.meetings.row(meeting_id)
+            if row and row['status'] == 'scheduled' and meeting_id not in self.sessions:
+                self.meetings.db.execute("UPDATE meetings SET capture_end='expired' WHERE id=?", (meeting_id,))
+                self.meetings.fail(meeting_id, 'no audio received')
+
+        age = max(0.0, (utcnow() - parse_iso(created_at)).total_seconds()) if created_at else 0.0
+        if age >= BROWSER_GRACE_S:
+            expire()
+        else:
+            self.waiting[meeting_id] = asyncio.get_running_loop().call_later(BROWSER_GRACE_S - age, expire)
+
     def resume_browser(self, meeting_id: str) -> None:
         meeting = self.session(meeting_id)
         meeting.recovered = True  # in-flight recognition died with the process
@@ -910,6 +926,9 @@ class LiveHub:
         await session.stop()
 
     async def shutdown(self) -> None:
+        for timer in self.waiting.values():
+            timer.cancel()
+        self.waiting.clear()
         for session in list(self.sessions.values()):
             await session.drain()
             session.abandon()

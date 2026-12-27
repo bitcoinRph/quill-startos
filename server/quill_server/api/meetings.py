@@ -104,6 +104,8 @@ def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depe
     request.state.recording_start = body.source == 'browser'
     fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
     row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    if body.source == 'browser':
+        state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
     return meeting_view(state, row)
 
 
