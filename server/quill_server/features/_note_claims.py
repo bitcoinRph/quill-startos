@@ -61,7 +61,8 @@ def counter(parts, start, lookup):
     text = row['text']
     cue = _REFUSAL.search(text)
     if not cue:
-        if '?' in text:
+        # A named proposal without a refusal belongs to the comparison view.
+        if '?' in text and not subject(fact):
             return start, text, fact
         return None
     if '?' in text or OBJECTION.search(text):
