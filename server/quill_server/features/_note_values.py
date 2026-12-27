@@ -413,7 +413,8 @@ def scaled_keys(numbers, words):
 
 
 _DATE = re.compile(
-    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?P<weeks>a|{"|".join(_SMALL)}|\d{{1,3}}) +weeks? +from +(?P<anchor>today|tomorrow|now)|'
+    rf'\b(?:(?P<iso>\d{{4}}-\d\d-\d\d)|(?:(?P<weeks>a|{"|".join(_SMALL)}|\d{{1,3}}) +weeks?|(?P<fortnight>a fortnight)) +'
+    rf'(?:from +(?P<anchor>today|tomorrow|now)|(?:on|from|come) +(?P<target>{"|".join(_WEEK)}))|'
     rf'(?P<rel>{"|".join(_REL)})|'
     rf'in (?P<count>{"|".join(_SMALL)}|\d{{1,3}}) (?P<unit>weeks?|days?)|'
     r"(?P<eve>new year['’]?s eve)|(?P<end>end of (?:the |this )?month)|"
@@ -435,10 +436,11 @@ class Day(NamedTuple):
 
 def _read_date(m, base):
     words = m[0]
-    if m['weeks']:
-        t = m['weeks'].lower()
+    if m['weeks'] or m['fortnight']:
+        t = (m['weeks'] or 'two').lower()
         weeks = int(t) if t.isdigit() else _SMALL.get(t, 1)
-        return Day(words, base + timedelta(weeks=weeks, days=int(m['anchor'].lower() == 'tomorrow')))
+        days = (_WEEK[m['target'].lower()] - base.weekday()) % 7 if m['target'] else int(m['anchor'].lower() == 'tomorrow')
+        return Day(words, base + timedelta(weeks=weeks, days=days))
     if m['partial']:
         return Day(words, None, ordinal=next(iter(ordinals(words))))
     if m['eve']:
@@ -459,9 +461,8 @@ def _read_date(m, base):
         weekday = _WEEK[m['weekday'].lower()]
         delta = weekday - base.weekday()
         mod = (m['mod'] or '').lower()
-        if m.string[max(0, m.start() - 16):m.start()].lower().endswith(('week from ', 'weeks from ', 'week after ')):
-            return Day(words, None, weekday, 'ambiguous')
-        if mod == 'next' and delta > 0:
+        prefix = m.string[max(0, m.start() - 40):m.start()]
+        if mod == 'next' and delta > 0 or re.search(r'\b(?:weeks?|fortnight) +(?:from|after|on|come) +$', prefix, re.I):
             return Day(words, None, weekday, 'ambiguous')
         if mod == 'last':
             delta = delta % 7 - 7
