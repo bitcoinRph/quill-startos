@@ -1,0 +1,82 @@
+"""Private transcript pointers, independent of the decision checks."""
+from io import BytesIO
+from zipfile import ZipFile
+
+import pytest
+
+from quill_server.features.notecheck import check
+from .conftest import seed_meeting, sign_in, state_of
+from .test_note_review import Effects
+
+
+def review(note, *words, stamps=None):
+    rows = [dict(speaker=f'S{i}', text=t, start_ms=stamps[i] if stamps else 4000*i) for i, t in enumerate(words)]
+    return check(note, rows, '2027-06-01', [], '')
+
+
+@pytest.mark.parametrize('claim,other,repeat,unrelated', [
+    ('Sailing 14:30', 'At three pm.', 'Half past two pm.', 'Three hours.'),
+    ('Sorting at six', 'Eight?', '6:00.', 'Eight bins.'),
+    ('Visit Tuesday', 'Friday.', 'Tuesday.', '18 guests.'),
+    ('Trip June 12', 'June thirteenth.', '2027-06-12.', 'At noon.'),
+    ('Pass £62', 'Fifty pounds.', 'Sixty two pounds.', '50 tickets.'),
+    ('Print 24 maps', 'Eighteen.', 'Two dozen maps.', '$18.'),
+    ('Reserve 1 hour', 'Two hours.', 'Sixty minutes.', '30 chairs.'),
+    ('Pack 12 or 15 pens', '16 pens.', 'Fifteen pens.', '15%.'),
+    ('Rent $120 and 3 desks', 'Four desks.', 'Three desks.', 'Six minutes.'),
+])
+def test_only_a_distinct_reading(claim, other, repeat, unrelated):
+    note = claim + ' [0:00]'
+    result = review(note, claim, other, 'Let me look.')
+    assert result['following']['1']['source'] == 0
+    assert not result['warnings']
+    assert not review(note, claim, repeat, unrelated).get('following')
+    assert not review(note, claim, unrelated, repeat, other).get('following')
+
+
+def test_each_citation_uses_transcript_order_and_only_two_rows_even_across_silence():
+    claim = 'Visit Tuesday'
+    result = review(f'{claim}\n{claim} [0:00, 0:12] [0:12]\nWalk [0:12]\n{claim} [1:10]',
+                    'Boarding.', 'Welcome.', 'Weather.', 'Luggage.', claim, 'Checking.', 'Friday.', 'Later.',
+                    stamps=[0, 2000, 4000, 12000, 12000, 51000, 69000, 71000])
+    assert result['following'] == {'2': {'source': 4, 'spans': [[0, 9], [0, 7]]}}
+
+
+def test_private_pointers_recomputed_on_edit_not_sent_to_key_share_export_or_events(make_client):
+    effects = Effects()
+    c = make_client(webhook_client=effects.client)
+    state = state_of(c)
+    mid = seed_meeting(c, [('A', 0, 500, 'Hire 18 carts.'), ('B', 700, 1400, 'Take 23 carts.')])
+    path = f'/api/v1/meetings/{mid}'
+    url = path + '/notes/draft'
+    share = c.post(path + '/shares', json={}).json()['token']
+    c.portal.call(state.hooks.drain)
+    effects.watch(state)
+    sub = c.portal.call(state.bus.subscribe, mid)
+    note = 'Hire 18 carts [0:00]'
+    receipt = c.put(path + '/notes', json={'markdown': note})
+    assert receipt.is_success and 'following' not in receipt.text
+    assert c.get(url).json()['draft'] is None
+    sign_in(c)
+    draft = c.get(url).json()['draft']
+    assert draft['following'] == {'1': {'source': 0, 'spans': [[0, 14]]}}
+    assert not draft['review_keys'] and not draft['checked']
+    assert sub.queue.empty()
+    effects.silent()
+    for text, expected in [('## Travel\n' + note, ['2']), ('Hire 23 carts [0:00]', []), (note, ['1'])]:
+        draft = c.patch(url, json=dict(markdown=text, version=draft['version'])).json()
+        assert draft['markdown'] == text and list(draft.get('following', {})) == expected
+        assert c.get(url).json()['draft'] == draft
+    for publish in (False, True):
+        if publish:
+            assert c.post(url + '/publish', json=dict(markdown=note, version=draft['version'])).is_success
+            c.portal.call(state.hooks.drain)
+            assert effects.events and not sub.queue.empty()
+        for view in (path + '?include=notes', '/api/v1/public/shares/' + share):
+            resp = c.get(view)
+            assert resp.is_success and 'following' not in resp.text
+        with ZipFile(BytesIO(c.get('/api/v1/export').content)) as archive:
+            assert all(b'following' not in archive.read(name) for name in archive.namelist())
+        while not sub.queue.empty():
+            assert 'following' not in str(sub.queue.get_nowait())
+        assert 'following' not in str((effects.events, effects.sent))
