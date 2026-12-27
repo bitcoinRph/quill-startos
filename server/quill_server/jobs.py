@@ -159,7 +159,7 @@ class JobRunner:
         if not tracks or not transcribed:
             meetings.fail(row["id"], "no audio files to transcribe")
             return
-        meetings.replace_segments(row["id"], items)
+        meetings.replace_segments(row["id"], items, from_audio=True)
         engine = self.worker.engine
         meetings.complete(row["id"], engine=engine.name, model=engine.model, duration_ms=duration)
 

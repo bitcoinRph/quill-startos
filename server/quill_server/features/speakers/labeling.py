@@ -7,11 +7,8 @@ from typing import Sequence
 
 import numpy as np
 
+from ...transcripts import MIXED_KINDS
 from .matching import CLUSTER_DISTANCE, best_match, cluster, cosine, normalize
-
-# Tracks whose audio holds several voices. The others (a Jitsi participant, the
-# browser microphone) keep the name they were registered with.
-MIXED_KINDS = ("system", "upload")
 
 
 def speaker_label(cluster_index: int) -> str:

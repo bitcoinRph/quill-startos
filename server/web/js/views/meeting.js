@@ -187,7 +187,8 @@ export function render(root, route, app) {
       lastStatus = m.status
       paintHeader()
       if (!keepNotes) notesBox.set(m.user_notes_md)
-      if (first || statusChanged) { job = null; loadDraft() }
+      if (first || statusChanged) job = null
+      if (first || statusChanged || transcript) loadDraft(true)
       paintAi()
       if (first || statusChanged || transcript) { await loadTranscript(); paintAi() }
       paintSpeakers()
@@ -453,14 +454,25 @@ export function render(root, route, app) {
     draftTimer = setTimeout(loadDraft, delay)
   }
 
-  async function loadDraft() {
-    if (!alive || (!generating && (draft || notesBusy))) return
+  async function loadDraft(refresh = false) {
+    if (!alive || (!generating && (notesBusy || (draft && !refresh)))) return
     const request = ++draftRequest
     try {
       const res = await api.get(draftPath)
       if (!alive || request !== draftRequest) return
       const last = job?.state
       job = res
+      // A speaker edit can change the review, not the person's text. Never
+      // replace a local edit or adopt another tab's changes as our own.
+      if (draft && !generating) {
+        if (!res.draft || saving || dirty() || saveError || editor.value !== res.draft.markdown ||
+            suggestion.value !== (res.draft.title || '')) return
+        if (draft.version === res.draft.version && draft.stale === res.draft.stale) return
+        draft = res.draft
+        review.saved(draft, review.checked)
+        paintAi()
+        return
+      }
       if (res.draft && !generating) {
         draft = res.draft
         editor.value = draft.markdown

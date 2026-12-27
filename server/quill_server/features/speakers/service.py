@@ -578,6 +578,7 @@ class SpeakerService:
             if changed:
                 if not split:
                     meetings.inputs_changed(meeting_id)
+                    meetings.speakers_changed(meeting_id)
                 db.execute("UPDATE meetings SET updated_at=? WHERE id=?", (iso(), meeting_id))
         return changed
 

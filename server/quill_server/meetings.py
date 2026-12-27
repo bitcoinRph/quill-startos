@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import sqlite3
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
@@ -38,6 +39,42 @@ SORT_TS = "COALESCE(m.started_at, m.created_at)"
 
 Row = dict[str, Any]
 REVIEW_NOTICE = "Unpublished AI draft waiting for review in Quill. Ask the person to sign in and review it there."
+
+
+def _named_turns(old: list[Row], recognized: list[Row], mixed: set[str]) -> list[Row]:
+    """Only the audio job supplies provisional names. Match within a track, never by seq.
+
+    Diarization may have cut one utterance into several turns. Reuse those
+    cuts only if the outer bounds, filtered text and every timed word agree.
+    """
+    tracks = defaultdict(list)
+    for turn in old:
+        if turn['track_id'] in mixed:
+            tracks[turn['track_id']].append(turn)
+    positions = defaultdict(int)
+    result = []
+    for item in recognized:
+        tid = item.get('track_id', '')
+        turns = tracks[tid]
+        first = positions[tid]
+        while first < len(turns) and turns[first]['start_ms'] < item['start_ms']:
+            first += 1
+        end = first
+        while end < len(turns) and turns[end]['end_ms'] <= item['end_ms']:
+            end += 1
+            if turns[end-1]['end_ms'] == item['end_ms']:
+                break
+        parts = turns[first:end]
+        if (parts and parts[0]['start_ms'] == item['start_ms'] and parts[-1]['end_ms'] == item['end_ms']
+                and all(a['words'] and b['words'] and a['end_ms'] == a['words'][-1]['e']
+                        and b['start_ms'] == b['words'][0]['s'] for a, b in zip(parts, parts[1:]))
+                and ' '.join(p['text'] for p in parts) == item['text']
+                and [w for p in parts for w in p['words'] or []] == (item.get('words') or [])):
+            result.extend(parts)
+        else:
+            result.append(item)
+        positions[tid] = end
+    return sorted(result, key=lambda s: (s['start_ms'], s['end_ms']))
 
 
 def normalize_attendees(value: Sequence[Any] | None) -> list[dict[str, str]]:
@@ -237,6 +274,7 @@ class MeetingService:
                     (old, new, old, new, row["id"]),
                 )
             self._set(row["id"], {"notes_revision": new_id("rev")})
+            self.speakers_changed(row['id'])
         if row["status"] == "ready":
             self.write_files(row["id"])
         return self.require(row["id"])
@@ -525,7 +563,8 @@ class MeetingService:
             self.hooks.emit("segment.added", meeting_id, segment)
         return segment
 
-    def replace_segments(self, meeting_id: str, items: Sequence[Row], *, filter_text: bool = True) -> None:
+    def replace_segments(self, meeting_id: str, items: Sequence[Row], *, filter_text: bool = True,
+                         from_audio: bool = False) -> None:
         """Replace the transcript, numbering ``seq`` in time order.
 
         ``filter_text=False`` stores the text as given (an imported transcript
@@ -542,9 +581,14 @@ class MeetingService:
             self.inputs_changed(meeting_id)
             # Compare after vocabulary filters, ignoring sequence and track
             # identifiers. An import's first transcript accompanies its draft.
-            if self.has_draft(meeting_id):
+            reviewing = self.has_draft(meeting_id)
+            if reviewing or from_audio:
                 old = sorted(self.segments(meeting_id), key=lambda s: (s['start_ms'], s['end_ms']))
-                if old and (len(old) != len(ordered) or any(evidence(a) != evidence(b) for a, b in zip(old, ordered))):
+                if from_audio and old:
+                    mixed = {t['id'] for t in self.tracks(meeting_id) if t['kind'] in transcripts.MIXED_KINDS}
+                    ordered = _named_turns(old, ordered, mixed)
+                if reviewing and old and (len(old) != len(ordered) or any(
+                        evidence(a) != evidence(b) for a, b in zip(old, ordered))):
                     self.db.execute('UPDATE note_drafts SET stale=1 WHERE meeting_id=?', (meeting_id,))
             self.db.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
             for seq, s in enumerate(ordered, start=1):
@@ -691,6 +735,35 @@ class MeetingService:
 
     def has_draft(self, meeting_id: str) -> bool:
         return bool(self.db.scalar('SELECT 1 FROM note_drafts WHERE meeting_id=?', (meeting_id,)))
+
+    def speakers_changed(self, mid: str) -> None:
+        """Recheck actual name decisions under the writer's lock, not ASR defaults.
+
+        A new owner warning must reach even a reviewer with an older tab open.
+        Don't invalidate a review just because an already flagged, unchecked
+        line still has the same issue under a different display name.
+        """
+        old = self.db.one('SELECT * FROM note_drafts WHERE meeting_id=? AND stale=0', (mid,))
+        if not old:
+            return
+        text = old['markdown']
+        warnings = json.loads(old['warnings_json'])
+        repairs = remaining_repairs(text, text, warnings)
+        _, issues, omitted = self._check_draft(self.require(mid), text, repairs, old['digest_md'], fresh=False)
+        result = json.loads(omitted)
+        checked = json.loads(old['checked_json'])
+        kept = sorted(set(checked).intersection(result['review_keys'].values()))
+
+        def flags(items):
+            return [{k: v for k, v in w.items() if k != 'speaker'} for w in items]
+
+        previous = json.loads(old['omissions_json'])
+        if (checked == kept and flags(warnings) == flags(json.loads(issues))
+                and flags(previous.get('left_out', [])) == flags(result['left_out'])
+                and previous.get('left_out_more') == result['left_out_more']):
+            return
+        self.db.execute('UPDATE note_drafts SET version=?, warnings_json=?, omissions_json=?, checked_json=? '
+                        'WHERE meeting_id=?', (new_id('drf'), issues, omitted, json.dumps(kept), mid))
 
     def note_draft(self, meeting_id: str) -> Row | None:
         row = self.require(meeting_id)
