@@ -98,6 +98,7 @@
 .review-main > span { color: var(--muted); }
 .review-main .review-claim { flex: 1; min-width: 0; display: block; text-align: start; padding: 4px; font-weight: 400; line-height: 1.5; }
 .review-main .btn.sm { padding-inline: 6px; color: var(--accent-ink); }
+.review-context { margin: 3px 12px 6px; line-height: 1.45; }
 .review-reason { padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface-2); color: var(--muted); }
 .needs-check .review-reason { background: var(--warn-soft); color: var(--warn); }
 .review-source, .review-left { background: var(--surface-2); border-radius: var(--r-sm); margin: 8px 0; padding: 8px 12px; }

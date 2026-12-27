@@ -14,7 +14,7 @@ from . import _note_events as events
 from ._note_repair import split_owner
 from ._note_turns import (_YES, action_text, chatter, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
-from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
+from ._note_values import _QUANTITY, Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
 _LINK = re.compile(rf'\[({CLOCK_PATTERN}(?:\s*,\s*{CLOCK_PATTERN})*)\]')
@@ -370,11 +370,95 @@ def _same(before, after):
     return not set(events._keys(before, spoken=True)).isdisjoint(events._keys(after, spoken=False))
 
 
-def _duration(text, value):
+_UNIT = re.compile(r'\s+(minute|hour|day|week)s?\b', re.I)
+_NEXT_WORD = re.compile(r'\s+(\w+)')
+
+
+def _duration(text, value, end=None):
     if isinstance(value, Number) and not value.currency and re.fullmatch(r'\d{1,9}(?:\.\d{1,6})?', value.key):
-        unit = re.match(r'\s+(minute|hour|day|week)s?\b', text.partition(value.words)[2], re.I)
+        unit = _UNIT.match(text, end) if end is not None else _UNIT.match(text.partition(value.words)[2])
         if unit:
             return unit[0], Decimal(value.key) * {'minute': 1, 'hour': 60, 'day': 1440, 'week': 10080}[unit[1].lower()]
+
+
+def _typed_values(text, fact, *, spoken=False, shorthand=False, price=False):
+    for day in fact.days:
+        if day.when or day.ordinal or day.weekday is not None:
+            yield 'weekday' if day.weekday is not None else 'date', events._keys(day, spoken)
+    clocks = {n.words: n for n in events.clocks(fact, shorthand=shorthand)}
+    topic = _offer_topic(fact) if price else set()
+    end = 0
+    for n in fact.numbers:
+        # Equal numbers in the same line can have different units.
+        start = text.find(n.words, end)
+        if start < 0:
+            continue
+        end = start + len(n.words)
+        if n.words.lower().endswith(('%', 'percent', 'per cent')):
+            continue
+        if n.words.lower() == 'one' and not n.display and not n.alternatives:
+            continue  # The scanner supplies a display for a counted one, not a pronoun.
+        if span := _duration(text, n, end):
+            yield 'duration', (span[1],)
+        elif n.words in clocks:
+            yield 'clock', clocks[n.words].keys(source=spoken)
+        else:
+            kind = 'money' if n.currency or n.display.startswith(('$', '£', '€')) else 'count'
+            if price and kind == 'count':
+                # Keep named quantities separate: “50 tickets” but not “50 works”.
+                after = _NEXT_WORD.match(text, end)
+                word = after[1].casefold() if after else ''
+                if not (_QUANTITY.fullmatch(word) or word.endswith('s') and word in topic):
+                    kind = 'bare'
+            yield kind, n.keys(source=spoken)
+
+
+def _different(written, text, fact):
+    if 'money' in written:
+        # A bare reply can repeat either value on a line with both a price and a count.
+        written = dict(written, bare=written['money'].union(written.get('count', ())))
+    values = _typed_values(text, fact, spoken=True, shorthand='clock' in written, price='money' in written)
+    return any(kind in written and written[kind].isdisjoint(keys) for kind, keys in values)
+
+
+def _following(body, written, times, index, rows, lookup):
+    """One window per line. Index the original transcript, not the checker's joined speech."""
+    values = defaultdict(set)
+    for kind, keys in _typed_values(body, written):
+        values[kind].update(keys)
+    if not values:
+        return
+    cited = set(times)
+    for time in times:
+        group = index.get(time)
+        if not group:
+            continue
+        # A link has only second precision. Prefer the speaker who said the
+        # line's value, otherwise start after the whole cited moment.
+        i = group[-1]
+        for j in group[:-1]:
+            text = rows[j]['text']
+            if any(kind in values and not values[kind].isdisjoint(keys)
+                   for kind, keys in _typed_values(text, lookup(text), spoken=True)):
+                i = j
+                break
+        turns = [s['text'] for s in rows[i+1:i+3]]
+        changed = [_different(values, text, lookup(text)) and
+                   (j <= group[-1] or rows[j]['start_ms'] // 1000 * 1000 not in cited)
+                   for j, text in enumerate(turns, i+1)]
+        if not any(changed):
+            continue
+        spans = []
+        for text, match in zip(turns, changed):
+            start, end = 0, len(text)
+            if end > 160:
+                for sentence in claims._END.split(text):
+                    if not match or _different(values, sentence, lookup(sentence)):
+                        start = text.index(sentence)
+                        end = start + len(sentence)
+                        break
+            spans.append([start, end])
+        return dict(source=i, spans=spans)
 
 
 def _assent(text, echo, topic):
@@ -830,6 +914,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             cache[text] = scanned[text] if scanned and text in scanned else scan(text, base)
         return cache[text]
 
+    transcript = segments
     segments = join_numbers(segments)
     facts = []
     index = defaultdict(list)
@@ -852,6 +937,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     own_keys = {k for n in own.numbers for k in n.keys(source=True)}
     known_days = own.days + [day for f in facts for day in f.days]
     used, mentioned, terms = defaultdict(set), defaultdict(list), set()
+    following = {}
     schedule = events.Index()
     warnings = list({(r['line'], r['kind'], r['detail']): dict(r) for r in repairs}.values())
     repaired = defaultdict(set)
@@ -968,6 +1054,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if (task or written.values or len(claim.split()) > 1) and claim and claim not in own_text:
                 warn('no_source', claim)
         if linked and not email:
+            if context := _following(body, written, times, index, transcript, lookup):
+                following[str(line)] = context
             for topic, value in _comparison(written, participants):
                 references[topic][value] = line, segments[min(linked)]
             if section == 'open questions' and (answer := settled(linked, segments, facts, written.terms)):
@@ -1129,4 +1217,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
                                                  base, refused, schedule, obsolete, replacements,
                                                  rejected_parts, reports, moves)
-    return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)
+    result = dict(warnings=warnings, left_out=left, left_out_more=more)
+    if following:
+        result['following'] = following
+    return '\n'.join(lines), result

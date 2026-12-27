@@ -110,6 +110,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   let lines = []
   let rows = new Map()
   let issues = new Map()
+  let source = [], transcript, following
   let pending = false
 
   function showLeft(open) {
@@ -140,12 +141,9 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     return b
   }
 
-  function excerpt(row, time) {
-    const data = segments()
-    const index = data.findIndex(s => Math.floor(s.start_ms / 1000) === time / 1000)
+  function excerpt(row, pieces) {
     const box = h('div', { class: 'review-source', role: 'region', 'aria-label': `Source for line ${row.number}` })
     const names = new Set()
-    const pieces = index < 0 ? [] : data.slice(index, index + 3)
     for (const s of pieces) {
       for (const word of nameOf(s).match(/\p{L}+/gu) || []) names.add(word.toLowerCase())
       const sourceWords = new Set(s.text.toLowerCase().match(/\p{L}+/gu))
@@ -172,19 +170,24 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     row.claim.setAttribute('aria-expanded', 'false')
     row.el.classList.remove('is-open')
     for (const mark of row.claim.querySelectorAll('mark')) mark.replaceWith(mark.textContent)
-    fill(row.evidence)
     opened = null
+    decorate(row)
   }
 
-  function expand(row, time = row.times[0], force = false) {
+  function expand(row, time = row.link ?? row.times[0], force = false) {
     const same = opened?.row === row && opened.time === time
     collapse()
     if (same && !force) return
-    opened = { row, time }
+    const data = segments()
+    const index = row.link != null && time === row.link ? row.following.source
+      : data.findIndex(s => Math.floor(s.start_ms / 1000) === time / 1000)
+    const pieces = index < 0 ? [] : data.slice(index, index + 3)
+    opened = { row, time, pieces }
     cursor = row.number
     row.claim.setAttribute('aria-expanded', 'true')
     row.el.classList.add('is-open')
-    fill(row.evidence, excerpt(row, time))
+    decorate(row)
+    fill(row.evidence, excerpt(row, pieces))
     row.el.scrollIntoView({ block: 'start' })
   }
 
@@ -198,7 +201,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const row = all.find(r => r.number > cursor) || all[0]
     if (!row) return
     row.claim.focus({ preventScroll: true })
-    expand(row, row.times[0], true)
+    expand(row, undefined, true)
   }
 
   function totals() {
@@ -217,10 +220,31 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     undo.hidden = !deleted || readOnly
   }
 
+  function context(row, warnings) {
+    const info = row.raw === source[row.number - 1] && !draft.stale && following?.[row.number]
+    row.following = info
+    const anchor = info && transcript[info.source]
+    row.link = anchor ? Math.floor(anchor.start_ms / 1000) * 1000 : null
+    if (opened?.row === row) return opened.pieces
+    fill(row.evidence)
+    if (!anchor || editing?.row === row || !transcript[info.source + info.spans.length]) return []
+    const turns = transcript.slice(info.source + 1, info.source + 1 + info.spans.length)
+    // An existing exchange mark already gives both quotations.
+    if (warnings.some(w => w.proposal && turns[0].text.includes(w.proposal) && turns[1]?.start_ms === w.at_ms)) return []
+    const shown = turns.map((s, i) => {
+      const [start, end] = info.spans[i]
+      return { ...s, text: Array.from(s.text).slice(start, end).join('') }
+    })
+    row.evidence.append(h('div', { class: 'review-context small muted' }, h('div', null, 'Said right after'),
+      shown.map(s => h('div', null, h('strong', null, nameOf(s)), ': ', s.text))))
+    return shown
+  }
+
   function decorate(row) {
     const info = issues.get(row.number)
-    const active = info && info.raw === row.raw
+    const active = info && source[row.number - 1] === row.raw
     const done = active && checked.includes(info.key)
+    const shown = context(row, active && !done ? info.items : [])
     row.el.classList.toggle('needs-check', !!active && !done)
     row.reason.hidden = !active
     if (!active) {
@@ -239,6 +263,11 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     }, 'sm')
     control.disabled = readOnly || !info.key
     const reasons = info.items.map(w => {
+      if (w.quote && shown.some(s => s.start_ms === w.at_ms && s.speaker === w.speaker &&
+          (s.text.includes(w.quote) || w.quote.includes(s.text)))) {
+        return warningText({ ...w, proposal: null, quote: null })
+      }
+      if (w.proposal && shown.some(s => s.text.includes(w.proposal))) return warningText({ ...w, proposal: null })
       if (['owner_unknown', 'withdrawn', 'settled_question', 'other_date_in_line', 'summary_conflict'].includes(w.kind)) return warningText(w)
       if (w.kind === 'no_source') return 'This line has no time link.'
       if (w.kind === 'changed_after') return w.proposal ? warningText(w) : `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
@@ -323,6 +352,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const { value, format } = lineEditor(row)
     const input = h('textarea', { class: 'textarea', rows: 3, autocomplete: 'off', 'aria-label': `Edit line ${row.number}`, value })
     editing = { row, input, original: editor.value }
+    if (opened?.row !== row) fill(row.evidence)
     input.oninput = () => {
       const contents = input.value.split('\n').map(format)
       write([...lines.slice(0, row.number - 1), ...contents, ...lines.slice(row.number)].join('\n'))
@@ -427,7 +457,9 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
 
   function hints() {
     issues = new Map()
-    const source = draft.markdown.split('\n')
+    source = draft.markdown.split('\n')
+    following = draft.following
+    transcript = segments()
     let inSummary = false
     unlinked.hidden = !source.some(raw => {
       if (/^\s*#/.test(raw)) {
@@ -439,7 +471,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     unlinked.textContent = unlinked.hidden ? '' : 'Some summary text has no time links.'
     for (const w of draft.warnings || []) {
       if (!w.line) continue
-      if (!issues.has(w.line)) issues.set(w.line, { items: [], raw: source[w.line - 1], key: draft.review_keys?.[w.line] })
+      if (!issues.has(w.line)) issues.set(w.line, { items: [], key: draft.review_keys?.[w.line] })
       issues.get(w.line).items.push(w)
     }
     fill(checks, checkList(draft))
@@ -467,7 +499,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
         showLeft(false)
         hints()
         mode(false)
-      } else if (readOnly !== editor.readOnly) {
+      } else if (readOnly !== editor.readOnly || transcript !== segments()) {
         readOnly = editor.readOnly
         for (const b of body.querySelectorAll('.review-main > .btn:last-child, .review-form button')) b.disabled = readOnly
         if (editing) editing.input.readOnly = readOnly
