@@ -597,7 +597,8 @@ def _obsolete(parts, rows, revisions, reports):
         for word in topic:
             if word in revisions and word in last and _REVISION.search(text):
                 j, prior = last[word]
-                if len(prior.numbers) == 1 and current and prior.values.isdisjoint(current):
+                if (len(prior.numbers) == 1 and current and prior.values.isdisjoint(current)
+                        and not any(events.clocks(prior))):
                     gone[j].update(dict.fromkeys(prior.values, i))
             if current:
                 last[word] = i, fact
