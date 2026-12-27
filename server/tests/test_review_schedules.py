@@ -210,6 +210,31 @@ def test_repeated_value_inside_refusal(first, refusal, proposal, yes):
     assert additions(turns, first + ' [0:00]') == ([turns[-1]] if yes else [])
 
 
+@pytest.mark.parametrize('first,reply,echo', [
+    ('The vault opens at 7:30.', 'No, 8:45?', '8:45 works.'),
+    ('The rent is $1,450.', 'Too high, $1,300?', '$1,300, yes.'),
+    ('The van leaves at four.', 'Too soon. Five?', 'Five works.'),
+    ('Pack thirty cartons.', 'Too many. Twenty?', 'Twenty, yes.'),
+])
+def test_added_echo_stays_added(first, reply, echo):
+    turns = [first, '>' + reply, echo]
+    assert additions(turns) == [echo]
+    assert not additions(turns, f'- Enzo: "{echo}" [0:00:08]')
+
+
+def test_unrelated_question_after_no_does_not_remove_first_slot():
+    first = 'The jury meets Monday.'
+    turns = [first, '>No. The council meets Tuesday?', 'Tuesday works.']
+    assert not run(turns, first + ' [0:00]')[1]['warnings']
+    assert first in additions(turns)
+
+
+def test_objection_without_an_alternative_still_rejects_quantity():
+    turns = ['The frame costs $370.', ">I can't afford that."]
+    assert not additions(turns)
+    assert run(turns, 'Frame $370 [0:00]')[1]['warnings']
+
+
 @pytest.mark.parametrize('result,valid', [('printed', True), ('laminated', False), ('reprinted', False)])
 def test_match_action_to_promised_result(result, valid):
     task = '- [ ] **Enzo**: Print the badges [0:00]'
