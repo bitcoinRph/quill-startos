@@ -47,14 +47,17 @@ _BREAK = re.compile(r'(?<=[.!?;])\s+|,?\s+(?:and|but)\s+', re.I)
 class Topic(NamedTuple):
     names: frozenset
     roles: frozenset
+    additional: bool = False
 
     def matches(self, other):
         # Shared scheduling verbs alone don't identify two named events.
         if self.roles and other.roles and self.roles.isdisjoint(other.roles):
             return False
+        if (self.additional or other.additional) and self.names != other.names:
+            return False  # a shared role or a shorter name cannot cover a second event
         if self.names and other.names:
             return self.names <= other.names or other.names <= self.names
-        return bool(self.roles & other.roles or self == other)
+        return bool(self.roles & other.roles or (self.names, self.roles) == (other.names, other.roles))
 
 
 def topic_of(f):
@@ -66,7 +69,7 @@ def topic_of(f):
         roles.add('meet')
     if 'talk' in tokens:
         words.add('talk')
-    return Topic(frozenset(words - _ROLES.keys()), frozenset(roles))
+    return Topic(frozenset(words - _ROLES.keys()), frozenset(roles), bool(tokens & {'too', 'also'}))
 
 
 def clocks(f, *, shorthand=False):
