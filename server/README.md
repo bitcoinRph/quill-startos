@@ -73,6 +73,11 @@ tracks that connection registered; a meeting with no connected client for 5 minu
 over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track`, `bad_sample_rate`,
 `model_not_ready`, `unknown_track`, `bad_frame`, `frame_too_large`, `meeting_closed`.
 
+Quill starts a new WAV at or before six hours per track. Each piece uses the same call clock.
+On restart, Quill splits an old WAV that is too large for its header. It keeps the original in
+the meeting folder, so leave room for another copy. If a meeting cannot be repaired, Quill
+marks it incomplete, logs the meeting ID and moves on to the next one.
+
 ## Decisions and deviations
 
 - **IDs** are `not_`/`fol_`/`whe_` + 14 base62 characters (spec 5), jobs/keys/templates use `job_`/`key_`/`tpl_`.
