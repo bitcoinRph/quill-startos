@@ -48,7 +48,7 @@ class Recorder extends EventTarget {
     this.origin = 0
     this.ws = null
     this.queues = new Map()
-    this.gap = null
+    this.gaps = []
     this.continuing = false
     this.creating = false
     this.stopTask = null
@@ -285,7 +285,6 @@ class Recorder extends EventTarget {
     this.silence.end(t.track_id)
     this.warning = this.silence.warning
     this.notice = t.kind === 'system' ? 'Sound sharing stopped.' : 'Quill could not reopen the microphone.'
-    if (this.tracks.every(x => !x.active)) return this.stop(`Recording stopped. ${this.notice}`)
     this.emit('incident', { message: this.notice, title: t.kind === 'system' ? 'Sharing stopped' : 'Microphone lost' })
     this.change()
   }
@@ -313,21 +312,21 @@ class Recorder extends EventTarget {
     this.levels[id] = level
     this.emit('level')
     this.sendBinary(id, pcm)
-    if (this.phase !== 'recording' || !this.silence || this.silence.stopped) return
+    if (this.phase !== 'recording' || !this.silence) return
     this.silence.frame(id, rms)
-    if (this.silence.stopped) {
-      this.stop('quiet')
-    } else if (this.warning !== this.silence.warning) {
+    if (this.warning !== this.silence.warning) {
       this.warning = this.silence.warning
       this.change()
     }
   }
 
+  get gap() { return this.gaps[0] ?? null }
+
   reportGap(id, at) {
-    if (!this.gap) {
-      this.gap = { type: 'gap', track_id: id, at_ms: Math.round(at) }
-      this.sendJSON(this.gap)
-    }
+    const gap = { type: 'gap', track_id: id, at_ms: Math.round(at) }
+    if (this.gaps.some(g => g.track_id === id && g.at_ms === gap.at_ms)) return
+    this.gaps.push(gap)
+    this.sendJSON(gap)
   }
 
   sendBinary(id, pcm) {
@@ -373,13 +372,21 @@ class Recorder extends EventTarget {
     this.change()
     if (this.continuing) return this.createContinuation()
     this.lastReply = this.lastPing = performance.now()
-    const ws = new WebSocket(liveUrl(this.meetingId), 'quill.pcm.v2')
+    this.run.id ??= crypto.randomUUID().replaceAll('-', '')
+    const ws = new WebSocket(liveUrl(this.meetingId), ['quill.pcm.v2', `quill.recorder.${this.run.id}`])
     ws.binaryType = 'arraybuffer'
     this.ws = ws
-    ws.onopen = () => {
+    const begin = (stored) => {
       if (this.ws !== ws) return
+      if (stored) {
+        for (const [id, q] of this.queues) {
+          const samples = stored[id] ?? 0
+          if (samples < q.confirmed) this.notice = 'The server lost some saved sound. Quill is sending what this tab still has.'
+          q.ack(samples, performance.now())
+        }
+      }
       for (const t of this.tracks) this.describe(t)
-      if (this.gap) this.sendJSON(this.gap)
+      for (const gap of this.gaps) this.sendJSON(gap)
       for (const q of this.queues.values()) q.reconnect(performance.now())
       this.conn = 'open'
       this.stopSent = false
@@ -387,11 +394,18 @@ class Recorder extends EventTarget {
       if (this.notes) this.sendJSON({ type: 'note', markdown: this.notes })
       this.change()
     }
+    // Negotiate the durable prefix before sending even the first frame.
+    ws.onopen = () => { if (!ws.protocol) begin() }
     ws.onmessage = (ev) => {
       if (this.ws !== ws || typeof ev.data !== 'string') return
       let msg
       try { msg = JSON.parse(ev.data) } catch { return }
       this.lastReply = performance.now()
+      if (msg.type === 'ready' && this.conn !== 'open') return begin(msg.stored)
+      if (msg.type === 'stop_requested') {
+        if (this.phase === 'recording') this.stop('Recording stopped in another tab.')
+        return
+      }
       if (this.silence && (msg.type === 'partial' || msg.type === 'segment')) {
         this.silence.speech(msg.track_id ?? msg.segment?.track_id)
         if (this.warning !== this.silence.warning) {
@@ -425,6 +439,14 @@ class Recorder extends EventTarget {
         this.emit('status', msg)
         if (['processing', 'ready', 'failed'].includes(msg.status)) this.closed(msg)
       } else if (msg.type === 'error') {
+        if (msg.code === 'recorder_busy') {
+          this.disconnect()
+          this.serverDone = true
+          this.notice = msg.message
+          this.emit('incident', { title: 'Another recorder is active', message: this.notice })
+          this.stop()
+          return
+        }
         if (msg.code === 'meeting_closed') return this.closed(msg)
         this.notice = msg.message || 'The server reported an error.'
         this.change()
@@ -490,6 +512,7 @@ class Recorder extends EventTarget {
       return
     }
     this.continuing = true
+    this.previous = msg.reason === 'expired' ? this.meetingId : null
     this.connect()
   }
 
@@ -499,12 +522,14 @@ class Recorder extends EventTarget {
     const title = `${this.title.replace(/ \(continued\)$/, '').slice(0, 188)} (continued)`
     try {
       const name = this.defaultTitle ? { fallback_title: title } : { title }
-      const meeting = await api.post('/meetings', { ...name, source: 'browser' }, { signal: AbortSignal.timeout(8000) })
+      const meeting = await api.post('/meetings', {
+        ...name, source: 'browser', continued_from: this.previous, recorder: `quill.recorder.${run.id}`,
+      }, { signal: AbortSignal.timeout(8000) })
       if (this.run !== run) return
       const origin = Math.min(this.elapsedMs(), ...[...this.queues.values()].map(q => q.frames[0]?.at ?? Infinity))
       for (const q of this.queues.values()) q.rebase(origin)
       this.origin += origin
-      if (this.gap) this.gap.at_ms = Math.max(0, this.gap.at_ms - origin)
+      this.gaps = this.gaps.filter(g => g.at_ms >= origin).map(g => ({ ...g, at_ms: g.at_ms - origin }))
       this.meetingId = meeting.id
       this.title = title
       this.segments = []

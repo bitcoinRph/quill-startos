@@ -31,6 +31,8 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 class CreateMeeting(BaseModel):
     title: str | None = None
     fallback_title: str = ''
+    continued_from: str | None = None
+    recorder: str = ''
     source: str = "api"
     attendees: list[Any] | None = None
     calendar_url: str | None = None
@@ -100,9 +102,15 @@ def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> 
 
 
 @authed.post("", status_code=201)
-def create_meeting(body: CreateMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    request.state.recording_start = body.source == 'browser'
     fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
-    row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    if body.continued_from and body.source == 'browser':
+        row = state.meetings.continue_browser(body.continued_from, body.recorder, body.title, fallback)
+    else:
+        row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    if body.source == 'browser':
+        state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
     return meeting_view(state, row)
 
 
@@ -132,6 +140,8 @@ async def delete_meeting(meeting_id: str, request: Request, state: AppState = De
         raise ApiError(401, 'session_required', REVIEW_NOTICE)
     session = state.hub.sessions.pop(row["id"], None)
     if session is not None:
+        session.stopping = True
+        await session.drain()
         session.abandon()
     state.meetings.delete(row["id"], protect_draft=protect)
     return Response(status_code=204)
@@ -235,6 +245,7 @@ async def meeting_events(
     if last is None and header.isdigit():
         last = int(header)
     sub = state.bus.subscribe(row["id"])  # subscribe before replaying so nothing is missed
+    cookie_stream = require_auth(request).kind == 'session'
 
     async def stream() -> AsyncIterator[dict[str, str]]:
         try:
@@ -247,7 +258,7 @@ async def meeting_events(
                 yield _sse_segment(seg)
             while True:
                 event = await sub.get()
-                if event is None:
+                if event is None or (cookie_stream and not signed_in(request)):
                     return
                 if event["type"] == "segment":
                     if event["segment"]["seq"] <= sent:

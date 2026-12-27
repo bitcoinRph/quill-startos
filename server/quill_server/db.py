@@ -193,11 +193,23 @@ class Database:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._migrate()
 
+    def _script(self, script: str) -> None:
+        # executescript commits the caller's transaction. Let SQLite find
+        # statement boundaries (including trigger bodies and quoted ';').
+        start = 0
+        for i, char in enumerate(script):
+            if char == ';' and sqlite3.complete_statement(script[start:i + 1]):
+                self._conn.execute(script[start:i + 1])
+                start = i + 1
+        if script[start:].strip():
+            self._conn.execute(script[start:])
+
     def _migrate(self) -> None:
-        with self._lock:
+        with self.transaction():
             current = self._conn.execute("PRAGMA user_version").fetchone()[0]
             for version, script in enumerate(MIGRATIONS[current:], start=current + 1):
-                self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version={version};\nCOMMIT;")
+                self._script(script)
+                self._conn.execute(f'PRAGMA user_version={version}')
 
     def apply(self, name: str, script: str) -> bool:
         """Run a named migration once. Features own their tables through this.
@@ -206,17 +218,14 @@ class Database:
         an applied script; add ``<feature>_<nnn+1>`` to change a table.
         Returns True when the script ran now.
         """
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_features (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
             )
             if self._conn.execute("SELECT 1 FROM schema_features WHERE name=?", (name,)).fetchone():
                 return False
-            escaped = name.replace("'", "''")
-            self._conn.executescript(
-                f"BEGIN;\n{script}\n"
-                f"INSERT INTO schema_features(name, applied_at) VALUES ('{escaped}', datetime('now'));\nCOMMIT;"
-            )
+            self._script(script)
+            self._conn.execute("INSERT INTO schema_features(name, applied_at) VALUES (?, datetime('now'))", (name,))
             return True
 
     def close(self) -> None:

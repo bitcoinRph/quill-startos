@@ -81,6 +81,12 @@ class MeetingService:
     ) -> None:
         self.config = config
         self.db = db
+        db.apply('call_parts_001', '''
+            CREATE TABLE call_parts (
+                previous TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+                following TEXT NOT NULL UNIQUE REFERENCES meetings(id) ON DELETE CASCADE
+            );
+        ''')
         self.bus = bus
         self.webhooks = webhooks
         self.folders = folders
@@ -146,6 +152,36 @@ class MeetingService:
             ),
         )
         return self.require(meeting_id)
+
+    def continue_browser(self, previous: str, run: str, title: str | None, fallback: str) -> Row:
+        with self.db.transaction():
+            old = self.require(previous)
+            mid = old['id']
+            owner = self.db.scalar('SELECT run_id FROM browser_recorders WHERE meeting_id=?', (mid,))
+            if old['source'] != 'browser' or old['capture_end'] != 'expired' or (owner and owner != run):
+                raise conflict('Only the original recorder can continue an expired call.')
+            following = self.db.scalar('SELECT following FROM call_parts WHERE previous=?', (mid,))
+            if following:  # a lost response must not create an extra part
+                return self.require(following)
+            row = self.create(title, 'browser', fallback_title=fallback)
+            self.db.execute('INSERT INTO call_parts VALUES (?, ?)', (mid, row['id']))
+            if owner:
+                self.db.execute('INSERT INTO browser_recorders VALUES (?, ?)', (row['id'], owner))
+            return row
+
+    @staticmethod
+    def gaps(row: Row) -> list[Row]:
+        value = json.loads(row['capture_gap']) if row.get('capture_gap') else []
+        return [value] if isinstance(value, dict) else value  # older calls have one object
+
+    def record_gap(self, mid: str, gap: Row) -> None:
+        with self.db.transaction():
+            gaps = self.gaps(self.require(mid))
+            if gap not in gaps:
+                gaps.append(gap)
+                gaps.sort(key=lambda g: g['at_ms'])
+                self.db.execute("UPDATE meetings SET capture_gap=?,capture_status='incomplete' WHERE id=?",
+                                (json.dumps(gaps), mid))
 
     def update(self, meeting_id: str, **fields: Any) -> Row:
         row = self.require(meeting_id)
@@ -313,8 +349,15 @@ class MeetingService:
             "capture_status": row["capture_status"],
             "error": row["error"],
         }
-        if row.get("capture_gap"):
-            out["capture_gap"] = json.loads(row["capture_gap"])
+        if row['source'] == 'browser':
+            for link in self.db.query('SELECT * FROM call_parts WHERE previous=? OR following=?', (row['id'], row['id'])):
+                if link['previous'] == row['id']:
+                    out['continued_in'] = link['following']
+                else:
+                    out['continued_from'] = link['previous']
+        if gaps := self.gaps(row):
+            out['capture_gaps'] = gaps
+            out['capture_gap'] = gaps[0]
         if row.get("capture_end") == "expired":
             out["capture_end"] = "expired"
         if stats:
@@ -491,11 +534,18 @@ class MeetingService:
         ordered = sorted(items, key=lambda s: (s["start_ms"], s["end_ms"]))
         if self.hooks is not None and filter_text:
             ordered = [{**s, "text": self.hooks.filter("segment.text", s["text"], meeting_id)} for s in ordered]
+        def evidence(s: Row) -> tuple:
+            words = tuple((w.get('w'), w.get('s'), w.get('e')) for w in s.get('words') or [])
+            return s['start_ms'], s['end_ms'], s['speaker'], s['text'], words
+
         with self.db.transaction():
             self.inputs_changed(meeting_id)
-            # The first transcript in a desktop import accompanies its draft, rather than replacing its source.
-            self.db.execute("UPDATE note_drafts SET stale=1 WHERE meeting_id=? AND EXISTS "
-                            "(SELECT 1 FROM segments WHERE meeting_id=?)", (meeting_id, meeting_id))
+            # Compare after vocabulary filters, ignoring sequence and track
+            # identifiers. An import's first transcript accompanies its draft.
+            if self.has_draft(meeting_id):
+                old = sorted(self.segments(meeting_id), key=lambda s: (s['start_ms'], s['end_ms']))
+                if old and (len(old) != len(ordered) or any(evidence(a) != evidence(b) for a, b in zip(old, ordered))):
+                    self.db.execute('UPDATE note_drafts SET stale=1 WHERE meeting_id=?', (meeting_id,))
             self.db.execute("DELETE FROM segments WHERE meeting_id=?", (meeting_id,))
             for seq, s in enumerate(ordered, start=1):
                 words = s.get("words")

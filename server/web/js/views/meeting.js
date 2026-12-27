@@ -241,6 +241,9 @@ export function render(root, route, app) {
       menu([icon('download'), h('span', { class: 'lbl' }, 'Export')], exportItems),
       menu(icon('more'), [{ label: 'Re-transcribe audio', onclick: retranscribe }, '-', { label: 'Delete meeting', danger: true, onclick: del }], { cls: 'btn icon-btn' }))
     clear(banner)
+    for (const [id, label] of [[m.continued_from, 'Previous part of this call'], [m.continued_in, 'Next part of this call']]) {
+      if (id) banner.append(h('a', { href: `#/meeting/${encodeURIComponent(id)}` }, label))
+    }
     fill(capture, captureWarning(m) ? notice('warn', captureWarning(m)) : null)
     if (!draft) banner.append(capture)
     if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing. This page updates by itself when it is done.'))
@@ -362,7 +365,16 @@ export function render(root, route, app) {
     try {
       while (dirty() && !notesBusy && !draft.stale) {
         const body = { ...reviewBody(), checked: review.checked }
-        draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+        try {
+          draft = await api.patch(draftPath, body, { quiet401: true, keepalive: true })
+        } catch (err) {
+          if (err.code !== 'notes_conflict') throw err
+          // The write may have committed before its reply was lost. Compare
+          // with the submitted snapshot, not edits typed during this request.
+          const { draft: current } = await api.get(draftPath, { quiet401: true })
+          if (!current || current.stale || current.markdown !== body.markdown || (current.title || '') !== body.title) throw err
+          draft = current
+        }
         review.saved(draft, body.checked)
         retryOnline = false
         if (connectionNotice && connectionNotice === notesGenError) {
@@ -491,7 +503,8 @@ export function render(root, route, app) {
         captureWarning(m) ? capture : null,
         review.header,
         draft.title || suggestion.value ? h('label', null, draft.keep_title ? 'Suggested title (your title stays)' : 'Suggested title', suggestion) : null,
-        draft.stale ? notice('warn', 'This draft is out of date. Check the latest draft and transcript before you continue.')
+        draft.stale ? notice('warn', 'This draft is out of date. Copy your edits before you replace it. ',
+          h('button', { class: 'btn sm', type: 'button', onclick: review.selectText }, 'Select my edits'))
           : null,
         review.body,
         extras,

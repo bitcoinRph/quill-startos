@@ -120,7 +120,7 @@ function desktopAlerts() {
     if (permission === 'unsupported') hint.textContent = 'This browser does not support desktop alerts.'
     else if (permission === 'denied') hint.textContent = 'Your browser blocked desktop alerts for Quill.'
     else if (failed) hint.textContent = 'Desktop alerts are off. You can still see warnings in this tab.'
-    else hint.textContent = 'Get an alert if sound is missing or Quill stops on its own. Alerts can show on a shared screen.'
+    else hint.textContent = 'Get an alert if sound is missing or another tab stops the call. Alerts can show on a shared screen.'
   }
   explain(false)
   return h('div', { class: 'field' }, toggle, hint)

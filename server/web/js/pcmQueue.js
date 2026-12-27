@@ -8,6 +8,7 @@ export class PcmQueue {
   constructor(id) {
     this.id = new TextEncoder().encode(id)
     this.frames = []
+    this.recent = [] // short rollback window, never part of the unsaved download
     this.next = 0
     this.confirmed = 0
     this.sent = 0
@@ -55,7 +56,15 @@ export class PcmQueue {
   }
 
   ack(samples, now) {
-    if (!Number.isSafeInteger(samples) || samples <= this.confirmed || samples > this.next) return false
+    if (!Number.isSafeInteger(samples) || samples < 0 || samples === this.confirmed || samples > this.next) return false
+    if (samples < this.confirmed) {
+      this.frames = this.recent.concat(this.frames)
+      this.recent = []
+      this.sent = 0
+      // If even the oldest frame is too new, its original index and time
+      // tell the server exactly where to start a fresh piece.
+      samples = Math.max(samples, this.frames[0]?.first ?? this.next)
+    }
     // The closing cursor can fall inside a frame if the server died during
     // a write and grace expired. Don't repeat that prefix in a continuation.
     while (this.frames.length) {
@@ -64,22 +73,25 @@ export class PcmQueue {
       if (end > samples) {
         const skip = samples - f.first
         if (skip > 0) {
+          this.recent.push({ ...f, pcm: f.pcm.slice(0, skip * 2) })
           f.pcm = f.pcm.slice(skip * 2)
           f.at += Math.floor(skip / 16)
           f.first = samples
         }
         break
       }
-      this.frames.shift()
+      this.recent.push(this.frames.shift())
       if (this.sent) this.sent--
     }
     this.confirmed = samples
+    while (this.recent.length && this.recent[0].first < samples - 3 * RATE) this.recent.shift()
     this.lastAck = now
     this.waitingSince = this.bytes ? now : null
     return true
   }
 
   rebase(origin) {
+    this.recent = []
     for (const frame of this.frames) {
       frame.first -= this.confirmed
       frame.at -= origin

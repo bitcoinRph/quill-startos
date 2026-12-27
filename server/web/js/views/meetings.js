@@ -12,8 +12,10 @@ const PAGE = 25
 export function captureWarning(m) {
   if (!m.capture_status || m.capture_status === 'complete') return ''
   if (m.capture_gap) {
-    const input = m.capture_gap.track === 'mic' ? 'Microphone' : 'Shared'
-    return `Incomplete recording. ${input} sound was interrupted at ${fmtClock(m.capture_gap.at_ms)}.`
+    return 'Incomplete recording. ' + (m.capture_gaps || [m.capture_gap]).map(gap => {
+      const input = gap.track === 'mic' ? 'Microphone' : 'Shared'
+      return `${input} sound was interrupted at ${fmtClock(gap.at_ms)}.`
+    }).join(' ')
   }
   if (m.capture_end === 'expired') return `Incomplete recording. The recorder lost its connection. Sound may be missing after ${fmtClock(m.duration_ms)}.`
   if (m.capture_status === 'recovered') return 'Recovered recording. Check for missing sound around the interruption.'

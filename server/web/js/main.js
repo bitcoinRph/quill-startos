@@ -48,6 +48,13 @@ const app = {
   go(hash) { location.hash = hash },
   setKeys: setPageKeys,
   beforeLeave: null,
+  signedIn() {
+    locked = false
+    toasts.hidden = false
+    if (recorder.sending) recorder.connect()
+    if (recorder.active) location.hash = '#/new/recorder'
+    return recorder.active
+  },
 }
 
 const sessions = window.BroadcastChannel && new BroadcastChannel('quill-session')
@@ -184,6 +191,28 @@ setInterval(() => { if (recorder.active) updateRecPills() }, 250)
 // Keep warnings outside the current route. A user returning from a call may
 // have missed a timed toast, so keep the stop reason until they dismiss it.
 const toasts = document.getElementById('toasts')
+// Compare actual UI files, not a package number. Never reload a tab that
+// may hold audio or edits, even when the server has already been updated.
+const updateNotice = h('div', { class: 'toast', hidden: true }, 'Quill was updated. Reload this page.')
+toasts.append(updateNotice)
+let initialUI, updated = false
+function showUpdate() { updateNotice.hidden = !updated || recorder.active }
+async function checkUI() {
+  if (updated || document.hidden) return
+  try {
+    const response = await fetch(new URL('js/main.js', document.baseURI), { method: 'HEAD', cache: 'no-store', credentials: 'omit' })
+    const ui = response.headers.get('X-Quill-UI')
+    if (!response.ok || !ui) return
+    initialUI ??= ui
+    updated = initialUI !== ui
+    showUpdate()
+  } catch { /* check again when online */ }
+}
+recorder.addEventListener('change', showUpdate)
+document.addEventListener('visibilitychange', checkUI)
+window.addEventListener('online', checkUI)
+setInterval(checkUI, 60000)
+checkUI()
 const soundWarning = h('div', { class: 'toast', hidden: true })
 toasts.append(soundWarning)
 recorder.addEventListener('change', () => {
@@ -233,28 +262,39 @@ recorder.addEventListener('change', () => {
     h('button', { class: 'btn sm', type: 'button', onclick: discard }, 'Discard')))
 })
 
-let redirecting = false
+let locked = false
 function sessionEnded() {
-  if (recorder.phase === 'recording' || recorder.phase === 'starting') recorder.stop('Recording stopped because your session ended.')
-  if (['#/signin', '#/s/'].some((p) => location.hash.startsWith(p)) || redirecting) return
-  redirecting = true
+  if (locked || location.hash.startsWith('#/s/')) return
+  locked = true
+  app.beforeLeave = null
+  token++
+  setPageKeys(null)
+  document.querySelectorAll('dialog').forEach(d => d.close())
+  toasts.hidden = true
+  clear(shell)
+  app.setTitle('Sign in')
   try { sessionStorage.setItem('quill.returnTo', location.hash || '#/') } catch { /* private mode */ }
-  location.hash = '#/signin'
-  setTimeout(() => { redirecting = false }, 500)
+  if (location.hash !== '#/signin') location.hash = '#/signin'
+  else route()
 }
 onUnauthorized(sessionEnded)
 sessions?.addEventListener('message', e => { if (e.data === 'signed-out') sessionEnded() })
 // An existing WebSocket outlives its cookie. Detect expiry even without a page change.
 setInterval(async () => {
-  if (!['starting', 'recording'].includes(recorder.phase)) return
+  if (!recorder.active || location.hash.startsWith('#/s/')) return
   const run = recorder.run
   try {
     const auth = await api.get('/auth/me', { signal: AbortSignal.timeout(8000) })
     if (run === recorder.run && auth.authenticated === false) sessionEnded()
+    else if (locked && auth.authenticated) app.signedIn()
   } catch { /* an outage is not a sign-out */ }
 }, 10000)
 
 async function route() {
+  if (locked && location.hash !== '#/signin' && !location.hash.startsWith('#/s/')) {
+    location.replace('#/signin')
+    return
+  }
   const mine = ++token
   // Hash navigation does not fire beforeunload. Keep the editor mounted until
   // the server acknowledges the last edit, even on Back or a keyboard shortcut.
@@ -270,7 +310,6 @@ async function route() {
   const r = parseHash()
   const loader = VIEWS[r.name] || VIEWS.meetings
   const bare = CHROMELESS.has(r.name)
-  if (bare && ['recording', 'starting'].includes(recorder.phase)) recorder.stop('Recording stopped when you left the app.')
   let view
   try { view = await loader() } catch (e) { console.error(e); clear(shell).append(h('p', { style: 'padding:24px' }, 'Quill could not load this page. Reload to try again.')); return }
   if (mine !== token) return

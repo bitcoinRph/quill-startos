@@ -69,7 +69,7 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_LLM_BASE_URL` | (empty) | OpenAI-compatible `/v1` base for notes; empty = no server notes |
 | `QUILL_LLM_API_KEY` | (empty) | |
 | `QUILL_LLM_MODEL` | (empty) | |
-| `QUILL_AUTO_NOTES` | `true` | With a model set, prepare a private draft after speaker labels are ready. Set to `false` to opt out. |
+| `QUILL_AUTO_NOTES` | `true` if unset | With a model set, prepare a private draft after speaker labels are ready. StartOS 0.2.2 saved `false` even without user input. Updates keep that value. `GET /api/v1/settings` reports the effective `auto_notes` flag alongside `settings`. |
 | `QUILL_NOTES_TIMEOUT_S` | 900 local, 120 remote | seconds per notes request, including each retry; not used for titles, Ask or email |
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
