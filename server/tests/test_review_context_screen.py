@@ -72,6 +72,17 @@ def test_mark_and_source_do_not_repeat_dialogue(screen):
         row.locator('.review-claim').click()
 
 
+def test_partial_overlap_keeps_the_response_beyond_the_source_window(screen):
+    rows = [turn(0, 'Ada', 'Pack 14 lamps.'), turn(1000, 'Bo', 'Crate full.'),
+            turn(2000, 'Bo', 'Nine?'), turn(4000, 'Ada', 'Nine.')]
+    page, *_ = screen(rows=rows, text='- Pack 14 lamps [0:00]')
+    row = page.locator('.needs-check')
+    expect(row).to_contain_text('Nine.')
+    for _ in range(2):
+        assert all(row.inner_text().count(t['text']) == 1 for t in rows[1:])
+        row.locator('.review-claim').click()
+
+
 def test_read_and_tab_through_draft(ui):
     page, c, state, _ = ui
     rows, notes = [], []

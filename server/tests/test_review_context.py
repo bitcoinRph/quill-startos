@@ -24,6 +24,8 @@ def review(note, *words, stamps=None):
     ('Reserve 1 hour', 'Two hours.', 'Sixty minutes.', '30 chairs.'),
     ('Pack 12 or 15 pens', '16 pens.', 'Fifteen pens.', '15%.'),
     ('Rent $120 and 3 desks', 'Four desks.', 'Three desks.', 'Six minutes.'),
+    ('Book 7 rooms for 7 hours', 'Six hours.', '420 minutes.', '$25.'),
+    ('Book 7 hours for 7 teams', 'Six teams.', 'Seven teams.', 'Tuesday.'),
 ])
 def test_only_a_distinct_reading(claim, other, repeat, unrelated):
     note = claim + ' [0:00]'
