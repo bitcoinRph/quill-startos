@@ -153,6 +153,17 @@ def _ends_with_day(sentence, days, due, base):
     return True
 
 
+def _result_matches(action, verb, objects):
+    """A promised result can name the task's verb after its object."""
+    if verb == 'sign':
+        match = re.fullmatch(r'have (.+?) signed by', action.strip(), re.I)
+    elif verb in {'return', 'send', 'give', 'deliver', 'mail', 'email'}:
+        match = re.fullmatch(r'get (.+?) back to you(?: by| on)?', action.strip(), re.I)
+    else:
+        return False
+    return bool(match and objects and _terms(match[1]) == objects)
+
+
 def _promised(owner, linked, segments, facts, written, due, base, lookup, solo):
     name = _ROLE.sub('', owner.casefold())
     task = _action_words(written) - {'due'}
@@ -175,6 +186,8 @@ def _promised(owner, linked, segments, facts, written, due, base, lookup, solo):
                 if not _ends_with_day(sentence, part.days, due, base):
                     break
                 dated = True
+                if not dictated and _result_matches(action, verb, task - {verb, 'back'}):
+                    continue
             subject = _action_words(part)
             pronoun = re.search(r'\b(?:it|them|this|that|those)\b', sentence, re.I)
             if reply and re.match(r'have\b', action, re.I) and 'ready' in subject:
