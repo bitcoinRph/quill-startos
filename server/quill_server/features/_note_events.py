@@ -137,13 +137,13 @@ class Slot(NamedTuple):
         old = {key for v in self.values for key in _keys(v, True)}
         return any(key in old for v in values for key in _keys(v, False))
 
-    def offer(self, add, segment, words):
+    def offer(self, add, index, segment, words):
         rank = 0 if self.topic.names or self.topic.roles - {'due'} else 1
         row = claims.corrected_quote(segment)
         text = re.sub(r'^no[,.:]\s*', '', row['text'], flags=re.I)
         if self.replacement:
             text = text[text.rindex(self.values[0].words):]
-        add(rank, ('deadline', self), dict(row, text=text), 'deadline', ', '.join(words), words[0],
+        add(index, rank, ('deadline', self), dict(row, text=text), 'deadline', ', '.join(words), words[0],
             no_add=bool(_REQUEST.match(row['text'])))
 
 

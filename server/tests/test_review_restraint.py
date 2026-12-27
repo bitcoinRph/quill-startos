@@ -26,6 +26,8 @@ def test_never_fall_back_to_nearest_weekday(when):
 @pytest.mark.parametrize('turns', [
     ['I will drop the uniforms off on Friday.', 'Actually, scrap that, the coach has them.'],
     ['I will collect the kit.', 'Scratch that.'],
+    ['I will collect the kit.', '>Thanks.', 'Actually, scrap that.'],
+    ['The game starts at noon.', '>The game starts at 2 pm.'],
     ['We need 38 pinnies.', '>36 pinnies.'],
     ['We need 38 pinnies.', '>Let me check.', '>36.'],
     ['The jerseys cost $142.', '>The jerseys cost $125.'],
@@ -42,9 +44,18 @@ def test_disputed_quote_is_visible_but_read_only(turns):
     ('We need 38 pinnies.', 'Thirty eight pinnies.'),
     ('We need 38 pinnies.', 'Thirty socks.'),
     ('The jerseys cost $142.', 'Thirty socks.'),
+    ('The jerseys cost $142.', 'One forty two.'),
+    ('The game starts at noon.', 'The fair starts at 2 pm.'),
+    ('The game starts at noon.', 'The game ends at 2 pm.'),
 ])
 def test_distinct_purchase_or_repeat_keeps_add(first, reply):
     items = run([first, '>' + reply], '')[1]['left_out']
+    assert any(i['quote'] == first and not i.get('no_add') for i in items)
+
+
+def test_limit_add_comparison_to_next_two_turns():
+    first = 'We need 38 jackets.'
+    items = run([first, '>Thanks.', 'The show went well.', '>Next season we need 23 jackets.'], '')[1]['left_out']
     assert any(i['quote'] == first and not i.get('no_add') for i in items)
 
 

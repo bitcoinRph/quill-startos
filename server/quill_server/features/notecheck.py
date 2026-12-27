@@ -630,33 +630,29 @@ def _replacements(parts, gone, reports, moves, withheld):
 
 
 def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, schedule, obsolete, replacements,
-               rejected_parts, reports, moves):
+               rejected_parts, reports, moves, lookup):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen = set()
     covered = set()
     by_time = {}
 
-    segments = [s for _, s, _ in parts]
-    facts = [f for _, _, f in parts]
+    turns = defaultdict(list)
     retired, offers, targeted = replacements
     slots, blocked = events.slots(parts, base, moves)
     retired.update(blocked)
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
     # value can disambiguate earlier propositions at the same timestamp.
-    for i, (segment, f) in enumerate(zip(segments, facts)):
+    for i, (k, segment, f) in enumerate(parts):
         if i in reports:
             continue
         text = segment['text']
-        k = parts[i][0]
         whole = rows[k]['text']
         denied[i].update(f.values.intersection(obsolete.get(k, ())))
-        candidate = f.numbers or f.days or claims.duty(text)
-        if not (candidate or digest):
-            continue
-        if (low_priority(text) and not (claims.duty(text) or any(n.display or n.currency for n in f.numbers))
-                or claims.discarded(text) or claims.instructions(whole)
+        if (f.numbers or f.days) and not denied[i] and not claims.instructions(whole):
+            turns[k].append((text, f))
+        if (claims.discarded(text) or claims.instructions(whole)
                 or (i in rejected_parts and parts[rejected_parts[i]][0] not in targeted)
                 or (k in refused and text == whole and refused[k] not in targeted)):
             retired.add(i)
@@ -665,22 +661,41 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         withdrawn = f.values if i in retired else denied[i]
         if withdrawn:
             for j in range(max(0, i-3), i):
-                common = withdrawn & facts[j].values
-                if common and (claims.subject(f) & claims.subject(facts[j]) or not claims.subject(f)
-                               or not claims.subject(facts[j]) or re.search(r'\bwithdrew\b', text, re.I)):
+                prior = parts[j][2]
+                common = withdrawn & prior.values
+                if common and (claims.subject(f) & claims.subject(prior) or not claims.subject(f)
+                               or not claims.subject(prior) or re.search(r'\bwithdrew\b', text, re.I)):
                     denied[j].update(common)
 
     def present(n, topic):
         return any(not topic or not noted or topic & noted for key in n.keys(source=True)
                    for noted in mentioned.get(key, ()))
 
-    def add(rank, key, segment, kind, detail, said='', *, confirmed=False, **extra):
+    def contested(k, text):
+        # Compare the quote, not every fact that happened to share its timestamp.
+        fact = lookup(text)
+        values, topic = _values(text, fact), _offer_topic(fact)
+        for j in range(k+1, min(k+3, len(rows))):
+            if rows[j]['speaker'] == rows[k]['speaker']:
+                if claims.discarded(rows[j]['text']):
+                    return True
+                continue
+            for words, later in turns[j]:
+                if values and _different(values, words, later):
+                    other = _offer_topic(later)
+                    if not events.topic_of(later).additional and (other <= topic or topic <= other):
+                        return True
+        return False
+
+    def add(k, rank, key, segment, kind, detail, said='', *, confirmed=False, **extra):
+        if low_priority(segment['text']):
+            rank = 4
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
-                if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))):
+                if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))) or contested(k, segment['text']):
                     item['no_add'] = True
                 if said and (confirmed or said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
@@ -689,7 +704,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                     item['quote'] = segment['text'][start:start + max(300, len(said) + 60)]
                 buckets[rank].append(item)
 
-    for i, (segment, f) in enumerate(zip(segments, facts)):
+    for i, (k, segment, f) in enumerate(parts):
         stamp = segment['start_ms'] // 1000 * 1000
         topic = claims.subject(f)
         if i in moves and i not in retired:
@@ -709,9 +724,9 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
             if _scheduled(value):
                 slot = events.Slot(events.topic_of(f), (value,))
                 if list(schedule.missing(slot)):
-                    add(0, ('deadline', slot), quote, 'deadline', value.words, value.words, **extra)
+                    add(move.answer, 0, ('deadline', slot), quote, 'deadline', value.words, value.words, **extra)
             elif not present(value, _offer_topic(f)):
-                add(0, ('revision', value.key, frozenset(_offer_topic(f))), quote, 'number',
+                add(move.answer, 0, ('revision', value.key, frozenset(_offer_topic(f))), quote, 'number',
                     value.display or value.key, value.words, **extra)
             continue
         if i in retired or i in offers:
@@ -733,23 +748,22 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                     # An explicitly hedged, named alternative remains a quote
                     # of a possibility. A bare figure needs actual assent.
                     tentative = topic and re.match(r'^(?:maybe|perhaps)\b', segment['text'], re.I)
-                    add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
+                    add(k, 0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
                         earlier=earlier, no_add=bool(known or mixed or earlier and not tentative), confirmed=confirmed)
             continue
         text = segment['text']
         if not text or denied[i]:
             covered.add(stamp)
         else:
-            by_time[stamp] = segment
+            by_time[stamp] = k, segment
         commitment = claims.duty(text)
         if not (commitment or f.numbers or f.days):
             continue
-        low = low_priority(text)
         slot = slots.get(i)
         if slot and not denied[i]:
             covered.add(stamp)
             if words := list(schedule.missing(slot)):
-                slot.offer(add, segment, words)
+                slot.offer(add, k, segment, words)
                 continue  # the same quote would add the other facts too
         # An abbreviated correction can inherit the quantity cue without
         # repeating its unit. Keep a mixed quote read-only.
@@ -760,7 +774,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         for n in missing:
             display = n.display or n.key
             rank = 0 if display[0] in '$£€' or n.currency or n.alternatives else 2
-            add(4 if low else rank, (display, frozenset(topic)), segment, 'number', display, n.words,
+            add(k, rank, (display, frozenset(topic)), segment, 'number', display, n.words,
                 **({'no_add': True} if denied[i] else {}))
         if missing or denied[i] or slot:
             continue
@@ -768,14 +782,14 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
             content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
             conditional = re.split(r'\b(?:if|unless|before)\b', text[commitment.end():], maxsplit=1, flags=re.I)
             if content and (len(content & terms) * 2 < len(content) or len(conditional) > 1 and _terms(conditional[0]) - terms):
-                add(4 if low else 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
+                add(k, 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
     for line in digest.splitlines():
         body, times = _links(line)
         if not body or not times or not used.keys().isdisjoint(times) or _terms(body) <= terms:
             continue
         source = next((by_time[t] for t in times if t in by_time and t not in covered), None)
         if source:
-            add(3, ('digest', body.casefold()), source, 'digest', body)
+            add(source[0], 3, ('digest', body.casefold()), source[1], 'digest', body)
     top = [item for group in buckets for item in group][:12]
     return top, len(seen) - len(top)
 
@@ -1230,7 +1244,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
                                                  base, refused, schedule, obsolete, replacements,
-                                                 rejected_parts, reports, moves)
+                                                 rejected_parts, reports, moves, lookup)
     result = dict(warnings=warnings, left_out=left, left_out_more=more)
     if following:
         result['following'] = following
