@@ -353,12 +353,12 @@ def numbers(text: str) -> list[Number]:
     return out
 
 
-def join_numbers(segments):
+def join_numbers(segments, hidden):
     """A segment break within one spoken number is not a second price."""
     rows = list(segments)
     for i in range(1, len(rows)):
         left, right = rows[i-1:i+1]
-        if left['speaker'] != right['speaker'] or right['start_ms'] - left['start_ms'] > 8000:
+        if i in hidden or i-1 in hidden or left['speaker'] != right['speaker'] or right['start_ms'] - left['start_ms'] > 8000:
             continue
         a, b = left['text'].rstrip(), right['text'].lstrip()
         if not a or not b or a.rsplit(None, 1)[-1].lower() not in _START | _SCALE.keys():

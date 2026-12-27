@@ -921,7 +921,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
 
     transcript = segments
     hidden = {i for i, row in enumerate(transcript) if claims.instructions(row['text'])}
-    segments = join_numbers(segments)
+    segments = join_numbers(segments, hidden)
     facts = [lookup(segment['text']) for segment in segments]
     index, locations = defaultdict(list), {}
     corrections, revisions = defaultdict(list), defaultdict(list)
