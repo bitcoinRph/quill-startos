@@ -14,7 +14,7 @@ from . import _note_events as events
 from ._note_repair import split_owner
 from ._note_turns import (_YES, action_text, chatter, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
-from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
+from ._note_values import _QUANTITY, Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
 
 _LINK = re.compile(rf'\[({CLOCK_PATTERN}(?:\s*,\s*{CLOCK_PATTERN})*)\]')
@@ -371,6 +371,7 @@ def _same(before, after):
 
 
 _UNIT = re.compile(r'\s+(minute|hour|day|week)s?\b', re.I)
+_NEXT_WORD = re.compile(r'\s+(\w+)')
 
 
 def _duration(text, value, end=None):
@@ -380,11 +381,12 @@ def _duration(text, value, end=None):
             return unit[0], Decimal(value.key) * {'minute': 1, 'hour': 60, 'day': 1440, 'week': 10080}[unit[1].lower()]
 
 
-def _typed_values(text, fact, *, spoken=False, shorthand=False):
+def _typed_values(text, fact, *, spoken=False, shorthand=False, price=False):
     for day in fact.days:
         if day.when or day.ordinal or day.weekday is not None:
             yield 'weekday' if day.weekday is not None else 'date', events._keys(day, spoken)
     clocks = {n.words: n for n in events.clocks(fact, shorthand=shorthand)}
+    topic = _offer_topic(fact) if price else set()
     end = 0
     for n in fact.numbers:
         # Equal numbers in the same line can have different units.
@@ -394,17 +396,28 @@ def _typed_values(text, fact, *, spoken=False, shorthand=False):
         end = start + len(n.words)
         if n.words.lower().endswith(('%', 'percent', 'per cent')):
             continue
+        if n.words.lower() == 'one' and not n.display and not n.alternatives:
+            continue  # The scanner supplies a display for a counted one, not a pronoun.
         if span := _duration(text, n, end):
             yield 'duration', (span[1],)
         elif n.words in clocks:
             yield 'clock', clocks[n.words].keys(source=spoken)
         else:
             kind = 'money' if n.currency or n.display.startswith(('$', '£', '€')) else 'count'
+            if price and kind == 'count':
+                # Keep named quantities separate: “50 tickets” but not “50 works”.
+                after = _NEXT_WORD.match(text, end)
+                word = after[1].casefold() if after else ''
+                if not (_QUANTITY.fullmatch(word) or word.endswith('s') and word in topic):
+                    kind = 'bare'
             yield kind, n.keys(source=spoken)
 
 
 def _different(written, text, fact):
-    values = _typed_values(text, fact, spoken=True, shorthand='clock' in written)
+    if 'money' in written:
+        # A bare reply can repeat either value on a line with both a price and a count.
+        written = dict(written, bare=written['money'].union(written.get('count', ())))
+    values = _typed_values(text, fact, spoken=True, shorthand='clock' in written, price='money' in written)
     return any(kind in written and written[kind].isdisjoint(keys) for kind, keys in values)
 
 
