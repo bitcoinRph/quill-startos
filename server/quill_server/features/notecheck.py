@@ -9,6 +9,7 @@ from datetime import date
 from typing import NamedTuple
 
 from . import _note_claims as claims
+from . import _note_events as events
 from ._note_repair import split_owner
 from ._note_turns import (action_text, chatter, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
@@ -25,7 +26,6 @@ _REVISION = re.compile(r'\b(?:(?:move[sd]?|change[sd]?|cut|raised?|reduced?|push
 _CORRECTION = re.compile(r"\b(?:actually|instead|let['’]s say|make (?:it|that)|correction|correct that|sorry|"
                          r"was wrong|insists? on|^no[,.:]|now[,.:])", re.I)
 _HISTORY = re.compile(r'\b(?:earlier|before|was|were|not|rather than|originally|previously)\b', re.I)
-_DEADLINE = re.compile(r'\b(?:by(?! the way)|due|until|deadline|tomorrow|tonight)\b', re.I)
 _LOWER_BOUND = re.compile(r"\b(?:(?<!day )after|(?:once .{0,35}|when .{0,35})past|"
                           r"(?:cannot|can not|not|never|no|\w+n['’]t)(?:\s+\w+){0,6}\s+"
                           r"(?:before|until|(?:earlier|sooner)\s+than))\b", re.I)
@@ -358,6 +358,8 @@ def _replacements(parts, gone, reports):
         if len(active) != 1:
             continue  # a repeat with an additional figure isn't a revision
         new, = active
+        if any(':' in k for k in new.readings):
+            continue  # changes to clock times follow the event, not the bargaining rules
         topic = _offer_topic(later)
         correction = _CORRECTION.search(text) or _REVISION.search(text) or _agreement(text)
         uncertain = _TENTATIVE.search(text)
@@ -424,7 +426,7 @@ def _replacements(parts, gone, reports):
     return Replacements(retired, offers, targeted)
 
 
-def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, noted_days, obsolete, replacements,
+def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, schedule, obsolete, replacements,
                rejected_parts, reports):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
@@ -435,6 +437,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
     segments = [s for _, s, _ in parts]
     facts = [f for _, _, f in parts]
     retired, offers, targeted = replacements
+    slots, blocked = events.slots(parts, base)
+    retired.update(blocked)
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
     # value can disambiguate earlier propositions at the same timestamp.
@@ -451,10 +455,11 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         social = low_priority(text) or (chatter(whole) and not any(n.currency for n in f.numbers))
         if (chatter(text) or social and not claims.duty(text) or claims.discarded(text)
                 or claims.instructions(whole)
-                or (k in old_days and f.days and len(ordinals(text)) < 2)
                 or (i in rejected_parts and parts[rejected_parts[i]][0] not in targeted)
                 or (k in refused and text == whole and refused[k] not in targeted)):
             retired.add(i)
+        if i in blocked:
+            continue
         withdrawn = f.values if i in retired else denied[i]
         if withdrawn:
             for j in range(max(0, i-3), i):
@@ -512,28 +517,33 @@ def _omissions(rows, parts, used, mentioned, terms, digest, old_days, refused, n
         if not (commitment or f.numbers or f.days):
             continue
         low = low_priority(text)
+        slot = slots.get(i)
+        if slot and not denied[i]:
+            covered.add(stamp)
+            if words := list(schedule.missing(slot)):
+                rank = 0 if slot.topic.names or slot.topic.roles - {'due'} else 1
+                change_request = re.match(r'^(?:actually[, ]+)?(?:move|push|reschedule|change)\b', text, re.I)
+                add(rank, ('deadline', slot), claims.corrected_quote(segment), 'deadline', ', '.join(words), words[0],
+                    **({'no_add': True} if change_request else {}))
+                continue  # the same quote would add the other facts too
         # An abbreviated correction can inherit the quantity cue without
         # repeating its unit. Keep a mixed quote read-only.
         revised = len(f.numbers) == 2 and f.numbers[0].display and f.numbers[0].key in denied[i]
-        missing = [n for n in f.numbers if (n.display or revised) and n.key not in denied[i]
+        times = {n.words for n in events.clocks(f) if slot or not n.alternatives and ':' in n.words}
+        missing = [n for n in f.numbers if (n.display or revised) and n.key not in denied[i] and n.words not in times
                    and not present(n, claims.topic(text, n, topic))]
         for n in missing:
             display = n.display or n.key
             rank = 0 if display[0] in '$£€' or n.currency or n.alternatives else 2
             add(4 if low else rank, (display, frozenset(topic)), segment, 'number', display, n.words,
                 **({'no_add': True} if denied[i] else {}))
-        if missing or denied[i]:
+        if missing or denied[i] or slot:
             continue
         if commitment:
             content = _terms(re.split(r'[,.;!?]', text[commitment.end():], maxsplit=1)[0])
             conditional = re.split(r'\b(?:if|unless|before)\b', text[commitment.end():], maxsplit=1, flags=re.I)
             if content and (len(content & terms) * 2 < len(content) or len(conditional) > 1 and _terms(conditional[0]) - terms):
                 add(4 if low else 1, ('commitment', segment['speaker'], frozenset(content)), segment, 'commitment', text)
-        elif f.days and (_DEADLINE.search(text) or len(ordinals(text)) > 1) and not f.terms <= terms:
-            days = frozenset(d.when or d.ordinal or d.words.lower() for d in f.days)
-            if not days <= noted_days:
-                add(4 if low else 1, ('deadline', segment['speaker'], days), segment, 'deadline',
-                    ', '.join(d.words for d in f.days))
     for line in digest.splitlines():
         body, times = _links(line)
         if not body or not times or used.intersection(times) or _terms(body) <= terms:
@@ -714,7 +724,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     own = lookup(personal)
     own_keys = {k for n in own.numbers for k in n.keys(source=True)}
     known_days = own.days + [day for f in facts for day in f.days]
-    used, mentioned, terms, noted_days = set(), defaultdict(list), set(), set()
+    used, mentioned, terms = set(), defaultdict(list), set()
+    schedule = events.Index()
     warnings = list({(r['line'], r['kind'], r['detail']): dict(r) for r in repairs}.values())
     repaired = defaultdict(set)
     for w in warnings:
@@ -767,8 +778,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         body = re.sub(r'^\d+[.)]\s+', '', body)
         written = lookup(body)
         used.update(times)
-        noted_days.update(d.when or d.ordinal or d.words.lower() for d in written.days)
-        noted_days.update(d.when.day for d in written.days if d.when)
+        if not email:
+            schedule.record(body, lookup)
         if written.numbers:
             topic = claims.subject(written)
             for n in written.numbers:
@@ -922,6 +933,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if unknown or not _promised(owner, linked, segments, facts, written, due, base, lookup, len(roster) == 1):
                 continue
             lines[line - 1] = original + f' (due {due.isoformat()})'
+            schedule.record(body + f' (due {due.isoformat()})', lookup)
             if 'date_removed' in repaired[line]:
                 warnings = [w for w in warnings if not (w['line'] == line and w['kind'] == 'date_removed'
                                                          and w['detail'] == due.isoformat())]
@@ -954,6 +966,6 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
             if evidence:
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
-                                                 old_days, refused, noted_days, obsolete, replacements,
+                                                 base, refused, schedule, obsolete, replacements,
                                                  rejected_parts, reports)
     return '\n'.join(lines), dict(warnings=warnings, left_out=left, left_out_more=more)
