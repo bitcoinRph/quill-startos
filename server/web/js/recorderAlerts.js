@@ -48,7 +48,9 @@ export function watchRecorderAlerts(recorder) {
     const title = (!recorder.paused && warning) || [...notices.values()].at(-1) || (reconnecting ? '' : pageTitle)
     const waiting = recorder.phase === 'recording' && recorder.label?.startsWith('Waiting for the server')
     const prefix = reconnecting ? 'Reconnecting · ' : waiting ? 'Waiting for the server to save audio · ' : ''
-    const text = prefix + (title ? `${title} · Quill` : 'Quill')
+    const locked = pageTitle === 'Sign in' && recorder.phase === 'recording'
+    const text = locked ? `${recorder.paused ? 'Recording paused' : 'Recording'} · ${prefix}Sign in · Quill`
+      : prefix + (title ? `${title} · Quill` : 'Quill')
     if (document.title !== text) document.title = text
   }
   recorder.addEventListener('change', () => {

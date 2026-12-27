@@ -59,8 +59,29 @@ const app = {
 
 const sessions = window.BroadcastChannel && new BroadcastChannel('quill-session')
 
+function anotherRecorder() {
+  if (!sessions) return false
+  return new Promise(resolve => {
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    function finish(found) {
+      clearTimeout(timer)
+      sessions.removeEventListener('message', reply)
+      resolve(found)
+    }
+    function reply({ data }) { if (data?.recording === id) finish(true) }
+    const timer = setTimeout(() => finish(false), 400)
+    sessions.addEventListener('message', reply)
+    sessions.postMessage({ recordingCheck: id })
+  })
+}
+
 async function signOut() {
   if (app.beforeLeave && !await app.beforeLeave()) return
+  if (!recorder.active && await anotherRecorder() && !await confirmDialog({
+    title: 'Another tab is recording',
+    body: 'If the connection drops after you sign out, Quill can’t save more sound until you sign back in. The recording tab can hold up to 10 minutes.',
+    confirm: 'Sign out', danger: true,
+  })) return
   if (recorder.active) {
     if (!await confirmDialog({ title: 'Sign out?', body: 'Quill will stop and save the recording before signing you out. If it can’t save, you’ll stay signed in.', confirm: 'Sign out', danger: true })) return
     await recorder.stop()
@@ -278,7 +299,10 @@ function sessionEnded() {
   else route()
 }
 onUnauthorized(sessionEnded)
-sessions?.addEventListener('message', e => { if (e.data === 'signed-out') sessionEnded() })
+sessions?.addEventListener('message', ({ data }) => {
+  if (data === 'signed-out') sessionEnded()
+  if (data?.recordingCheck && recorder.active) sessions.postMessage({ recording: data.recordingCheck })
+})
 // An existing WebSocket outlives its cookie. Detect expiry even without a page change.
 setInterval(async () => {
   if (!recorder.active || location.hash.startsWith('#/s/')) return
