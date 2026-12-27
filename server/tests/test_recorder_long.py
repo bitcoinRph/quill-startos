@@ -139,10 +139,13 @@ def test_restart_recovers_all_forty_hours_past_bad_meeting(make_client, caplog):
         f.seek(WAV_HEADER_BYTES + frames * 2 - 2)
         f.write(b'yz')
     state = state_of(make_client())
-    assert state.meetings.require(bad)['capture_status'] == 'incomplete'
-    assert broken.read_bytes() == b'bad' and bad in caplog.text
-    for damaged in (wrong, malformed):
-        assert state.meetings.require(damaged)['capture_status'] == 'incomplete' and damaged in caplog.text
+    for empty in (bad, wrong):
+        assert state.hub.sessions[empty].stored == {'mic': 0}
+        assert state.meetings.require(empty)['capture_status'] == 'recovered'
+        assert not state.meetings.require(empty)['capture_gap']
+    assert broken.read_bytes() == b'bad'
+    assert state.meetings.require(malformed)['capture_status'] == 'incomplete' and malformed in caplog.text
+    assert state.meetings.require(malformed)['status'] == 'failed'
     assert unknown.read_bytes() == b'not a recording' * 20 and saved.exists()
     assert state.hub.sessions[mid].stored['mic'] == frames
     pieces = state.meetings.tracks(mid)[0]['segments']

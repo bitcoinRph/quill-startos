@@ -74,7 +74,9 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 `model_not_ready`, `unknown_track`, `bad_frame`, `frame_too_large`, `meeting_closed`.
 
 Quill starts a new WAV at or before six hours per track. Each piece uses the same call clock.
-On restart, Quill splits an old WAV that is too large for its header. It keeps the original in
+On restart, Quill skips missing or empty pieces and leaves unknown files alone. If saved sound
+is lost, Quill marks the gap and keeps later words at their original times.
+Quill splits an old WAV that is too large for its header. It keeps the original in
 the meeting folder, so leave room for another copy. If a meeting cannot be repaired, Quill
 marks it incomplete, logs the meeting ID and moves on to the next one.
 

@@ -117,6 +117,7 @@ class JobRunner:
         if not self.models.vad_ready:
             raise RuntimeError("voice-activity model is not installed yet")
 
+        gapped = {gap['track'] for gap in meetings.gaps(row)}
         for track in tracks:
             files = []
             read: list[tuple[int, int]] = []  # the stretches of the meeting whose audio was read again
@@ -144,7 +145,7 @@ class JobRunner:
                 # through milliseconds would resend part of a confirmed frame.
                 frames = seg["frames_written"] if row["source"] == "browser" else result.duration_ms * SAMPLE_RATE // 1000
                 files.append({**seg, "end_offset_ms": end, "frames_written": frames})
-            if len(read) < len(files):
+            if len(read) < len(files) or track['id'] in gapped:
                 # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
                 # kept: the replacement of the transcript below would otherwise delete them.
                 for s in meetings.segments(row["id"]):
@@ -201,18 +202,25 @@ class JobRunner:
         usable = False
         for track in self.meetings.tracks(mid):
             pieces = []
+            logical = 0
             for seg in track['segments']:
                 path = directory / seg['file']
-                if path.name != seg['file'] or path.is_symlink() or not path.is_file():
-                    raise ValueError('invalid or missing recording file')
-                repaired = recover_piece(path, seg) if path.suffix == '.wav' else [seg]
-                if sum(p['frames_written'] for p in repaired) < seg['frames_written']:
-                    # The browser may still hold the missing suffix. Resume at
-                    # the true cursor so it can replay rather than lose more.
-                    log.warning('Short recording in %s; resuming at the last saved sample', mid)
-                    self.db.execute("UPDATE meetings SET capture_status='incomplete' WHERE id=?", (mid,))
+                # Keep later pieces on their original sample clock, even for
+                # older browser recordings without explicit sample indices.
+                if meeting['source'] == 'browser':
+                    seg.setdefault('first_sample', logical)
+                try:
+                    repaired = recover_piece(path, seg) if path.name == seg['file'] else []
+                except (OSError, EOFError):
+                    log.exception('Could not repair a recording file in %s', mid)
+                    repaired = []
+                saved = sum(p['frames_written'] for p in repaired)
+                logical = seg.get('first_sample', logical) + max(saved, seg['frames_written'])
+                if saved < seg['frames_written']:
+                    self.meetings.record_gap(mid, {'track': track['id'],
+                                                   'at_ms': seg['start_offset_ms'] + saved * 1000 // SAMPLE_RATE})
                 pieces.extend(repaired)
-                usable = True
+            usable |= bool(pieces)
             self.meetings.save_track_segments(mid, track['id'], pieces, 'complete',
                                               max((s['end_offset_ms'] for s in pieces), default=0))
         # Repair lengths before resuming: they are the deduplication cursors.

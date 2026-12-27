@@ -177,17 +177,19 @@ def recover_piece(path: Path, segment: dict[str, Any]) -> list[dict[str, Any]]:
     """Recover a live PCM file. Never truncate an oversized original: a crash
     before SQLite commits the new file list must leave the whole input usable.
     """
+    # A newly registered file may not even have a durable header yet.
+    # Only the length fields may be stale, including on oversized WAVs.
+    if path.suffix != '.wav' or path.is_symlink() or not path.is_file():
+        return []
     frames = (path.stat().st_size - WAV_HEADER_BYTES) // 2
-    if frames < 0:
-        raise ValueError('truncated recording')
+    if frames <= 0:
+        return []
+    with path.open('rb') as src:
+        header = src.read(WAV_HEADER_BYTES)
+    if header[:4] != b'RIFF' or header[8:40] != _wav_header(0)[8:40]:
+        return []
     start = segment['start_offset_ms']
     if 36 + 2 * frames < 2**32:
-        # Only length fields may be stale. Don't rewrite a different format
-        # or an unrelated file named in damaged meeting metadata.
-        with path.open('rb') as src:
-            header = src.read(WAV_HEADER_BYTES)
-        if header[:4] != b'RIFF' or header[8:40] != _wav_header(0)[8:40]:
-            raise ValueError('invalid recording header')
         count = repair_wav(path)
         return [{**segment, 'frames_written': count, 'end_offset_ms': start + count * 1000 // SAMPLE_RATE}]
 
@@ -360,6 +362,6 @@ def next_segment_file(session_dir: Path, base: str, ext: str = "wav") -> str:
     n = 1
     while True:
         stem = base if n == 1 else f"{base}-{n:03d}"
-        if not any((session_dir / f"{stem}.{e}").exists() for e in AUDIO_EXTENSIONS):
+        if not any(os.path.lexists(session_dir / f"{stem}.{e}") for e in AUDIO_EXTENSIONS):
             return f"{stem}.{ext}"
         n += 1
