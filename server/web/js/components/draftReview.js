@@ -27,6 +27,10 @@ function highlight(root, names) {
 }
 
 function sentence(item) {
+  if (item.context) {
+    const prefix = `[${item.context}] `
+    return item.quote.startsWith(prefix) ? item.quote.slice(prefix.length) : item.quote
+  }
   // Two prices can be in different sentences at the same timestamp.
   if (item.said && Intl.Segmenter) {
     for (const part of new Intl.Segmenter('en', { granularity: 'sentence' }).segment(item.quote)) {
@@ -69,7 +73,8 @@ function appendQuote(lines, item, quote) {
   const time = fmtClock(item.at_ms)
   const stamp = time.split(':').length === 2 ? `0:${time.padStart(5, '0')}` : time
   const clean = text => text.replace(/[\r\n]+/g, ' ').replaceAll('[', '［').replaceAll(']', '］')
-  lines.splice(end, 0, `- ${clean(item.speaker || 'Speaker')}: "${clean(quote)}" [${stamp}]`)
+  const context = item.context ? `［${clean(item.context)}］ ` : ''
+  lines.splice(end, 0, `- ${context}${clean(item.speaker || 'Speaker')}: "${clean(quote)}" [${stamp}]`)
 }
 
 export function createDraftReview({ editor, save, saveState, segments, audio, play, nameOf, flush, showTools }) {
@@ -236,7 +241,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
     const reasons = info.items.map(w => {
       if (['owner_unknown', 'withdrawn', 'settled_question', 'other_date_in_line', 'summary_conflict'].includes(w.kind)) return warningText(w)
       if (w.kind === 'no_source') return 'This line has no time link.'
-      if (w.kind === 'changed_after') return `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
+      if (w.kind === 'changed_after') return w.proposal ? warningText(w) : `Changed later at ${fmtClock(w.at_ms)}: “${w.quote}”`
       return warningText(w.kind === 'number_elsewhere' ? w : { ...w, quote: null })
     })
     fill(row.reason, h('div', { class: 'row' }, icon(done ? 'check' : 'warn'),
@@ -408,6 +413,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       return h('article', { tabindex: -1 }, old && h('div', null,
         h('strong', null, 'Check both times. The number may have changed.'),
         h('div', { class: 'row small' }, fmtClock(old.at_ms), old.speaker, playAt(old.at_ms)), '“', old.quote, '”'),
+      item.context && h('strong', null, item.context),
       h('div', { class: 'row small' }, h('span', { class: 'mono' }, fmtClock(item.at_ms)),
         h('strong', { class: 'grow' }, item.speaker), playAt(item.at_ms), !item.no_add && add), h('div', null, '“', words, '”'))
     }), draft.left_out_more ? `${draft.left_out_more} more not shown.` : null)

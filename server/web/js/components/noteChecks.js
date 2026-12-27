@@ -1,7 +1,7 @@
 // Render private review data as text, never as HTML or as part of the notes.
 import { h, fmtClock } from '../util.js'
 
-export function warningText({ kind, detail, to, times, quote, at_ms, speaker, reason, related_line, related }) {
+export function warningText({ kind, detail, to, times, quote, at_ms, speaker, reason, related_line, related, proposal }) {
   const near = times?.length ? ` near ${times.map(fmtClock).join(', ')}` : ''
   const said = quote ? ` ${speaker || 'Someone'} said at ${fmtClock(at_ms)}: “${quote}”` : ''
   switch (kind) {
@@ -20,7 +20,8 @@ export function warningText({ kind, detail, to, times, quote, at_ms, speaker, re
     case 'withdrawn': return `This may have been turned down.${said}`
     case 'value_rejected': return `Check this figure. It may have been corrected or quoted out of context.${said}`
     case 'range_end': return `The call gives a range. Check whether ${detail} tells the full story.${said}`
-    case 'changed_after': return `This may have changed after the linked time${near}.${said}`
+    case 'changed_after': return proposal ? `Later in the call: “${proposal}” “${quote}”`
+      : `This may have changed after the linked time${near}.${said}`
     case 'other_date_in_line': {
       if (reason === 'several' && said) return `Check which day goes with each part of this task.${said}`
       const why = { past: 'This day has passed', invalid: 'Check this date', ambiguous: 'This could mean two dates',
