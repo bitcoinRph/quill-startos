@@ -20,13 +20,15 @@ from . import transcripts
 from .api.deps import bearer_token
 from .api.system import search_hits
 from .errors import ApiError, bad_request, bot_error
+from .meetings import REVIEW_NOTICE
 from .state import AppState
 from .util import clock
 
 INSTRUCTIONS = (
     "Quill records and transcribes meetings. Find meetings with list_meetings or search_meetings, read "
     "them with get_meeting and get_transcript (page with next_offset), follow a running meeting with "
-    "get_live_transcript (page with next_seq), and write notes back with save_notes."
+    "get_live_transcript (page with next_seq). Use save_notes or generate_notes once to propose a private draft. "
+    "You cannot read, replace or publish it. Ask the person to review it in Quill."
 )
 
 
@@ -97,7 +99,7 @@ class QuillTools:
 
     @tool_errors
     def get_meeting(self, meeting_id: str) -> str:
-        """Meeting details: title, times, attendees, speakers, status (plus bot state), your notes and the AI notes. The transcript is separate: use get_transcript."""
+        """Meeting details, user notes and published notes only. Use get_transcript for the transcript."""
         row = self.s.meetings.require(meeting_id)
         v = self.s.meetings.view(row, ["notes"])
         out = [
@@ -114,6 +116,8 @@ class QuillTools:
             out.append(f"bot: {bot['state']}{flags}" + (f" ({bot['error']})" if bot.get("error") else ""))
         out.append(f"\n## User notes\n{v['user_notes_md'].strip() or '(none)'}")
         out.append(f"\n## AI notes ({v['ai_notes_source'] or 'none'})\n{v['ai_notes_md'].strip() or '(none)'}")
+        if self.s.meetings.has_draft(row['id']):
+            out.append(REVIEW_NOTICE)
         return "\n".join(out)
 
     @tool_errors
@@ -202,20 +206,18 @@ class QuillTools:
 
     @tool_errors
     def save_notes(self, meeting_id: str, markdown: str, title: str | None = None) -> str:
-        """Save your notes for a meeting (replaces earlier AI notes; stored with source `agent`). Write Granola-style markdown: Summary, Key points and decisions, Action items as `- [ ] **Owner**: task (due YYYY-MM-DD) [m:ss]` (owner, due and time optional), Open questions. Cite transcript times as [m:ss]. `title` renames the meeting."""
+        """Propose private notes and an optional title for review in Quill. Never replaces a draft or publishes. Use markdown and `- [ ] **Owner**: task [h:mm:ss]`. Include only stated owners and dates. Copy exact transcript times; omit times for user notes alone."""
         new_title = title.strip()[:200] if title else ""
         if title is not None and not new_title:
             raise bad_request("title cannot be empty")
-        self.s.meetings.require(meeting_id)  # fail before anything is written
-        if new_title:  # first, so the notes.ready event already carries the new title
-            self.s.meetings.update(meeting_id, title=new_title)
-        self.s.meetings.save_notes(meeting_id, markdown, "agent")
-        return "ok"
+        self.s.meetings.save_notes(meeting_id, markdown, "agent", title=new_title)
+        return REVIEW_NOTICE
 
     @tool_errors
     async def generate_notes(self, meeting_id: str, template: str | None = None) -> str:
-        """Have the server's own LLM write the notes from your notes and the transcript, using a template id or name from list_templates (default `general`). If no LLM is configured it fails: write the notes yourself and call save_notes."""
-        return await self.s.notes.generate(meeting_id, template)
+        """Ask Quill for a private draft with a template (default `general`). Returns a notice only. A person must review and save it in Quill."""
+        await self.s.notes.generate_draft(meeting_id, template)
+        return REVIEW_NOTICE
 
     @tool_errors
     def list_templates(self) -> str:
@@ -237,7 +239,7 @@ class QuillTools:
         tpl = self.s.notes.get_template(template)
         transcript = transcripts.render_compact(self.s.meetings.segments(row["id"], with_words=False))
         return self.s.notes.prompt_for(row["id"], tpl, transcript) + (
-            "\n\nWhen done, save the result with the save_notes tool."
+            "\n\nUse save_notes to propose a private draft. Ask the person to review it in Quill."
         )
 
 
@@ -253,7 +255,7 @@ def build_mcp(state: AppState) -> tuple[MCPServer, QuillTools]:
         mcp.add_tool(tool_errors(fn), name=name)
     mcp.prompt(
         name="meeting_notes",
-        description="Template plus transcript for writing meeting notes yourself; save them with save_notes.",
+        description="Template and transcript for a private draft. Use save_notes to submit it for review in Quill.",
     )(tools.meeting_notes_prompt)
     return mcp, tools
 

@@ -576,6 +576,9 @@ class SpeakerService:
                     if out.row is not None:
                         self.store.put_segment_voice(meeting_id, replace(out.row, seq=seg["seq"]))
             if changed:
+                if not split:
+                    meetings.inputs_changed(meeting_id)
+                    meetings.speakers_changed(meeting_id)
                 db.execute("UPDATE meetings SET updated_at=? WHERE id=?", (iso(), meeting_id))
         return changed
 

@@ -109,6 +109,7 @@ class AppState:
 
         meetings.after_ready = after_ready
         state.hub.retranscribe = state.jobs.queue_transcription
+        state.jobs.resume_browser = state.hub.resume_browser
         state.feature_modules = feature_plugins.load(state)
         return state
 
@@ -119,10 +120,14 @@ class AppState:
 
     async def start(self) -> None:
         self.bus.bind(asyncio.get_running_loop())
+        self.notes.recover()
         self.notes.seed_templates()
         self.models.start_background()
         self.worker.start()
         self.jobs.start()
+        for row in self.db.query("SELECT id,created_at FROM meetings WHERE source='browser' AND status='scheduled'"):
+            with self.jobs.recovering(row['id']):
+                self.hub.expect_browser(row['id'], row['created_at'])
         loop = asyncio.get_running_loop()
         self._tasks.append(loop.create_task(housekeeping.retention_loop(self.config, self.meetings)))
         if self.config.asr_engine == "openai":
@@ -164,6 +169,7 @@ class AppState:
             await self.bot.shutdown()
         await self.hub.shutdown()
         await self.jobs.stop()
+        await self.notes.stop()
         await self.webhooks.aclose()
         self.models.stop()
         self.worker.stop()

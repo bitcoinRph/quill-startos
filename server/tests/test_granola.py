@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from quill_server.util import parse_iso
 from quill_server.webhooks import verify
 
-from .conftest import seed_meeting, state_of, wait_for
+from .conftest import publish_agent, seed_meeting, sign_in, state_of, wait_for
 
 OPENAPI = Path(os.environ.get("GRANOLA_OPENAPI", "/nonexistent"))
 pytestmark = pytest.mark.skipif(not OPENAPI.is_file(), reason="GRANOLA_OPENAPI is not set to Granola's openapi.json")
@@ -135,8 +135,9 @@ def test_list_notes_folder_filter_includes_children(client, validate):
 
 def test_get_note_schema_and_mappings(client, validate):
     mid = mixed_meeting(client)
+    sign_in(client)
     client.patch(f"/api/v1/meetings/{mid}", json={"attendees": [{"name": "Ann", "email": "ann@example.com"}], "user_notes_md": "- **mine**"})
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "## Summary\n\nWe **ship** [it](http://x).\n\n- item", "source": "agent"})
+    publish_agent(client, mid, "## Summary\n\nWe **ship** [it](http://x).\n\n- item")
     top = client.post("/api/v1/folders", json={"name": "Top"}).json()["id"]
     sub = client.post("/api/v1/folders", json={"name": "Sub", "parent_folder_id": top}).json()["id"]
     client.post(f"/api/v1/folders/{sub}/meetings/{mid}")
@@ -274,7 +275,7 @@ def test_granola_style_deliveries(make_client):
     mid = seed_meeting(client, [("me", 0, 500, "hi")])
     client.post(f"/api/v1/folders/{folder}/meetings/{mid}")
 
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "first", "source": "agent"})
+    publish_agent(client, mid, "first")
     assert wait_for(lambda: len(got) >= 1)
     client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "second", "source": "user"})
     assert wait_for(lambda: len(got) >= 2)

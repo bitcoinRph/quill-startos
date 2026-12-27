@@ -73,6 +73,13 @@ tracks that connection registered; a meeting with no connected client for 5 minu
 over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track`, `bad_sample_rate`,
 `model_not_ready`, `unknown_track`, `bad_frame`, `frame_too_large`, `meeting_closed`.
 
+Quill starts a new WAV at or before six hours per track. Each piece uses the same call clock.
+On restart, Quill skips missing or empty pieces and leaves unknown files alone. If saved sound
+is lost, Quill marks the gap and keeps later words at their original times.
+Quill splits an old WAV that is too large for its header. It keeps the original in
+the meeting folder, so leave room for another copy. If a meeting cannot be repaired, Quill
+marks it incomplete, logs the meeting ID and moves on to the next one.
+
 ## Decisions and deviations
 
 - **IDs** are `not_`/`fol_`/`whe_` + 14 base62 characters (spec 5), jobs/keys/templates use `job_`/`key_`/`tpl_`.
@@ -84,6 +91,8 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
 - **Auth**: `GET /api/v1/auth/me` (unauthenticated) tells the UI whether sign-in is enabled and whether the
   cookie is valid. `/api/v1/keys` accepts the admin cookie only. The login limiter (10 failures per 5 minutes) keys
   on the TCP peer address, so behind a reverse proxy all clients share one bucket.
+  A sign-in lasts at most 90 days. The 30-day cookie can renew, but signing out ends that session
+  and all copies of its cookie. An open recorder can still send sound, not read the call.
 - **Audio**: `GET .../audio/{track_id}?segment=N` serves one segment file; `X-Quill-Offset-Ms` is its start on the
   session clock. Tracks with several segments (a rejoin) are not mixed.
 - **Search** marks matches with `**bold**` in `snippet`.
@@ -91,7 +100,7 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
   `whsec_<base64>` shown once, retries on 408/429/5xx/network errors after 5 s, 30 s, 2 min, 10 min, 1 h. Retries
   run in memory and are lost on restart. Native events: `meeting.started`, `meeting.ended`, `transcript.ready`,
   `notes.ready`. Granola endpoints receive `note.generated` (first notes) and `note.edited` (later changes).
-- **Notes** `PUT .../notes` and MCP `save_notes` replace the single AI-notes document.
+- **Notes** Each meeting can have one published note and one private AI draft. A draft never replaces the published note by itself.
 - **Recognizer lag**: `lag_ms` is the audio queued for decoding, reported in `status` messages every 5 s and
   after each result.
 - **VAD feeding**: audio goes into sherpa-onnx's VAD in 100 ms slices. Larger chunks make it report speech
@@ -102,6 +111,132 @@ over 256 KiB are refused. Error codes: `bad_message`, `unknown_type`, `bad_track
   returns the template, your notes and the transcript.
 - **`.caf` import**: decoded by ffmpeg's CAF demuxer. Tests cover PCM and ALAC CAF; AAC-in-CAF (what macOS
   writes) could not be generated here because ffmpeg cannot mux it, so that path is untested.
+
+## Server-written notes
+
+With a notes model set, the server makes a private draft when the transcript is ready.
+Set `QUILL_AUTO_NOTES=false` to use **Generate notes** by hand instead. Neither option
+publishes it. Open **Notes** and check the draft
+against **Transcript**. Fix errors and missing details. Quill saves your edits to the private
+draft on the server as you type. Look for **Draft saved · not published** before you close
+the tab. A blank edit is not saved. It leaves the last stored draft in place.
+
+Only **Save reviewed notes** publishes the text in the box. That click replaces the published
+note, updates Actions and share links, and can send the note to active destinations. It also
+triggers note webhooks.
+**Replace draft** and **Discard draft** leave published notes alone. **My notes** still saves
+your own text as you type.
+
+Only a signed-in admin can read, edit, publish, replace or discard a draft. A key or MCP tool
+can ask for a draft or submit one. It gets a notice, not the draft. Quill treats notes sent with
+a key as agent work, even if the request says `user` or also has a session cookie. Only a session
+without a key can save a person's own note directly, and only if no draft is waiting.
+
+The review box says who wrote the draft. Check the suggested title there too. Edit it or clear it
+to keep the old name. Quill uses it only when you save the review. A name you typed wins.
+
+On desktop import, `notes.md` has no proof of who wrote it. Quill treats it as a private agent
+draft. To bring in `user-notes.md`, sign in and import without an API key. Quill puts that file
+in **My notes**, not in the draft. With a key, Quill rejects the whole upload if it includes that
+file. Keep the originals until you check the import. Use UTF-8, at most 4 MB per notes file.
+
+- Automatic notes wait for speaker labels. **Generate notes** joins work in progress. If the
+  input changes, automatic notes try once more. A new draft, review or discard wins over late
+  work. The signed-in `GET notes/draft` reply includes `state`, `since`, `part`, `parts` and
+  `reason`. A restart marks work left in `waiting` or `writing` as `failed` with reason
+  `interrupted`. Choose **Try again**. Home lists drafts to review, newest first. Search
+  covers published notes and **My notes**, not drafts.
+- Once the draft is ready, you can edit **My notes**, rename a speaker or change the title
+  without losing your review. Check the names in the draft yourself. They do not change with
+  the labels in the transcript. If a new speaker name changes a flag, Quill still saves your
+  edits. If you have not opened the updated review, **Save reviewed notes** shows the new
+  flags without publishing. Check them, then press again to publish.
+- Replacing the transcript or changing the published note or its source makes a pending
+  draft **out of date**. You can read and copy your saved edits but cannot edit or publish
+  that draft. Replace it and review it again, or discard it. Each saved edit, replacement,
+  discard or publication ends the old version. Another tab cannot save over your changes.
+- Quill waits for a draft save when you leave via the menu. If it fails, the editor stays
+  open. Check your connection or sign in again in another tab, then choose **Retry draft save**.
+  Quill also tries to save when you switch apps or reload. If the browser closes before the
+  server gets your changes, you can lose edits that are still pending.
+- If Quill says your edits are **not saved**, choose **Select my edits**, then
+  copy and paste the text somewhere private before you reload or leave the page. Compare
+  it with the latest draft and transcript. Quill does not store those edits in the browser.
+
+Quill keeps drafts in `quill.db`, not in `notes.md`, search, Ask, exports or shared pages.
+For a backup, stop the server and copy the whole data directory. Restore the whole copy
+while stopped, then start Quill. A meeting export is not a backup of drafts. The upgrade
+keeps earlier notes published, even those marked `llm`. A restore does not send note events.
+
+Quill needs at least 50 words, with no time minimum. It counts space-separated groups
+with a letter or number. For Han, kana, Hangul, Thai, Lao, Khmer and Myanmar text, each
+letter or digit counts as one word. This is an estimate, not a dictionary count. Below
+50, Quill keeps the transcript and returns `409 too_short` without asking for notes.
+
+Set these on the Quill server:
+
+- `QUILL_NOTES_TIMEOUT_S`: seconds per notes request, including each part and retry.
+  Default: 120 for remote hosts, 900 for private IPs, single names, `.localhost`, `.local`
+  and `.startos`. A local five-minute call took up to 397 seconds in tests. The longer
+  limit leaves room for a busy server. Ask, titles and email keep their own limits.
+- `QUILL_TIMEZONE`: the owner's IANA time zone, such as `America/Chicago`. Quill uses it for
+  the meeting date and day of the week. An invalid name stops startup. **The StartOS package
+  does not set it yet**, so it uses UTC, the default.
+- `QUILL_LLM_CONTEXT_TOKENS`: how much text the model can take, including its reply. Default:
+  4,096 tokens. Match the model server's setting. Quill does not change it.
+- `QUILL_LLM_REPLY_TOKENS`: space for each reply, including any reasoning. Default: 1,024.
+  For a context of 16,000 or more, the default is one eighth of that size, up to 4,096.
+  For `gemma4:e4b` at `http://ollama.startos:11434/v1` only, notes set `reasoning_effort`
+  to `none` so the model can use that space for text.
+
+Quill counts both messages, including your notes, marks, word list and background. It allows
+one token per three ASCII bytes or two other UTF-8 bytes, plus 256 tokens for chat overhead.
+This is an estimate. When the server reports token use, Quill checks for signs of a cut.
+It cannot catch every silent cut, especially if the server sends no counts.
+
+If the whole call fits, Quill sends it once. For a longer call, Quill asks for facts from
+each part. The next part starts with two lines of context. Quill sends each line of facts
+to one write-up, with no extra round of shortening. Long notes may have several parts.
+Quill keeps those fact lists with the private draft. It checks the draft again on each save,
+including autosave. The checks don't call the model. Only a signed-in reader can see the lists.
+They don't go into the published notes or the export.
+
+- **413:** There isn't enough room. Shorten the template, notes or background.
+- **502:** Check the named part and the model settings. Quill retries a timeout, empty answer
+  or cut reply once. If the model says the input is too long, Quill tries smaller parts once.
+  A failed run leaves prior notes and drafts alone.
+
+### Check the draft
+
+Read the list above the draft. A warning means Quill couldn't match a claim to its source,
+or found a possible change later in the call. It doesn't mean the claim is false. Use the
+line number and time to check the words. Numbers in the title, **My notes** and marked
+moments count as sources too. The checks don't change your edits or stop you from saving.
+
+Quill also lists up to 12 things you may have left out, with a count of the rest. Look for
+prices, counts, deadlines and promises. For long calls it checks the fact lists too. This
+list is a help, not a complete record. It can miss a promise or show one you put in other
+words. It can't tell for sure whether someone accepted an offer.
+
+On a new draft, Quill moves a time link only if there's one clear match within two seconds.
+It removes other unknown links. It checks full dates against the sources. For a linked task,
+Quill reads the date from the linked words, not a date tag supplied by the model. It uses
+the meeting day in `QUILL_TIMEZONE` (UTC by default). It adds `(due YYYY-MM-DD)` only for a
+clear date that hasn't passed. If “next Friday” could mean two days, check it yourself.
+Tasks start unchecked. A plain `Name:` counts if it matches a speaker or attendee by
+first or full name. Work with no named owner goes under **Open questions** with its details.
+
+When Quill writes a follow-up email, it checks numbers and dates in the subject and message.
+It also uses published notes as a source. Read the warnings above the email and check any
+`[check date]` before you send it. Check prices, limits, owners and deadlines against the
+recording even if you see no warnings. The checks read English and can miss errors in speech
+or in the transcript.
+
+From `server/`, run `python -m pytest tests/test_note_review.py` to check the gate with a fake
+model and local test server. The `tests.check_grounded_notes` probe publishes the draft in a
+temporary folder and checks the saved file. When checking
+the fictional branch review, look for the Elm lease decision at the start, each branch's own
+figures and the Cedar invite and weekend exclusion at the end. Never use client data for a test.
 
 ## `/health`
 

@@ -101,7 +101,7 @@ async def test_sse_listeners_get_the_highlight(live_server):
 def test_highlights_go_into_the_notes_prompt(make_client):
     fake = FakeLlm("## Summary\nok")
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("Ann", 0, 1000, "We discussed pricing.")])
+    mid = seed_meeting(client, [("Ann", 0, 1000, "We discussed pricing. " * 17)])
     client.post(url(mid), json={"at_ms": 75_000, "text": "Customer said the price is too high"})
     client.post(url(mid), json={"at_ms": 3_700_000})
     client.post(f"/api/v1/meetings/{mid}/notes/generate", json={})
@@ -118,7 +118,7 @@ def test_highlights_go_into_the_notes_prompt(make_client):
 def test_a_meeting_without_highlights_adds_no_section(make_client):
     fake = FakeLlm("ok")
     client = make_client(notes_client=fake.client(), **LLM)
-    mid = seed_meeting(client, [("Ann", 0, 1000, "hello")])
+    mid = seed_meeting(client, [("Ann", 0, 1000, "hello " * 50)])
     client.post(f"/api/v1/meetings/{mid}/notes/generate", json={})
     assert "Moments the user marked" not in FakeLlm.user_of(fake.requests[0])
 

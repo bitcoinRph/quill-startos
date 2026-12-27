@@ -41,10 +41,12 @@ async function toError(res) {
   return new ApiError(messageFrom(body, res), { status: res.status, code, body })
 }
 
-export async function request(method, path, { body, query, signal, as = 'json', quiet401 = false } = {}) {
+export async function request(method, path, { body, query, signal, as = 'json', quiet401 = false, keepalive = false } = {}) {
   const init = { method, credentials: 'same-origin', signal, headers: { Accept: as === 'json' ? 'application/json' : '*/*' } }
   if (body instanceof FormData) init.body = body
   else if (body !== undefined) { init.body = JSON.stringify(body); init.headers['Content-Type'] = 'application/json' }
+  // Browsers reject keepalive bodies over 64 KiB. Still allow large edits while the tab is open.
+  if (keepalive && new Blob([init.body]).size <= 65536) init.keepalive = true
   let res
   try {
     res = await fetch(resolve(path, query), init)

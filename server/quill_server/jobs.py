@@ -1,15 +1,17 @@
 """Filesystem-backed transcription queue.
 
 The ``jobs`` table plus the session directories are the queue: after a crash,
-:meth:`JobRunner.recover` re-queues whatever was running and finalizes meetings
-that were still ``live`` from the audio already on disk. Jobs run one at a time;
+:meth:`JobRunner.recover` re-queues interrupted work and repairs live meetings.
+Browser recorders get time to rejoin before finalization. Jobs run one at a time;
 the recognizer thread is the real bottleneck anyway.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from .asr.worker import RecognizerWorker
@@ -20,7 +22,7 @@ from .errors import ApiError
 from .meetings import MeetingService
 from .models import ModelManager
 from .offline import shift, transcribe_file
-from .storage import SAMPLE_RATE, repair_wav
+from .storage import SAMPLE_RATE, recover_piece
 from .util import iso, new_id
 
 log = logging.getLogger("quill.jobs")
@@ -38,6 +40,7 @@ class JobRunner:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._stopping = False
+        self.resume_browser: Callable[[str], None] | None = None
 
     # --- queue ---
 
@@ -115,6 +118,7 @@ class JobRunner:
         if not self.models.vad_ready:
             raise RuntimeError("voice-activity model is not installed yet")
 
+        gapped = {gap['track'] for gap in meetings.gaps(row)}
         for track in tracks:
             files = []
             read: list[tuple[int, int]] = []  # the stretches of the meeting whose audio was read again
@@ -138,8 +142,11 @@ class JobRunner:
                 end = offset + result.duration_ms
                 duration = max(duration, end)
                 read.append((offset, end))
-                files.append({**seg, "end_offset_ms": end, "frames_written": result.duration_ms * SAMPLE_RATE // 1000})
-            if len(read) < len(files):
+                # Browser WAVs already have an exact replay cursor. Rounding it
+                # through milliseconds would resend part of a confirmed frame.
+                frames = seg["frames_written"] if row["source"] == "browser" else result.duration_ms * SAMPLE_RATE // 1000
+                files.append({**seg, "end_offset_ms": end, "frames_written": frames})
+            if len(read) < len(files) or track['id'] in gapped:
                 # Audio that is gone (retention, a power cut) cannot be read again. Its words can only be
                 # kept: the replacement of the transcript below would otherwise delete them.
                 for s in meetings.segments(row["id"]):
@@ -153,40 +160,90 @@ class JobRunner:
         if not tracks or not transcribed:
             meetings.fail(row["id"], "no audio files to transcribe")
             return
-        meetings.replace_segments(row["id"], items)
+        meetings.replace_segments(row["id"], items, from_audio=True)
         engine = self.worker.engine
         meetings.complete(row["id"], engine=engine.name, model=engine.model, duration_ms=duration)
 
     # --- crash recovery ---
 
+    @contextmanager
+    def recovering(self, meeting_id: str):
+        try:
+            yield
+        except Exception:
+            log.exception('Could not recover meeting %s; keeping its files', meeting_id)
+            try:
+                # Do not parse possibly damaged meeting metadata again.
+                self.db.execute("UPDATE meetings SET capture_status='incomplete', status='failed', "
+                                "error='Recording recovery failed. Check the saved files.' WHERE id=?", (meeting_id,))
+            except Exception:
+                log.exception('Could not mark meeting %s incomplete', meeting_id)
+
     def recover(self) -> None:
-        """Re-queue interrupted work and finalize meetings left `live` by a crash."""
+        """Re-queue interrupted work and recover meetings left `live` by a crash."""
         self.db.execute("UPDATE jobs SET status='queued' WHERE status='running'")
         for row in self.db.query("SELECT id FROM meetings WHERE status='live'"):
-            meeting = self.meetings.require(row["id"])
-            directory = self.meetings.session_path(meeting)
-            usable = False
-            for track in self.meetings.tracks(meeting["id"]):
-                for seg in track["segments"]:
-                    path = directory / seg["file"]
-                    if path.suffix == ".wav" and path.is_file():
-                        seg["frames_written"] = repair_wav(path)
-                        seg["end_offset_ms"] = seg["start_offset_ms"] + seg["frames_written"] * 1000 // SAMPLE_RATE
-                    usable = usable or path.is_file()
-                self.meetings.save_track_segments(
-                    meeting["id"], track["id"], track["segments"], "complete",
-                    max((s["end_offset_ms"] for s in track["segments"]), default=0),
-                )  # fmt: skip
-            if usable:
-                self.db.execute("UPDATE meetings SET capture_status='recovered' WHERE id=?", (meeting["id"],))
-                log.info("recovering interrupted meeting %s", meeting["id"])
-                self.queue_transcription(meeting["id"])
-            else:
-                self.meetings.fail(meeting["id"], "interrupted by a restart before any audio was saved")
+            with self.recovering(row['id']):
+                self._recover_live(row['id'])
         # A bot that was still waiting (for the host, in the lobby) went down with the old process.
         for row in self.db.query("SELECT id FROM meetings WHERE status='scheduled' AND source='bot'"):
-            self.meetings.fail(row["id"], "interrupted by a restart before the notetaker had joined the call")
+            with self.recovering(row['id']):
+                self.meetings.fail(row["id"], "interrupted by a restart before the notetaker had joined the call")
         queued = {r["meeting_id"] for r in self.db.query("SELECT meeting_id FROM jobs WHERE status='queued'")}
         for row in self.db.query("SELECT id FROM meetings WHERE status='processing'"):
             if row["id"] not in queued:
-                self.enqueue(row["id"])
+                with self.recovering(row['id']):
+                    self.enqueue(row["id"])
+
+    def _recover_live(self, mid: str) -> None:
+        meeting = self.meetings.require(mid)
+        directory = self.meetings.session_path(meeting).resolve()
+        if directory.parent != self.config.sessions_dir.resolve():
+            raise ValueError('invalid session directory')
+        usable = False
+        resumable = meeting['source'] == 'browser' and self.resume_browser is not None
+        tails = json.loads(meeting['replay_tails'] or '{}')
+        for track in self.meetings.tracks(mid):
+            tid = track['id']
+            pieces = []
+            logical = 0
+            for seg in track['segments']:
+                path = directory / seg['file']
+                # Keep later pieces on their original sample clock, even for
+                # older browser recordings without explicit sample indices.
+                if meeting['source'] == 'browser':
+                    seg.setdefault('first_sample', logical)
+                try:
+                    repaired = recover_piece(path, seg) if path.name == seg['file'] else []
+                except (OSError, EOFError):
+                    log.exception('Could not repair a recording file in %s', mid)
+                    repaired = []
+                saved = sum(p['frames_written'] for p in repaired)
+                logical = seg.get('first_sample', logical) + max(saved, seg['frames_written'])
+                if saved < seg['frames_written']:
+                    at = seg['start_offset_ms'] + saved * 1000 // SAMPLE_RATE
+                    if resumable and seg is track['segments'][-1]:
+                        # The browser can still fill this suffix. Never lower the
+                        # confirmed cursor on a second crash during replay.
+                        confirmed = max(logical, tails.get(tid, {}).get('confirmed', 0))
+                        tails[tid] = {'confirmed': confirmed, 'at_ms': at}
+                    else:
+                        self.meetings.record_gap(mid, {'track': tid, 'at_ms': at})
+                pieces.extend(repaired)
+            usable |= bool(pieces)
+            with self.db.transaction():
+                if tid in tails:
+                    # A checkpoint can reach the WAV before the database.
+                    if pieces:
+                        self.meetings.advance_replay(tails, tid, pieces[-1])
+                    self.meetings.save_replay_tails(mid, tails)
+                self.meetings.save_track_segments(mid, tid, pieces, 'complete',
+                                                  max((s['end_offset_ms'] for s in pieces), default=0))
+        # Repair lengths before resuming: they are the deduplication cursors.
+        self.db.execute("UPDATE meetings SET capture_status=COALESCE(capture_status,'recovered') WHERE id=?", (mid,))
+        if meeting['source'] == 'browser' and self.resume_browser:
+            self.resume_browser(mid)
+        elif usable:
+            self.queue_transcription(mid)
+        else:
+            self.meetings.fail(mid, 'interrupted by a restart before any audio was saved')

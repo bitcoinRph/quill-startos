@@ -1,4 +1,4 @@
-// Search shared by the top bar field and the command palette: meeting titles plus transcript matches.
+// The top bar and palette search titles, saved notes and transcripts, never drafts.
 import { api, listOf } from '../api.js'
 import { h, fmtDate, fmtClock } from '../util.js'
 

@@ -1,6 +1,6 @@
 import { api, isMissing } from '../../api.js'
 import { h, toast, field, getPref, setPref, currentTheme, applyTheme, saveBlob, busy, fmtDate } from '../../util.js'
-import { getSettings, putSetting } from './shared.js'
+import { putSetting } from './shared.js'
 
 export function render(panel) {
   let alive = true
@@ -25,7 +25,13 @@ export function render(panel) {
     h('div', { class: 'card' }, h('h2', null, 'Install as an app'),
       h('p', { class: 'muted' }, 'Quill works as an installable web app. In Chrome, Edge or Safari, open the browser menu and choose Install or Add to Home Screen. Recording needs the HTTPS address of your server.')))
 
-  Promise.all([getSettings(true), api.get('/jitsi')]).then(([settings, info]) => {
+  const config = api.get('/settings')
+  config.then(({ auto_notes }) => {
+    if (alive && auto_notes === false) roomsBox.append(h('div', { class: 'card' },
+      h('h2', null, 'Notes are not written by themselves'),
+      h('p', null, 'In StartOS, open Quill → Actions → Configure Notes LLM. Choose a model and turn on Write notes automatically. You can also start a draft by hand.')))
+  }).catch(() => {})
+  Promise.all([config, api.get('/jitsi')]).then(([{ settings }, info]) => {
     if (!alive || !('jitsi.default_domain' in settings) || !(info.domains || []).length) return
     const sel = h('select', { class: 'select', id: 'jitsi-dom', style: 'max-width:320px' }, (info.domains || []).map((d) => h('option', { value: d, selected: d === (settings['jitsi.default_domain'] || info.default_domain) }, d)))
     sel.addEventListener('change', async () => { try { await putSetting('jitsi.default_domain', sel.value); toast('Saved', 'ok', 1500) } catch (e) { toast(e.message, 'error') } })

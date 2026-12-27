@@ -12,7 +12,7 @@ from quill_server.features.ask.context import (
 )
 from quill_server.features.ask.recipes import builtin_id
 
-from .conftest import seed_meeting, state_of
+from .conftest import publish_agent, seed_meeting, sign_in, state_of
 from .llm_fake import LLM, FakeLlm
 from .test_people import seed as seed_people
 
@@ -244,8 +244,9 @@ def test_pick_passages_respects_the_budget_and_prefers_hits():
 def test_notes_highlights_and_tracked_actions_are_in_the_meeting_context(make_client):
     client, fake = ask_client(make_client)
     mid = seed_meeting(client, [("Ann", 0, 1000, "hello")], "Kickoff")
+    sign_in(client)
     client.patch(f"/api/v1/meetings/{mid}", json={"user_notes_md": "my scribbles", "attendees": ["Ann", {"name": "Bob", "email": "b@x.com"}]})
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"source": "agent", "markdown": "## Summary\nA kickoff.\n## Action items\n- [ ] **Ann**: write it"})
+    publish_agent(client, mid, "## Summary\nA kickoff.\n## Action items\n- [ ] **Ann**: write it")
     client.post(f"/api/v1/meetings/{mid}/highlights", json={"at_ms": 61_000, "text": "Key risk raised"})
     ask(client, question="summary?", meeting_id=mid)
     context = context_of(fake)
@@ -278,7 +279,7 @@ def test_library_questions_search_all_meetings_with_context_and_notes(make_clien
     rows = [("Ann", i * 1000, i * 1000 + 800, f"unrelated chatter {i}") for i in range(20)]
     rows[10] = ("Dee", 10_000, 10_800, "The vendor contract renews in June.")
     target = seed_meeting(client, rows, "Vendor review")
-    client.put(f"/api/v1/meetings/{target}/notes", json={"source": "agent", "markdown": "## Summary\nVendor contract discussed."})
+    publish_agent(client, target, "## Summary\nVendor contract discussed.")
     decoy = seed_meeting(client, [("Ann", 0, 1000, "nothing about that topic")], "Decoy")
     evs = events(ask(client, question="When does the vendor contract renew?"))
     done = evs[-1][1]
@@ -385,7 +386,7 @@ def test_what_changed_since_last_time_shows_the_previous_meeting(make_client):
     client, fake = ask_client(make_client, "Things changed.")
     attendee = [{"name": "Ann Lee", "email": "ann@acme.com"}]
     before = seed_people(client, ["Ann Lee"], attendees=attendee, title="Acme sync", at="2026-11-01T10:00:00Z")
-    client.put(f"/api/v1/meetings/{before}/notes", json={"source": "agent", "markdown": "## Summary\nOld position: price is 100."})
+    publish_agent(client, before, "## Summary\nOld position: price is 100.")
     now = seed_people(client, ["Ann Lee"], attendees=attendee, title="Acme sync", at="2026-12-01T10:00:00Z")
     events(ask(client, recipe_id=builtin_id("what-changed"), meeting_id=now))
     context = context_of(fake)
@@ -403,7 +404,7 @@ def test_what_changed_since_last_time_shows_the_previous_meeting(make_client):
 def test_follow_up_email(make_client):
     client, fake = ask_client(make_client, "Subject: Thanks and next steps\n\nHi all,\n\nThanks for today.\n\n- Ann sends the quote\n")
     mid = seed_meeting(client, [("Ann", 0, 1000, "I will send the quote.")], "Quote call")
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"source": "agent", "markdown": "## Action items\n- [ ] **Ann**: send the quote"})
+    publish_agent(client, mid, "## Action items\n- [ ] **Ann**: send the quote")
     r = client.post(f"/api/v1/meetings/{mid}/follow-up")
     assert r.status_code == 200
     assert r.json() == {"subject": "Thanks and next steps", "body_markdown": "Hi all,\n\nThanks for today.\n\n- Ann sends the quote"}

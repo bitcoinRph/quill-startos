@@ -21,7 +21,7 @@ import pytest
 from quill_server.features import destinations as dest
 from quill_server.state import AppState
 
-from .conftest import FakeEngine, make_config, seed_meeting, state_of, wait_for
+from .conftest import FakeEngine, make_config, publish_agent, seed_meeting, sign_in, state_of, wait_for
 
 NOTES = "## Summary\n**Budget** approved.\n\n## Action items\n- [ ] **Ann**: send the deck (due 2026-12-24) [0:42]\n"
 SECRET_PATH = "/services/T000/B000/XXXXSECRETXXXX"
@@ -193,7 +193,7 @@ def smtp_env(server: SmtpServer, **extra: str) -> dict:
 def ready_meeting(client, notes: str = NOTES, title: str = "Budget sync") -> str:
     mid = seed_meeting(client, [("Ann", 0, 1500, "we agreed")], title)
     if notes:
-        client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": notes, "source": "agent"})
+        publish_agent(client, mid, notes)
     return mid
 
 
@@ -258,7 +258,7 @@ def test_saving_notes_does_not_wait_for_the_destination(make_client, slack):
     slack.delay = 1.5
     mid = seed_meeting(client, [("Ann", 0, 1000, "hi")])
     started = time.monotonic()
-    assert client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": NOTES, "source": "agent"}).status_code == 200
+    assert publish_agent(client, mid, NOTES).status_code == 200
     assert time.monotonic() - started < 1.0
     assert wait_for(lambda: status_of(client, d["id"])["last_status"] == "ok", 10)
 
@@ -323,6 +323,7 @@ def test_a_meeting_without_notes_sends_nothing(make_client, slack):
     client = make_client()
     d = add_slack(client, slack.url)
     mid = ready_meeting(client, notes="")
+    sign_in(client)
     client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "   \n", "source": "user"})
     time.sleep(0.3)
     client.portal.call(state_of(client).hooks.drain)

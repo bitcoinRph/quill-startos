@@ -2,6 +2,8 @@
 import { api, onUnauthorized } from './api.js'
 import { h, icon, clear, debounce, modal, THEMES, currentTheme, applyTheme, fmtClock, confirmDialog, fill } from './util.js'
 import { recorder } from './recorder.js'
+import { recordButton, startError, prompt } from './recordStart.js'
+import { watchRecorderAlerts } from './recorderAlerts.js'
 import { newMeetingRoom } from './flows.js'
 import { NAV, commands } from './components/commands.js'
 import { installShortcuts, setPageKeys, showShortcutHelp } from './components/shortcuts.js'
@@ -30,6 +32,7 @@ let main = null
 let navEls = {}
 let recPills = []
 let token = 0
+let activeHash = location.hash
 
 export function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '')
@@ -41,14 +44,52 @@ export function parseHash() {
 }
 
 const app = {
-  setTitle(t) { document.title = t ? `${t} · Quill` : 'Quill' },
+  setTitle: watchRecorderAlerts(recorder),
   go(hash) { location.hash = hash },
   setKeys: setPageKeys,
+  beforeLeave: null,
+  signedIn() {
+    locked = false
+    toasts.hidden = false
+    if (recorder.sending) recorder.connect()
+    if (recorder.active) location.hash = '#/new/recorder'
+    return recorder.active
+  },
+}
+
+const sessions = window.BroadcastChannel && new BroadcastChannel('quill-session')
+
+function anotherRecorder() {
+  if (!sessions) return false
+  return new Promise(resolve => {
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    function finish(found) {
+      clearTimeout(timer)
+      sessions.removeEventListener('message', reply)
+      resolve(found)
+    }
+    function reply({ data }) { if (data?.recording === id) finish(true) }
+    const timer = setTimeout(() => finish(false), 400)
+    sessions.addEventListener('message', reply)
+    sessions.postMessage({ recordingCheck: id })
+  })
 }
 
 async function signOut() {
-  if (recorder.active && !await confirmDialog({ title: 'Sign out?', body: 'A recording is running. Signing out stops it from being saved.', confirm: 'Sign out', danger: true })) return
-  try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { /* cookie may already be gone */ }
+  if (app.beforeLeave && !await app.beforeLeave()) return
+  if (!recorder.active && await anotherRecorder() && !await confirmDialog({
+    title: 'Another tab is recording',
+    body: 'If the connection drops after you sign out, Quill can’t save more sound until you sign back in. The recording tab can hold up to 10 minutes.',
+    confirm: 'Sign out', danger: true,
+  })) return
+  if (recorder.active) {
+    if (!await confirmDialog({ title: 'Sign out?', body: 'Quill will stop and save the recording before signing you out. If it can’t save, you’ll stay signed in.', confirm: 'Sign out', danger: true })) return
+    await recorder.stop()
+    if (recorder.active && recorder.phase !== 'starting') return
+  }
+  try { await api.post('/auth/logout', undefined, { quiet401: true }) } catch { return }
+  app.beforeLeave = null
+  sessions?.postMessage('signed-out')
   location.hash = '#/signin'
 }
 
@@ -65,7 +106,7 @@ function themeButton(cls) {
 }
 
 function globalSearch() {
-  const input = h('input', { id: 'gsearch', class: 'gs-input', type: 'search', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'gs-list', 'aria-autocomplete': 'list', placeholder: 'Search meetings and transcripts', 'aria-label': 'Search meetings and transcripts', 'aria-keyshortcuts': '/', autocomplete: 'off' })
+  const input = h('input', { id: 'gsearch', class: 'gs-input', type: 'search', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'gs-list', 'aria-autocomplete': 'list', placeholder: 'Search meetings, notes and transcripts', 'aria-label': 'Search meetings, notes and transcripts', 'aria-keyshortcuts': '/', autocomplete: 'off' })
   const list = h('div', { class: 'gs-list', id: 'gs-list', role: 'listbox', 'aria-label': 'Search results', hidden: true })
   let items = []
   let active = -1
@@ -141,7 +182,8 @@ function buildShell() {
         globalSearch(),
         h('button', { class: 'btn ghost icon-btn search-phone', type: 'button', 'aria-label': 'Search', onclick: () => openPalette(cmds()) }, icon('search')),
         pill(),
-        h('button', { class: 'btn primary new-room', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room')),
+        recordButton),
+      startError,
       main),
     h('nav', { class: 'bottomnav', 'aria-label': 'Main' },
       link(NAV[0]), link(NAV[1]),
@@ -151,26 +193,142 @@ function buildShell() {
 }
 
 function updateRecPills() {
+  const label = recorder.active ? recorder.soundLabel : ''
+  const time = fmtClock(recorder.elapsedMs())
+  const timer = document.querySelector('.rec-bar .timer')
+  if (timer) timer.textContent = time
   for (const p of recPills) {
     p.hidden = !recorder.active
+    const live = label === 'Recording'
+    p.setAttribute('aria-label', `${label}. Open the recorder.`)
+    p.querySelector('.dot').classList.toggle('pulse', live)
     const t = p.querySelector('.rec-time')
-    if (t) t.textContent = fmtClock(recorder.elapsedMs())
+    t.textContent = live ? `${label} · ${time}` : label
   }
 }
 recorder.addEventListener('change', updateRecPills)
-setInterval(updateRecPills, 1000)
+setInterval(() => { if (recorder.active) updateRecPills() }, 250)
 
-let redirecting = false
-onUnauthorized(() => {
-  if (['#/signin', '#/s/'].some((p) => location.hash.startsWith(p)) || redirecting) return
-  redirecting = true
-  try { sessionStorage.setItem('quill.returnTo', location.hash || '#/') } catch { /* private mode */ }
-  location.hash = '#/signin'
-  setTimeout(() => { redirecting = false }, 500)
+// Keep warnings outside the current route. A user returning from a call may
+// have missed a timed toast, so keep the stop reason until they dismiss it.
+const toasts = document.getElementById('toasts')
+// Compare actual UI files, not a package number. Never reload a tab that
+// may hold audio or edits, even when the server has already been updated.
+const updateNotice = h('div', { class: 'toast', hidden: true }, 'Quill was updated. Reload this page.')
+toasts.append(updateNotice)
+let initialUI, updated = false
+function showUpdate() { updateNotice.hidden = !updated || recorder.active }
+async function checkUI() {
+  if (updated || document.hidden) return
+  try {
+    const response = await fetch(new URL('js/main.js', document.baseURI), { method: 'HEAD', cache: 'no-store', credentials: 'omit' })
+    const ui = response.headers.get('X-Quill-UI')
+    if (!response.ok || !ui) return
+    initialUI ??= ui
+    updated = initialUI !== ui
+    showUpdate()
+  } catch { /* check again when online */ }
+}
+recorder.addEventListener('change', showUpdate)
+document.addEventListener('visibilitychange', checkUI)
+window.addEventListener('online', checkUI)
+setInterval(checkUI, 60000)
+checkUI()
+const soundWarning = h('div', { class: 'toast', hidden: true })
+toasts.append(soundWarning)
+recorder.addEventListener('change', () => {
+  const text = recorder.phase === 'recording' && !recorder.paused ? recorder.warning : ''
+  if (soundWarning.textContent !== text) soundWarning.textContent = text
+  soundWarning.hidden = !text
+})
+const incidents = new Map()
+function keepNotice({ detail }) {
+  const dismiss = () => {
+    message.remove()
+    incidents.delete(detail.topic)
+    recorder.emit('dismiss', detail)
+  }
+  if (detail.topic) {
+    incidents.get(detail.topic)?.()
+    incidents.set(detail.topic, dismiss)
+  }
+  const message = h('div', { class: 'toast' }, detail.message,
+    h('div', { class: 'row' },
+      detail.id ? h('a', { class: 'btn sm', href: `#/meeting/${encodeURIComponent(detail.id)}`, onclick: dismiss }, 'Open meeting') : null,
+      h('button', { class: 'btn sm', type: 'button', onclick: dismiss }, 'Dismiss')))
+  toasts.append(message)
+}
+recorder.addEventListener('autostop', keepNotice)
+recorder.addEventListener('incident', keepNotice)
+
+const saveWarning = h('div', { class: 'toast', hidden: true })
+toasts.append(saveWarning)
+recorder.addEventListener('change', () => {
+  saveWarning.hidden = !['unsaved', 'stopping'].includes(recorder.phase)
+  if (saveWarning.hidden) return
+  if (recorder.phase === 'stopping') { saveWarning.textContent = recorder.label; return }
+  const retry = async () => {
+    const id = await recorder.stop()
+    if (id) location.hash = `#/meeting/${encodeURIComponent(id)}`
+  }
+  const discard = async () => {
+    if (await confirmDialog({ title: 'Discard unsaved audio?', body: 'This will clear the sound left in this tab. You can’t undo this.', confirm: 'Discard', danger: true }) && recorder.phase === 'unsaved') {
+      recorder.reset()
+      recorder.change()
+    }
+  }
+  fill(saveWarning, recorder.notice, h('div', { class: 'row' },
+    !recorder.serverDone && !recorder.addressError ? h('button', { class: 'btn sm', type: 'button', onclick: retry }, 'Try again') : null,
+    recorder.queueBytes ? h('button', { class: 'btn sm', type: 'button', onclick: () => recorder.download() }, 'Download the unsaved audio') : null,
+    h('button', { class: 'btn sm', type: 'button', onclick: discard }, 'Discard')))
 })
 
+let locked = false
+function sessionEnded() {
+  if (locked || location.hash.startsWith('#/s/')) return
+  locked = true
+  app.beforeLeave = null
+  token++
+  setPageKeys(null)
+  document.querySelectorAll('dialog').forEach(d => d.close())
+  toasts.hidden = true
+  clear(shell)
+  app.setTitle('Sign in')
+  try { sessionStorage.setItem('quill.returnTo', location.hash || '#/') } catch { /* private mode */ }
+  if (location.hash !== '#/signin') location.hash = '#/signin'
+  else route()
+}
+onUnauthorized(sessionEnded)
+sessions?.addEventListener('message', ({ data }) => {
+  if (data === 'signed-out') sessionEnded()
+  if (data?.recordingCheck && recorder.active) sessions.postMessage({ recording: data.recordingCheck })
+})
+// An existing WebSocket outlives its cookie. Detect expiry even without a page change.
+setInterval(async () => {
+  if (!recorder.active || location.hash.startsWith('#/s/')) return
+  const run = recorder.run
+  try {
+    const auth = await api.get('/auth/me', { signal: AbortSignal.timeout(8000) })
+    if (run === recorder.run && auth.authenticated === false) sessionEnded()
+    else if (locked && auth.authenticated) app.signedIn()
+  } catch { /* an outage is not a sign-out */ }
+}, 10000)
+
 async function route() {
+  if (locked && location.hash !== '#/signin' && !location.hash.startsWith('#/s/')) {
+    location.replace('#/signin')
+    return
+  }
   const mine = ++token
+  // Hash navigation does not fire beforeunload. Keep the editor mounted until
+  // the server acknowledges the last edit, even on Back or a keyboard shortcut.
+  if (app.beforeLeave) {
+    const leave = await app.beforeLeave()
+    if (mine !== token) return
+    if (!leave) { history.replaceState(null, '', activeHash); return }
+    app.beforeLeave = null
+  }
+  activeHash = location.hash
   if (cleanup) { try { cleanup() } catch (e) { console.warn(e) } cleanup = null }
   setPageKeys(null)
   const r = parseHash()
@@ -189,6 +347,8 @@ async function route() {
   const key = { library: '#/meetings', meeting: '#/meetings', room: '#/', new: '' }[r.name] ?? `#/${r.name}`
   for (const [hash, els] of Object.entries(navEls)) for (const el of els) { if (hash === key) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current') }
   clear(main)
+  clear(startError)
+  recordButton.title = prompt()
   app.setTitle('')
   const holder = h('div', { class: bare ? 'bare-wrap' : 'wrap' })
   main.append(holder)

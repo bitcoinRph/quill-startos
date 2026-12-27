@@ -12,6 +12,9 @@ from typing import Any, Iterable, Sequence
 
 from .util import clock
 
+# Only these tracks get provisional speaker names during offline recognition.
+MIXED_KINDS = ("system", "upload")
+
 FORMATS = ("json", "md", "txt", "srt", "vtt", "compact")
 CONTENT_TYPES = {
     "json": "application/json",

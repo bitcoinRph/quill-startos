@@ -31,7 +31,7 @@ class Hooks:
         self._run_on_loop = run_on_loop
         self._handlers: dict[str, list[Callable[..., Any]]] = defaultdict(list)
         self._filters: dict[str, list[Callable[..., Any]]] = defaultdict(list)
-        self._tasks: set[asyncio.Task] = set()
+        self._tasks: dict[asyncio.Task, tuple[str, Any]] = {}
 
     def on(self, event: str, handler: Callable[..., Any]) -> None:
         self._handlers[event].append(handler)
@@ -65,15 +65,22 @@ class Hooks:
                 log.exception("hook %s failed in %s", event, getattr(handler, "__qualname__", handler))
 
         task = asyncio.get_running_loop().create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._tasks[task] = (event, args[0] if args else None)
+        task.add_done_callback(lambda done: self._tasks.pop(done, None))
+
+    async def wait_for(self, event: str, meeting_id: str) -> None:
+        """Wait for this meeting's handlers, not other meetings or unrelated events."""
+        pending = [t for t, key in self._tasks.items() if key == (event, meeting_id) and t is not asyncio.current_task()]
+        if pending:
+            await asyncio.gather(*(asyncio.shield(t) for t in pending), return_exceptions=True)
 
     async def drain(self) -> None:
         """Wait for running async handlers (shutdown and tests)."""
         while self._tasks:
             tasks = list(self._tasks)
             await asyncio.gather(*tasks, return_exceptions=True)
-            # A finished task leaves the set in its done callback, which runs one loop turn later. gather
+            # A finished task leaves the dict in its done callback, which runs one loop turn later. gather
             # returns without a loop turn when every task is already done, so remove them here: waiting for
             # the callback would spin forever.
-            self._tasks.difference_update(tasks)
+            for task in tasks:
+                self._tasks.pop(task, None)

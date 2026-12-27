@@ -6,10 +6,11 @@ import pytest
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import TextContent
 
 from quill_server.mcp_server import QuillTools
 
-from .conftest import API_KEY, install_fake_bot, seed_meeting, state_of
+from .conftest import API_KEY, install_fake_bot, review_draft, seed_meeting, state_of
 
 LINES = [("Ann", i * 1000, i * 1000 + 800, f"line number {i} " + "word " * 20) for i in range(60)]
 
@@ -41,6 +42,9 @@ def test_get_meeting_includes_notes_and_bot_state(tools):
     state_of(client).db.execute("UPDATE meetings SET source='bot' WHERE id=?", (mid,))
     bot.bots[mid] = {"meeting_id": mid, "state": "failed", "error": "lobby timeout"}
     t.save_notes(mid, "## Summary\nAll good")
+    assert 'All good' not in t.get_meeting(mid) and 'review in Quill' in t.get_meeting(mid)
+    draft = state_of(client).meetings.note_draft(mid)
+    assert draft and review_draft(client, mid, draft).is_success
     text = t.get_meeting(mid)
     assert "title: Standup" in text and "speakers: Ann" in text
     assert "bot: failed (lobby timeout)" in text and "All good" in text and "## AI notes (agent)" in text
@@ -156,10 +160,13 @@ async def test_mcp_end_to_end_over_http(live_server):
             tr = await client.call_tool("get_transcript", {"meeting_id": mid})
             assert tr.content[0].text == "[0:00:05] Ann: budget approved\n"
             saved = await client.call_tool("save_notes", {"meeting_id": mid, "markdown": "## Summary\nok"})
-            assert saved.content[0].text == "ok"
+            receipt = saved.content[0]
+            assert not saved.is_error and isinstance(receipt, TextContent) and 'review in Quill' in receipt.text
             err = await client.call_tool("get_meeting", {"meeting_id": "not_aaaaaaaaaaaaaa"})
             assert err.is_error and "not_found" in err.content[0].text
             prompt = await client.get_prompt("meeting_notes", {"meeting_id": mid, "template": "standup"})
             text = prompt.messages[0].content.text
             assert "budget approved" in text and "save_notes" in text and "Blockers" in text
-    assert state.meetings.require(mid)["ai_notes_source"] == "agent"
+    assert not state.meetings.require(mid)["ai_notes_md"]
+    draft = state.meetings.note_draft(mid)
+    assert draft and draft["source"] == "agent" and draft["markdown"] == "## Summary\nok"

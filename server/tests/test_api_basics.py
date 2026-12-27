@@ -77,6 +77,8 @@ def test_meeting_crud_and_ids(client):
     assert m["attendees"] == [{"name": "", "email": "ann@x.io"}, {"name": "Bob", "email": ""}]
     upper = m["id"].replace("not_", "NOT_")
     assert client.get(f"/api/v1/meetings/{upper}").json()["id"] == m["id"]
+    client.headers.pop('Authorization')
+    assert client.post('/api/v1/auth/login', json={'password': ADMIN}).is_success
     patched = client.patch(f"/api/v1/meetings/{m['id']}", json={"title": "Renamed", "user_notes_md": "- a"}).json()
     assert patched["title"] == "Renamed" and patched["has_user_notes"]
     got = client.get(f"/api/v1/meetings/{m['id']}?include=notes,tracks,transcript").json()

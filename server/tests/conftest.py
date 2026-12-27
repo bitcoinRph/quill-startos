@@ -125,7 +125,38 @@ def frames(pcm: bytes, track_id: str, ms: int = 100) -> Iterator[bytes]:
         yield prefix + pcm[i : i + step]
 
 
-def seed_meeting(client: TestClient, segments: list[tuple[str, int, int, str]], title: str = "Seeded") -> str:
+def sign_in(client):
+    client.headers.pop('Authorization', None)
+    if 'quill_session' not in client.cookies:
+        assert client.post('/api/v1/auth/login', json={'password': ADMIN}).is_success
+
+
+def use_key(client):
+    client.cookies.clear()
+    client.headers['Authorization'] = f'Bearer {API_KEY}'
+
+
+def publish_agent(client, mid, markdown):
+    sign_in(client)
+    r = client.put(f'/api/v1/meetings/{mid}/notes', json={'markdown': markdown, 'source': 'agent'})
+    assert r.is_success and r.json()['status'] == 'draft'
+    saved = review_draft(client, mid, r.json())
+    assert saved.is_success
+    return saved
+
+
+def review_draft(client: TestClient, mid: str, draft: dict):
+    sign_in(client)
+    if 'message' in draft:
+        # A tool receipt has no draft. Load the review as a person would.
+        assert draft['status'] == 'draft' and 'version' not in draft and 'markdown' not in draft
+        draft = client.get(f'/api/v1/meetings/{mid}/notes/draft').json()['draft']
+    return client.post(f'/api/v1/meetings/{mid}/notes/draft/publish', json={
+        'version': draft['version'], 'markdown': draft['markdown'],
+    })
+
+
+def seed_meeting(client: TestClient, segments: list[tuple[str, int, int, str]], title: str | None = "Seeded") -> str:
     """A ready meeting with given (speaker, start_ms, end_ms, text) segments, no audio."""
     s = state_of(client)
 

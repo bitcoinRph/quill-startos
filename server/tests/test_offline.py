@@ -20,7 +20,7 @@ def wav_bytes() -> bytes:
 def pair(tmp_path):
     """The English clip as a 16k WAV and as ALAC in a .caf container."""
     ffmpeg("-i", str(TEST_WAV), "-ar", "16000", str(tmp_path / "me.wav"))
-    ffmpeg("-i", str(TEST_WAV), "-c:a", "alac", str(tmp_path / "them.caf"))
+    ffmpeg("-i", str(TEST_WAV), "-af", "adelay=1000:all=1", "-c:a", "alac", str(tmp_path / "them.caf"))
     return tmp_path / "me.wav", tmp_path / "them.caf"
 
 

@@ -49,3 +49,22 @@ Lists may be a bare array or wrapped (`items`, `meetings`, `templates`, `keys`, 
 `transcript` (array or `{segments}`), `tracks[]` (`id`, `label`, `started_offset_ms`),
 `user_notes_md`, `ai_notes_md`, `ai_notes_source`. `GET /health` may carry `model_download
 {bytes,total}` or `model_progress` (0..1) while the model downloads.
+
+The review screen loads `draft` from `GET /meetings/{id}/notes/draft`. Tap a line or its time
+to read the words from the call. **Next to check** steps through the marks. **Edit** keeps the
+time link. Enter saves the line and Escape cancels. **Edit as text** opens the same draft,
+including links. Tap the count of things left out to add a quote and its time.
+On a phone, use the dots for meeting tools, the title and other tabs. **Save** takes
+you to the publish button. The arrow takes you back to your meetings.
+
+The check looks for clues, not proof. It can miss a wrong name, a change of plan or
+part of a promise. Read the notes even when there are no marks. If the server restarts
+while notes are waiting or being written, it tries once more. If that run stops too,
+use **Try again**.
+
+Autosave sends `{version, markdown, title}` to `PATCH` on that path, not to **My notes**.
+It adds `checked` when you change a check. A new speaker flag changes `speaker_version`
+but not `edit_version`, so the server can save your edits. Publishing needs the full `version`.
+**It’s right, keep it** applies only to that line and its source. It does not remove the warning from
+the text view. Each reply gives the next version. A 409 leaves the local text available to copy.
+Only **Save reviewed notes** posts to `notes/draft/publish`. Checks are private and never block it.

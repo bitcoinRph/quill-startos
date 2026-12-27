@@ -1,11 +1,12 @@
 // Home: what is live, what is coming up, recent meetings and open action items.
 import { api, listOf, isMissing } from '../api.js'
 import { h, icon, fmtDate, fmtDuration, fmtDay, fmtTime, switchEl, toast, getPref, busy, fill } from '../util.js'
-import { newMeetingRoom, joinWithBot } from '../flows.js'
+import { joinWithBot } from '../flows.js'
 import { recorder } from '../recorder.js'
+import { prompt } from '../recordStart.js'
 import { listSkeleton, empty, skeleton } from '../components/states.js'
 import { actionList } from '../components/actionItems.js'
-import { statusBadge } from './meetings.js'
+import { statusBadge, captureWarning } from './meetings.js'
 
 export function render(root, route, app) {
   app.setTitle('Home')
@@ -13,24 +14,24 @@ export function render(root, route, app) {
   let timer = null
   const live = h('div', { class: 'live-slot', 'aria-live': 'polite' })
   const upcoming = h('div')
+  const calendar = h('section', { 'aria-labelledby': 'h-up', hidden: true }, h('h2', { id: 'h-up', class: 'section-title' }, 'Upcoming'), upcoming)
   const actions = h('div')
   const recent = h('div')
+  const drafts = h('section', { 'aria-label': 'Drafts to review', hidden: true })
 
   root.append(
     h('div', { class: 'page-head' }, h('h1', null, 'Home'),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn primary home-new', type: 'button', onclick: newMeetingRoom }, icon('video'), 'New meeting room'),
-        h('a', { class: 'btn', href: '#/new/recorder' }, icon('mic'), 'Record in person'))),
-    live,
+      h('a', { class: 'btn', href: '#/new/recorder' }, icon('mic'), 'More ways to record')),
+    !recorder.active && h('p', { class: 'muted' }, 'Tell everyone first. ', prompt()),
+    live, drafts,
     h('div', { class: 'home-grid' },
-      h('section', { 'aria-labelledby': 'h-up' }, h('h2', { id: 'h-up', class: 'section-title' }, 'Upcoming'), upcoming),
+      calendar,
       h('section', { 'aria-labelledby': 'h-act' }, h('div', { class: 'row between' }, h('h2', { id: 'h-act', class: 'section-title' }, 'Open action items'), h('a', { class: 'small', href: '#/actions' }, 'See all')), actions)),
     h('section', { 'aria-labelledby': 'h-rec' }, h('div', { class: 'row between' }, h('h2', { id: 'h-rec', class: 'section-title' }, 'Recent meetings'), h('a', { class: 'small', href: '#/meetings' }, 'See all')), recent))
   upcoming.append(skeleton(3)); actions.append(skeleton(3)); recent.append(listSkeleton(4))
 
   async function loadLive() {
     const slots = []
-    if (recorder.active) slots.push(banner('Recording in this browser', recorder.title || 'Recording', '#/new/recorder', 'Open recorder'))
     try {
       for (const m of listOf(await api.get('/meetings', { query: { status: 'live', limit: 5 } }), 'meetings')) {
         let room = ''
@@ -38,6 +39,8 @@ export function render(root, route, app) {
         slots.push(banner('Live now', m.title || 'Untitled meeting', room || `#/meeting/${encodeURIComponent(m.id)}`, room ? 'Open room' : 'Open meeting', `#/meeting/${encodeURIComponent(m.id)}`))
       }
     } catch { /* the banner is optional */ }
+    // A share picker can close while the live-meetings request is in flight.
+    if (recorder.active) slots.unshift(banner(recorder.soundLabel, recorder.title || 'Recorder', '#/new/recorder', 'Open recorder'))
     if (alive) fill(live, ...slots)
   }
 
@@ -49,6 +52,9 @@ export function render(root, route, app) {
   }
 
   async function loadUpcoming() {
+    const bot = await api.get('/bot').catch(() => null)
+    if (!alive || !bot?.enabled) return
+    calendar.hidden = false
     try {
       const [ev, fd] = await Promise.all([api.get('/calendar/events'), api.get('/calendar/feeds').catch(() => null)])
       if (!alive) return
@@ -98,21 +104,52 @@ export function render(root, route, app) {
     }
   }
 
+  // Names from the session-only list belong to this view, not the meeting
+  // objects used for links, search and exports. Either list may arrive first.
+  let draftNames = new Map()
+  const recentTitles = new Map()
+  function recentTitle(m) {
+    const el = h('span', { class: 'mtitle trunc' }, draftNames.get(m.id) || m.title || 'Untitled meeting')
+    recentTitles.set(m.id, { el, title: m.title })
+    return el
+  }
+
   async function loadRecent() {
     try {
       const items = listOf(await api.get('/meetings', { query: { limit: 6 } }), 'meetings')
       if (!alive) return
       fill(recent, items.length
         ? h('ul', { class: 'list' }, items.map((m) => h('li', { class: 'link' }, h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
-          h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
+          recentTitle(m), statusBadge(m.status),
+          captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
           h('span', { class: 'mmeta small muted' }, fmtDate(m.started_at || m.created_at), m.duration_ms ? ` · ${fmtDuration(m.duration_ms)}` : '')))))
-        : empty('No meetings yet', 'Start a meeting room, record in person or upload audio.', { onclick: newMeetingRoom, label: 'New meeting room', icon: 'video' }))
+        : empty('No meetings yet', 'Choose Record a call to start.'))
     } catch (e) { fill(recent, empty('Could not load meetings', e.message, { onclick: loadRecent, label: 'Try again' })) }
   }
 
-  loadLive(); loadUpcoming(); loadActions(); loadRecent()
-  timer = setInterval(() => { if (!document.hidden) loadLive() }, 10000)
-  const onRec = () => loadLive()
+  let previous = ''
+  async function loadDrafts() {
+    try {
+      const items = listOf(await api.get('/meetings/drafts'), 'meetings')
+      const key = JSON.stringify(items)
+      if (!alive || key === previous) return
+      previous = key
+      draftNames = new Map(items.map(m => [m.id, m.title]))
+      for (const [id, { el, title }] of recentTitles) el.textContent = draftNames.get(id) || title || 'Untitled meeting'
+      drafts.hidden = !items.length
+      fill(drafts, h('h2', { class: 'section-title' }, `${items.length} ${items.length === 1 ? 'draft' : 'drafts'} to review`),
+        h('ul', { class: 'list' }, items.map(m => h('li', { class: 'link' },
+          h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
+            h('span', { class: 'mtitle' }, m.title), h('span', { class: 'small muted' }, fmtDate(m.started_at || m.created_at)))))))
+    } catch { /* Keep the last list during an outage. */ }
+  }
+
+  loadLive(); loadDrafts(); loadUpcoming(); loadActions(); loadRecent()
+  timer = setInterval(() => { if (!document.hidden) { loadLive(); loadDrafts() } }, 10000)
+  const onRec = () => {
+    if (!recorder.active) fill(live)
+    loadLive()
+  }
   recorder.addEventListener('change', onRec)
   return () => { alive = false; clearInterval(timer); recorder.removeEventListener('change', onRec) }
 }

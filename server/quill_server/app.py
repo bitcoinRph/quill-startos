@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .api import admin, bot, granola, imports, live, meetings, openai_compat, settings, system
+from .api.deps import bearer_token
+from .auth import COOKIE_NAME
 from .config import Config
 from .errors import ApiError
 from .mcp_server import McpGate, build_mcp, mcp_http_app
@@ -23,7 +28,7 @@ from .state import AppState
 
 log = logging.getLogger("quill.app")
 
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 # Request paths that belong to the API; they must 404 as JSON, never fall back to the UI shell.
 API_PREFIXES = ("api", "v1", "mcp", "bot", "health", "openapi.json", "docs", "redoc")
 GRANOLA_PREFIXES = ("/v1/notes", "/v1/folders", "/v1/spaces", "/v1/webhook-endpoints")
@@ -85,6 +90,84 @@ def web_security_headers(jitsi_domains: tuple[str, ...]) -> dict[str, str]:
     }
 
 
+def same_origin(request: HTTPConnection, public_url: str) -> bool:
+    site = request.headers.get('sec-fetch-site')
+    if site is not None:
+        return site in ('same-origin', 'none')
+    origin = request.headers.get('origin')
+    if origin is None:
+        return True
+    # Only the configured public URL can cover a rewritten Host.
+    public = urlsplit(public_url)
+    if public.netloc and origin == f'{public.scheme}://{public.netloc}':
+        return True
+
+    # TLS can end at the proxy. A forwarded scheme can narrow the match,
+    # but can never make an HTTP page acceptable over HTTPS/WSS.
+    scheme, _, authority = origin.lower().partition('://')
+    secure = request.scope.get('scheme') in ('https', 'wss')
+    forwarded = request.headers.get('x-forwarded-proto')
+    if scheme == 'https' and (secure or forwarded != 'http'):
+        default = ':443'
+    elif scheme == 'http' and not secure and forwarded != 'https':
+        default = ':80'
+    else:
+        return False
+
+    # Host is browser-facing: only the browser scheme's default can be omitted.
+    host = request.headers.get('host', '').lower()
+    if not host:
+        return False
+    if ':' not in host or host.endswith(']'):  # hostname or bracketed IPv6 without a port
+        return authority in (host, host + default)
+    return authority in (host, host.removesuffix(default))
+
+
+class BrowserBoundary:
+    def __init__(self, app: ASGIApp, state: AppState):
+        self.app, self.state = app, state
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        socket = scope['type'] == 'websocket'
+        changing = socket or (scope['type'] == 'http' and scope['method'] not in ('GET', 'HEAD', 'OPTIONS'))
+        if changing:
+            request = HTTPConnection(scope)
+            if not same_origin(request, self.state.config.public_url):
+                token = bearer_token(request)
+                if socket:
+                    token = request.query_params.get('token') or token
+                if not self.state.auth.check_token(token):
+                    if socket:
+                        # A pre-upgrade refusal reaches browser JS as 1006, just
+                        # like a network drop. For PCM v2 return only a close
+                        # frame. Never dispatch, inspect cookies or read audio.
+                        if live.PCM_V2 in scope.get('subprotocols', []):
+                            if (await receive())['type'] != 'websocket.connect':
+                                return
+                            await send({'type': 'websocket.accept', 'subprotocol': live.PCM_V2})
+                        await send({'type': 'websocket.close', 'code': 4403})
+                    else:
+                        await error_response(403, 'forbidden', 'Open Quill to make changes.')(scope, receive, send)
+                    return
+        if scope['type'] != 'http' or not scope['path'].startswith('/api/v1/') or scope['path'] in (
+            '/api/v1/auth/login', '/api/v1/auth/logout',
+        ):
+            return await self.app(scope, receive, send)
+        request = HTTPConnection(scope)
+
+        async def renew(message: Message) -> None:
+            if (message['type'] == 'http.response.start' and 200 <= message['status'] < 300
+                    and not bearer_token(request) and same_origin(request, self.state.config.public_url)):
+                session = self.state.auth.session(request.cookies.get(COOKIE_NAME))
+                if session and (session.cookie_age >= 86400 or getattr(request.state, 'recording_start', False)):
+                    cookie = Response()
+                    system.set_session(request, cookie, self.state.auth.issue_cookie(session))
+                    message['headers'] = [*message.get('headers', []), (b'set-cookie', cookie.headers['set-cookie'].encode())]
+            await send(message)
+
+        await self.app(scope, receive, renew)
+
+
 class SpaFiles(StaticFiles):
     """Static files with ``index.html`` for unknown UI routes (client-side routing)."""
 
@@ -131,6 +214,7 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
 
     app = FastAPI(title="Quill", version=VERSION, lifespan=lifespan)
     app.state.quill = state
+    app.add_middleware(BrowserBoundary, state=state)
     app.state.config = state.config  # read by the bot page router
 
     @app.exception_handler(ApiError)
@@ -150,6 +234,39 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
         status = 400 if request.url.path.startswith(GRANOLA_PREFIXES) else 422
         return error_response(status, "bad_request" if status == 400 else "validation_error", message)
 
+    web = _web_dir(state.config)
+    files = None
+    if web is not None:
+        headers = web_security_headers(state.config.jitsi_domains)
+        digest = hashlib.sha256()
+        assets = {}
+        for path in sorted(web.rglob('*')):
+            relative = path.relative_to(web)
+            if path.suffix not in ('.html', '.js', '.css') or 'dev' in relative.parts or path.is_symlink():
+                continue
+            data = path.read_bytes()
+            digest.update(data)
+            if relative.parts[0] in ('js', 'css') and path.suffix in ('.js', '.css'):
+                assets[relative.as_posix()] = data
+        headers['X-Quill-UI'] = digest.hexdigest()
+        files = SpaFiles(directory=web, html=True, headers=headers)
+
+        # Serve the small public modules already read for this UI revision.
+        # Avoid a full API route scan and file thread-pool trips per import.
+        async def asset(request: Request) -> Response:
+            name = files.get_path(request.scope)
+            if name not in assets or 'range' in request.headers:
+                return await files.get_response(name, request.scope)
+            mime = 'text/javascript' if name.endswith('.js') else 'text/css'
+            response = Response(assets[name], media_type=mime, headers=headers)
+            response.headers['ETag'] = f'"{headers["X-Quill-UI"]}"'
+            if files.is_not_modified(response.headers, request.headers):
+                return Response(status_code=304, headers={**headers, 'ETag': response.headers['ETag']})
+            return response
+
+        for prefix in ('js', 'css'):
+            app.add_route(f'/{prefix}/{{asset:path}}', asset, methods=['GET', 'HEAD'])
+
     for module in (system, meetings, live, admin, imports, bot, openai_compat, granola, settings):
         app.include_router(module.router)
     for feature in state.feature_modules:
@@ -165,7 +282,9 @@ def create_app(config: Config | None = None, state: AppState | None = None) -> F
     except ImportError as exc:
         log.info("bot page not available: %s", exc)
 
-    web = _web_dir(state.config)
-    if web is not None:
-        app.mount("/", SpaFiles(directory=web, html=True, headers=web_security_headers(state.config.jitsi_domains)), name="web")
+    if files is not None:
+        app.mount("/", files, name="web")
+        # The UI mount follows every API router. Build their lazy dependency
+        # trees at startup, not on the event loop during the first page load.
+        app.url_path_for('web', path='index.html')
     return app

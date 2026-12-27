@@ -5,8 +5,8 @@
 ``user-notes.md`` when there are user notes). The zip is produced while it is
 sent, one file at a time, so a large library never sits in memory.
 
-Files already written to the session directory are copied as they are; a file
-that is missing is made from the database.
+Published notes come from the committed meeting row. Other files are copied
+from the session directory or made from the database when missing.
 """
 
 from __future__ import annotations
@@ -115,9 +115,8 @@ def _meeting_files(state: AppState, row: dict[str, Any]) -> Iterator[tuple[str, 
         path = directory / name
         return path if path.is_file() else None
 
-    if path := stored("notes.md"):
-        yield "notes.md", _file_chunks(path)
-    elif row["ai_notes_md"]:
+    # The session mirror can be ahead of SQLite during a save or after a crash.
+    if row["ai_notes_md"]:
         yield "notes.md", [row["ai_notes_md"].encode()]
     if path := stored("user-notes.md"):
         yield "user-notes.md", _file_chunks(path)

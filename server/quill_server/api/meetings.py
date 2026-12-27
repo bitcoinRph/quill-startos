@@ -5,18 +5,21 @@ from __future__ import annotations
 import json
 import mimetypes
 from typing import Annotated, Any, AsyncIterator, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from .. import transcripts
 from ..errors import ApiError, bad_request, conflict, not_found
+from ..features.notecheck import OMISSION_PAGE_SIZE
+from ..meetings import REVIEW_NOTICE
 from ..state import AppState
 from ..storage import safe_child
 from ..util import slug
-from .deps import get_state, meeting_view, parse_include, require_auth, require_auth_or_internal, save_upload
+from .deps import get_state, meeting_view, parse_include, require_auth, require_auth_or_internal, require_session, save_upload, signed_in
 
 _PREFIX = "/api/v1/meetings"
 authed = APIRouter(prefix=_PREFIX, tags=["meetings"], dependencies=[Depends(require_auth)])
@@ -29,6 +32,9 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 
 class CreateMeeting(BaseModel):
     title: str | None = None
+    fallback_title: str = ''
+    continued_from: str | None = None
+    recorder: str = ''
     source: str = "api"
     attendees: list[Any] | None = None
     calendar_url: str | None = None
@@ -44,10 +50,29 @@ class PatchMeeting(BaseModel):
 
 class GenerateNotes(BaseModel):
     template_id: str | None = None
+    version: str | None = None
 
 
-class SaveNotes(BaseModel):
+class ReviewNotes(BaseModel, extra="forbid"):
+    version: str
     markdown: str
+    title: str | None = None
+
+
+class EditDraft(ReviewNotes):
+    checked: list[str] | None = None
+    left_out_limit: int = Field(default=OMISSION_PAGE_SIZE, ge=OMISSION_PAGE_SIZE, strict=True)
+
+
+class OmissionPage(BaseModel, extra='forbid'):
+    version: str
+    offset: int = Field(default=0, ge=0, strict=True)
+    markdown: str | None = None  # Ignored for older clients.
+
+
+class SaveNotes(BaseModel, extra="forbid"):
+    markdown: str
+    title: str | None = None
     source: Literal["agent", "user", "llm"] = "user"
 
 
@@ -74,10 +99,32 @@ def list_meetings(
     }
 
 
+@authed.get('/drafts', dependencies=[Depends(require_session)])
+def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers['Cache-Control'] = 'no-store'
+    return {'meetings': state.db.query(
+        "SELECT m.id, CASE WHEN m.default_title AND NOT d.stale AND trim(d.title) <> '' "
+        'THEN d.title ELSE m.title END AS title, m.created_at, m.started_at '
+        'FROM meetings m JOIN note_drafts d ON d.meeting_id=m.id '
+        'ORDER BY COALESCE(m.started_at,m.created_at) DESC, m.rowid DESC'
+    )}
+
+
 @authed.post("", status_code=201)
-def create_meeting(body: CreateMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url)
-    return meeting_view(state, row)
+def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    request.state.recording_start = body.source == 'browser'
+    fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
+    if body.continued_from and body.source == 'browser':
+        row = state.meetings.continue_browser(body.continued_from, body.recorder, body.title, fallback)
+    else:
+        row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    view = meeting_view(state, row)
+    if body.source == 'browser':
+        state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
+        public = urlsplit(state.config.public_url)
+        if public.scheme in ('http', 'https') and public.hostname and public.username is None:
+            view['recording_address'] = f'{public.scheme}://{public.netloc}'
+    return view
 
 
 @authed.get("/{meeting_id}")
@@ -86,7 +133,9 @@ def get_meeting(meeting_id: str, include: str | None = None, state: AppState = D
 
 
 @authed.patch("/{meeting_id}")
-def patch_meeting(meeting_id: str, body: PatchMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
+def patch_meeting(meeting_id: str, request: Request, body: PatchMeeting, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    if body.title is not None or body.user_notes_md is not None:
+        require_session(request)
     row = state.meetings.update(
         meeting_id, title=body.title, user_notes_md=body.user_notes_md, attendees=body.attendees,
         calendar_url=body.calendar_url,
@@ -97,12 +146,17 @@ def patch_meeting(meeting_id: str, body: PatchMeeting, state: AppState = Depends
 
 
 @authed.delete("/{meeting_id}", status_code=204)
-async def delete_meeting(meeting_id: str, state: AppState = Depends(get_state)) -> Response:
+async def delete_meeting(meeting_id: str, request: Request, state: AppState = Depends(get_state)) -> Response:
     row = state.meetings.require(meeting_id)
+    protect = not signed_in(request)
+    if protect and state.meetings.has_draft(row['id']):
+        raise ApiError(401, 'session_required', REVIEW_NOTICE)
     session = state.hub.sessions.pop(row["id"], None)
     if session is not None:
+        session.stopping = True
+        await session.drain()
         session.abandon()
-    state.meetings.delete(row["id"])
+    state.meetings.delete(row["id"], protect_draft=protect)
     return Response(status_code=204)
 
 
@@ -188,7 +242,7 @@ def get_transcript(
         return Response(json.dumps(doc, ensure_ascii=False), media_type="application/json")
     text = transcripts.render_text(
         format, segs, title=row["title"], engine=row["engine"] or "", model=row["model"] or "",
-        capture_status=row["capture_status"],
+        capture_status=state.meetings.capture_status(row),
     )  # fmt: skip
     return Response(text, media_type=transcripts.CONTENT_TYPES[format])
 
@@ -204,6 +258,7 @@ async def meeting_events(
     if last is None and header.isdigit():
         last = int(header)
     sub = state.bus.subscribe(row["id"])  # subscribe before replaying so nothing is missed
+    cookie_stream = require_auth(request).kind == 'session'
 
     async def stream() -> AsyncIterator[dict[str, str]]:
         try:
@@ -212,11 +267,13 @@ async def meeting_events(
             yield {"event": "status", "data": json.dumps({"type": "status", "status": current["status"], "lag_ms": 0})}
             replay = state.meetings.segments(row["id"], since_seq=sent, by_seq=True, with_words=False)
             for seg in replay if last is not None else []:
+                if cookie_stream and not signed_in(request):
+                    return
                 sent = seg["seq"]
                 yield _sse_segment(seg)
             while True:
                 event = await sub.get()
-                if event is None:
+                if event is None or (cookie_stream and not signed_in(request)):
                     return
                 if event["type"] == "segment":
                     if event["segment"]["seq"] <= sent:
@@ -238,15 +295,64 @@ def _sse_segment(seg: dict[str, Any]) -> dict[str, str]:
 
 @authed.post("/{meeting_id}/notes/generate")
 async def generate_notes(
-    meeting_id: str, body: GenerateNotes | None = None, state: AppState = Depends(get_state)
+    meeting_id: str, request: Request, response: Response, body: GenerateNotes | None = None,
+    state: AppState = Depends(get_state),
 ) -> dict[str, Any]:
-    markdown = await state.notes.generate(meeting_id, body.template_id if body else None)
-    return {"markdown": markdown, "source": "llm"}
+    body = body or GenerateNotes()
+    if body.version is not None:
+        require_session(request)  # replacing a draft discards the prior one
+    response.headers["Cache-Control"] = "no-store"
+    draft = await state.notes.generate_draft(meeting_id, body.template_id, version=body.version)
+    return draft if signed_in(request) else {'status': 'draft', 'message': REVIEW_NOTICE}
+
+
+@authed.get("/{meeting_id}/notes/draft")
+def get_draft(meeting_id: str, request: Request, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    with state.db.transaction():
+        mid = state.meetings.require(meeting_id)['id']
+        if not signed_in(request):
+            if state.meetings.has_draft(mid):
+                return {'draft': None, 'message': REVIEW_NOTICE}
+            return {'draft': None, 'message': 'No draft waiting for review in Quill.'}
+        job = state.notes.job_status(mid)
+        auto = state.config.auto_notes and state.config.llm_enabled
+        return {'draft': state.meetings.note_draft(mid), 'auto_notes': auto, **job}
+
+
+@authed.post('/{meeting_id}/notes/draft/left-out', dependencies=[Depends(require_session)])
+def more_left_out(meeting_id: str, body: OmissionPage, response: Response, state: AppState = Depends(get_state)):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'items': state.meetings.more_omissions(meeting_id, body.version, body.offset)}
+
+
+@authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
+def edit_draft(meeting_id: str, body: EditDraft, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return state.meetings.edit_draft(meeting_id, body.version, body.markdown, body.title, body.checked,
+                                     left_out_limit=body.left_out_limit)
+
+
+@authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
+def discard_draft(meeting_id: str, version: str, state: AppState = Depends(get_state)) -> Response:
+    state.meetings.discard_draft(meeting_id, version)
+    return Response(status_code=204)
+
+
+@authed.post("/{meeting_id}/notes/draft/publish", dependencies=[Depends(require_session)])
+def publish_draft(meeting_id: str, body: ReviewNotes, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    state.meetings.publish_draft(meeting_id, body.version, body.markdown, body.title)
+    return meeting_view(state, state.meetings.require(meeting_id), ["notes"])
 
 
 @authed.put("/{meeting_id}/notes")
-def save_notes(meeting_id: str, body: SaveNotes, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    state.meetings.save_notes(meeting_id, body.markdown, body.source)
+def save_notes(meeting_id: str, request: Request, body: SaveNotes, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    session = signed_in(request)
+    source = body.source if session else 'agent'
+    draft = state.meetings.save_notes(meeting_id, body.markdown, source, title=body.title or '')
+    if draft is not None:
+        return draft if session else {'status': 'draft', 'message': REVIEW_NOTICE}
     return meeting_view(state, state.meetings.require(meeting_id), ["notes"])
 
 

@@ -2,7 +2,7 @@
 
 Pick one. Delete empty sections. Keep headings as written so notes look the same across meetings. Replace `[t]` with a real `[h:mm:ss]` time.
 
-Rules for every template: no invented facts, cite times, owner and due date only when stated.
+Copy the transcript time exactly. Omit it for facts from user notes alone. Use only stated owners and dates. Never add a year or turn a relative date into a calendar date.
 
 ## 1. General
 

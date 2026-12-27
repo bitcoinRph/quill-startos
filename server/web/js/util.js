@@ -170,6 +170,7 @@ export function toast(msg, kind = 'info', ms = 5000) {
   const el = h('div', { class: `toast ${kind}` }, msg)
   host.append(el)
   setTimeout(() => el.remove(), kind === 'error' ? Math.max(ms, 7000) : ms)
+  return el
 }
 
 export async function copyText(text, what = 'Copied') {

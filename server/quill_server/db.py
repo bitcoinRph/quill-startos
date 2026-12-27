@@ -138,6 +138,45 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX jobs_status ON jobs(status);
     """,
+    """
+    ALTER TABLE meetings ADD COLUMN capture_end TEXT;
+    ALTER TABLE meetings ADD COLUMN capture_gap TEXT;
+    """,
+    """
+    -- Existing ai_notes_md (including source 'llm') stays published. This
+    -- revision protects in-flight generation, not a person's finished draft.
+    ALTER TABLE meetings ADD COLUMN notes_revision TEXT NOT NULL DEFAULT '';
+    -- Never infer that a title is disposable from the words a person typed.
+    ALTER TABLE meetings ADD COLUMN default_title INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE note_jobs (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        state TEXT NOT NULL CHECK(state IN ('waiting','writing','failed','too_short')),
+        since TEXT NOT NULL,
+        part INTEGER,
+        parts INTEGER,
+        remaining_seconds INTEGER,
+        reason TEXT
+    );
+    CREATE TABLE note_drafts (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        source TEXT NOT NULL DEFAULT 'llm' CHECK(source IN ('llm','agent')),
+        title TEXT NOT NULL DEFAULT '',
+        version TEXT NOT NULL,
+        stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
+        warnings_json TEXT NOT NULL DEFAULT '[]',
+        checked_json TEXT NOT NULL DEFAULT '[]',
+        omissions_json TEXT NOT NULL DEFAULT '{}',
+        digest_md TEXT NOT NULL DEFAULT '',
+        markdown TEXT NOT NULL CHECK(length(trim(markdown)) > 0)
+    );
+    -- Even a writer outside the normal review path must invalidate a draft
+    -- based on a different publication. Reloading must not make it current.
+    CREATE TRIGGER published_notes_changed AFTER UPDATE OF ai_notes_md, ai_notes_source ON meetings
+    WHEN NEW.ai_notes_md IS NOT OLD.ai_notes_md OR NEW.ai_notes_source IS NOT OLD.ai_notes_source
+    BEGIN
+        UPDATE note_drafts SET stale=1 WHERE meeting_id=NEW.id;
+    END;
+    """,
 ]
 
 
@@ -154,11 +193,23 @@ class Database:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._migrate()
 
+    def _script(self, script: str) -> None:
+        # executescript commits the caller's transaction. Let SQLite find
+        # statement boundaries (including trigger bodies and quoted ';').
+        start = 0
+        for i, char in enumerate(script):
+            if char == ';' and sqlite3.complete_statement(script[start:i + 1]):
+                self._conn.execute(script[start:i + 1])
+                start = i + 1
+        if script[start:].strip():
+            self._conn.execute(script[start:])
+
     def _migrate(self) -> None:
-        with self._lock:
+        with self.transaction():
             current = self._conn.execute("PRAGMA user_version").fetchone()[0]
             for version, script in enumerate(MIGRATIONS[current:], start=current + 1):
-                self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version={version};\nCOMMIT;")
+                self._script(script)
+                self._conn.execute(f'PRAGMA user_version={version}')
 
     def apply(self, name: str, script: str) -> bool:
         """Run a named migration once. Features own their tables through this.
@@ -167,17 +218,14 @@ class Database:
         an applied script; add ``<feature>_<nnn+1>`` to change a table.
         Returns True when the script ran now.
         """
-        with self._lock:
+        with self.transaction():
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_features (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
             )
             if self._conn.execute("SELECT 1 FROM schema_features WHERE name=?", (name,)).fetchone():
                 return False
-            escaped = name.replace("'", "''")
-            self._conn.executescript(
-                f"BEGIN;\n{script}\n"
-                f"INSERT INTO schema_features(name, applied_at) VALUES ('{escaped}', datetime('now'));\nCOMMIT;"
-            )
+            self._script(script)
+            self._conn.execute("INSERT INTO schema_features(name, applied_at) VALUES (?, datetime('now'))", (name,))
             return True
 
     def close(self) -> None:
@@ -196,11 +244,13 @@ class Database:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # COMMIT itself can fail and leave tentative writes visible on
+                # our shared connection. Some I/O errors already rolled back.
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

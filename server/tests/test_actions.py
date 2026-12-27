@@ -8,7 +8,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from quill_server.features.actions import parse_action_items, parse_item
 from quill_server.mcp_server import tool_errors
 
-from .conftest import seed_meeting, state_of
+from .conftest import publish_agent, review_draft, seed_meeting, state_of
 
 NOTES = """## Summary
 We met.
@@ -87,7 +87,7 @@ def test_section_boundaries_and_heading_styles():
 
 def seeded(client, notes=NOTES):
     mid = seed_meeting(client, [("Ann", 0, 1000, "hello")], "Budget sync")
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": notes, "source": "agent"})
+    publish_agent(client, mid, notes)
     return mid
 
 
@@ -121,7 +121,8 @@ def test_a_new_notes_version_keeps_done_and_user_items_and_drops_what_left_the_n
         "- [ ] a brand new task\n"
         "- [ ] my own todo\n"  # the user already tracks this one
     )
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": revised, "source": "llm"})
+    draft = client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": revised, "source": "llm"}).json()
+    assert review_draft(client, mid, draft).is_success
     after = {i["text"]: i for i in listing(client)}
     assert set(after) == {"send the budget", "a brand new task", "my own todo"}
     assert after["send the budget"]["id"] == budget["id"] and after["send the budget"]["done"] is True
@@ -129,7 +130,7 @@ def test_a_new_notes_version_keeps_done_and_user_items_and_drops_what_left_the_n
     assert after["my own todo"]["id"] == mine["id"] and after["my own todo"]["origin"] == "user"
     assert release["id"] not in {i["id"] for i in after.values()}
 
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "## Summary\nno actions now", "source": "agent"})
+    publish_agent(client, mid, "## Summary\nno actions now")
     assert {i["text"] for i in listing(client)} == {"my own todo"}  # notes items go, user items stay
 
 
@@ -138,7 +139,7 @@ def test_an_edited_notes_item_becomes_the_users_and_survives(client):
     item = listing(client)[0]
     edited = client.patch(f"/api/v1/actions/{item['id']}", json={"text": "draft the plan v2"}).json()
     assert edited["origin"] == "user"
-    client.put(f"/api/v1/meetings/{mid}/notes", json={"markdown": "## Action items\n- [ ] something else\n", "source": "agent"})
+    publish_agent(client, mid, "## Action items\n- [ ] something else\n")
     assert {i["text"] for i in listing(client)} == {"draft the plan v2", "something else"}
 
 
@@ -172,6 +173,7 @@ def test_rest_crud_filters_and_paging(client):
     assert client.delete(f"/api/v1/actions/{aid}").status_code == 204
     assert client.delete(f"/api/v1/actions/{aid}").status_code == 404
     assert client.patch("/api/v1/actions/act_aaaaaaaaaaaaaa", json={"done": True}).status_code == 404
+    client.cookies.clear()
     assert client.get("/api/v1/actions", headers={"Authorization": "Bearer nope"}).status_code == 401
 
 

@@ -19,7 +19,8 @@
 .gs-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
 .gs-list { position: absolute; top: calc(100% + 6px); left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: var(--shadow); padding: 5px; max-height: 60vh; overflow: auto; z-index: 40; }
 .gs-foot { padding: 6px 10px 4px; }
-.new-room { margin-left: auto; }
+.quick-record, .topbar .rec-pill { margin-left: auto; }
+.topbar .rec-pill { min-width: 0; font-size: 14px; }
 main#app { flex: 1; min-width: 0; outline: 0; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 24px; }
 .wrap.full { max-width: none; padding: 0; }
@@ -58,7 +59,7 @@ dl.keys { grid-template-columns: max-content 1fr; }
   .bottomnav a, .bottomnav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11.5px; font-weight: 600; color: var(--muted); text-decoration: none; border: 0; background: none; cursor: pointer; padding: 6px 0; min-width: 0; }
   .bottomnav a[aria-current="page"] { color: var(--accent-ink); }
   .bottomnav .bn-rec { color: var(--accent-text); }
-  .bottomnav .bn-rec .ic { background: var(--accent); width: 44px; height: 44px; padding: 11px; border-radius: 50%; margin-top: -18px; box-shadow: var(--shadow); }
+  .bottomnav .bn-rec .ic { background: var(--accent); width: 34px; height: 34px; padding: 7px; border-radius: 50%; }
   .bottomnav .bn-rec span:last-child { color: var(--muted); }
   h1 { font-size: 23px; }
   dialog.palette { margin-top: 8vh; }

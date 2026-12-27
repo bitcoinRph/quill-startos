@@ -43,7 +43,36 @@ Only add hosts you control. The bot opens the meeting page in a browser on this 
 
 ### 2. The browser recorder
 
-In **New meeting** choose the browser recorder. It records your microphone, and with a Chrome or Edge window it can also record the audio of a shared tab, so the other side of a call is captured too. Other browsers can record the microphone only. Choose the tab in the browser's share dialog and tick **Share tab audio**. You need an HTTPS address for the web app.
+Open Quill over HTTPS. Quill does not join the call, so no one else sees it.
+
+Tell everyone first. Click **Record a call** in the top bar. Quill uses your last choice.
+The first time, it uses **Any meeting app** if offered, or the mic alone. Turn on sound
+in the share window and allow the mic. Under **More ways to record** on Home you can
+choose what to record, then click **Start recording**:
+
+- **Microphone only:** Record what your mic hears.
+- **Microphone + tab audio:** Open the call in a tab in Chrome or Edge. Pick that tab and turn on **Share tab audio**.
+- **Any meeting app:** Pick **Entire screen**, not a window. Turn on **Share system audio**. This records your mic and everything your computer plays, even alerts. Quill drops the picture right away. If you share a tab with sound instead, you get just that tab and your mic.
+
+Quill picks **Any meeting app** first in Chrome or Edge on Windows and ChromeOS. On a Mac, you need recent versions of macOS and Chrome. If you can’t share computer sound, try the call in a tab with tab audio. You won’t see **Any meeting app** on Linux, in Firefox or in Safari.
+
+Use headphones so the other side is not recorded twice. Check both sound bars when the call starts. If Quill hears just one side, it warns you. If the mic cuts out, Quill tries to open it again.
+
+If all tracks stay quiet, Quill warns you after 15 minutes and keeps going. Check your sound. Press **Stop recording** when the call ends, even if the room is quiet.
+
+If your sign-in ends, the tab keeps recording. Sign in again in that tab to see the call and its Stop button. Keep the tab open. If the link also drops, the same 10-minute limit below applies.
+
+**If the connection drops, keep the tab open.** The tab can hold 10 minutes of unsaved sound per track. After that, new sound can be lost. Closing or reloading the tab can lose what’s left in it. If the server ends the meeting after a long drop, look for a second meeting marked **(continued)**.
+
+**Stop recording** waits for the server to save the last part. If it can’t, choose **Try again** or **Download the unsaved audio**. **Sign out** stops and saves first. A ready transcript can still have gaps. Check the warning on the meeting or the meeting list.
+
+**Warnings outside Quill.** Check the title of the Quill tab for warnings. To get desktop alerts too, turn on **Desktop alerts** before you start. Allow alerts if your browser asks. Quill remembers your choice in this browser. You can turn it off with the same switch.
+
+Quill asks for one silent alert when a warning starts or someone stops the call in another tab. Alerts can show on a shared screen. They don’t include the meeting title, names or what anyone said. Click an alert to return to Quill. The stop alert also opens the meeting. Your browser or computer may hide alerts or keep Quill in the background. The tab still shows warnings.
+
+**What we tested:** We checked shared tab sound in Chromium on Linux with a test mic. We haven’t tested whole-computer sound, desktop meeting apps, or this mode on Windows, ChromeOS or macOS. Try a short call and play it back first.
+
+In a Linux test without a desktop, Chromium reported both the quiet alert and the stop alert. We tested the stop link with a simulated click. We did not check a real desktop alert or a switch from another app.
 
 ### 3. Upload
 
@@ -56,7 +85,7 @@ During a bot meeting or a browser recording the transcript appears while people 
 ## Speakers and voices
 
 - In a bot meeting each person has a separate track, so names come from Jitsi.
-- In an upload, or in the shared-tab audio of a browser recording, several people share one track. Quill separates them by voice and names them **Speaker 1**, **Speaker 2** and so on. Rename a speaker in the meeting's **Speakers** panel.
+- In an upload, or in the shared sound of a browser recording, several people share one track. Quill separates them by voice and names them **Speaker 1**, **Speaker 2** and so on. Rename a speaker in the meeting's **Speakers** panel.
 - Press **Remember this voice** for a speaker with the right name. Quill stores a voice print for that name and uses it to name the same person in later meetings. Quill never stores a voice print unless you ask. Delete voice prints under **Settings > Voices**.
 - Voice separation is not exact. Short remarks, crosstalk and similar voices cause mistakes, and a person who says very little can be missed. Check the names in important transcripts.
 - Turn speaker recognition off under **Settings > Voices** if you do not want it.
@@ -105,7 +134,7 @@ The REST API lives at `/api/v1` on the same address, with an OpenAPI document at
 ## Optional services
 
 - **OpenWhispr** transcribes in 99 languages instead of the built-in engine's 25 European ones. Install OpenWhispr, run its **Get API Credentials** action, then run Quill's **Configure Transcription**, choose **OpenWhispr service**, and paste the token. Quill cannot read the token from another service. StartOS then shows OpenWhispr as a running dependency of Quill.
-- **Ollama** can write notes with a local model. Install Ollama and pull a model in it, then run **Configure Notes LLM**, choose **Ollama service** and enter the exact model tag. Turn on **Write notes automatically** to generate notes when a transcript is ready.
+- **Ollama** can write notes with a local model. Install Ollama and pull a model in it, then run **Configure Notes LLM**, choose **Ollama service** and enter the exact model tag. Check **Write notes automatically**. New installs start with it on. Version 0.2.2 saved it as off even if you never opened the form. An update leaves it off until you turn it on. Home lists your private drafts. Check the text and title before you click **Save reviewed notes** to publish.
 - **Ollama transcription (experimental).** Ollama 0.20 and later can transcribe with an audio-capable model. Pull one in Ollama first, for example `gemma4:e2b` or `gemma4:e4b`. Then run **Configure Transcription**, choose **Ollama service (experimental)** and enter the model tag. Read these limits before you use it:
   - Ollama returns text only. Quill keeps the timing of each speech segment, but not of each word.
   - A language model writes the text. It can reword, skip or invent speech, and the audio itself can steer it. Check important transcripts.
@@ -131,7 +160,7 @@ Backups include the `main` volume: the database, every meeting's audio, transcri
 
 - **Speech Model stays on loading.** The server cannot reach GitHub or the disk is full. Check the logs; a half-downloaded file is discarded and retried on the next start.
 - **The service will not start and asks for the admin password.** Run **Set Admin Password**.
-- **The browser recorder cannot capture a tab or the microphone.** Open the web app on an HTTPS address and use Chrome or Edge for tab audio.
+- **The browser recorder gets no sound.** Use HTTPS and allow mic access. For a tab, turn on **Share tab audio**. For a desktop call, pick **Entire screen** and turn on **Share system audio**. If there is no such switch, try the call in a browser tab.
 - **The bot says the host is not allowed.** Add the host to **Configure Jitsi Bot**. The match is exact and only `https` links work.
 - **The Speech Model check reports an integrity (SHA-256) error.** Neither download source served a model file that Quill accepts. Update Quill: each release lists the files it accepts.
 - **The first words after a quiet period arrive about 3 seconds late.** Quill unloads the speech model after 10 minutes without work, which frees about 1 GB of RAM. The next speech loads it again.

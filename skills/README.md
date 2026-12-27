@@ -10,7 +10,7 @@ Contract: [`docs/server-spec.md`](../docs/server-spec.md), sections 7 (MCP tools
 |---|---|
 | [`quill-setup`](quill-setup/SKILL.md) | Connect your agent to Quill's MCP endpoint and test it. |
 | [`quill-meeting-copilot`](quill-meeting-copilot/SKILL.md) | Send the bot into a live Jitsi meeting, follow it, answer questions, track actions. |
-| [`quill-meeting-notes`](quill-meeting-notes/SKILL.md) | Write Granola-style notes after a meeting and save them (6 templates). |
+| [`quill-meeting-notes`](quill-meeting-notes/SKILL.md) | Write and save notes with links to the transcript (6 templates). |
 | [`quill-meeting-recall`](quill-meeting-recall/SKILL.md) | Answer questions across past meetings, with citations. |
 | [`quill-follow-up`](quill-follow-up/SKILL.md) | Turn notes into email drafts, task lists and CRM updates. Asks before sending. |
 | [`quill-meeting-prep`](quill-meeting-prep/SKILL.md) | Brief the user before a meeting from their own history: people, last decisions, open action items. |
@@ -62,7 +62,7 @@ If the MCP tool names or arguments change, the contract changes first in `docs/s
 ## What is not verified
 
 - **Codex official docs.** `developers.openai.com/codex/skills` and `/codex/mcp` could not be read from the build environment. Skill folders and MCP field names come from the Codex source code (links above). Check the official page if a path does not work.
-- **Quill server.** The skills follow the spec. They were not run against a live Quill server. Details the spec leaves open are written defensively: the date format for `list_meetings` (ISO dates), how the end of `get_transcript` paging shows (no `next_offset`), that `save_notes` replaces earlier AI notes, and that bot state is visible through `get_meeting`.
+- **Quill server.** The skills follow the spec. They were not run against a live Quill server. They use ISO dates for `list_meetings`, stop when `get_transcript` has no `next_offset` and check bot state with `get_meeting`. Both `save_notes` and `generate_notes` leave a private draft for a person to review in Quill.
 - **Tool name prefixes.** Clients may show `mcp__quill__get_status` or similar. The skills use the plain names from the spec.
 - **Private certificates.** A StartOS local address may use a private CA. Which agents accept it, and how, was not tested. Hermes (`ssl_verify`) and OpenClaw (`sslVerify`) document a CA option. See `quill-setup/references/troubleshooting.md`.
 - **OpenClaw description length.** Its guide says to keep a description to one line under 160 characters. These descriptions are longer (they stay under the 1024 limit) so the trigger is precise. Shorten them if OpenClaw skips a skill.

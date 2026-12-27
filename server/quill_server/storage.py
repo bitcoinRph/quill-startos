@@ -8,8 +8,12 @@ emits schema v2; the reader also understands v1, exactly like
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sqlite3
 import struct
+import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +23,8 @@ from .util import atomic_write_json
 
 SAMPLE_RATE = 16000
 WAV_HEADER_BYTES = 44
+# Leave ample room below both RIFF's byte limit and the VAD's sample counter.
+PIECE_FRAMES = 6 * 3600 * SAMPLE_RATE
 
 
 def session_dir_name(created: datetime, meeting_id: str) -> str:
@@ -61,6 +67,11 @@ def _wav_header(data_bytes: int, sample_rate: int = SAMPLE_RATE) -> bytes:
     )
 
 
+def _write_exact(fh: BinaryIO, data: bytes) -> None:
+    if fh.write(data) != len(data):
+        raise OSError('short recording write')
+
+
 class WavWriter:
     """Append-only mono PCM16 WAV whose header can be refreshed while open.
 
@@ -73,9 +84,10 @@ class WavWriter:
         self.path = path
         self.sample_rate = sample_rate
         self.data_bytes = 0
-        self._fh: BinaryIO | None = open(path, "wb")
-        self._fh.write(_wav_header(0, sample_rate))
-        self._fh.flush()
+        # A buffered writer can retry a failed flush during truncate, before
+        # we get a chance to roll back the partial write on a full disk.
+        self._fh: BinaryIO | None = open(path, 'wb', buffering=0)
+        _write_exact(self._fh, _wav_header(0, sample_rate))
 
     @property
     def frames(self) -> int:
@@ -86,18 +98,58 @@ class WavWriter:
             raise ValueError("WAV writer is closed")
         usable = len(pcm) - (len(pcm) % 2)
         if usable:
-            self._fh.write(pcm[:usable])
+            _write_exact(self._fh, pcm[:usable])
             self.data_bytes += usable
 
     def update_header(self) -> None:
         if self._fh is None:
             return
-        self._fh.flush()
         end = self._fh.tell()
         self._fh.seek(0)
-        self._fh.write(_wav_header(self.data_bytes, self.sample_rate))
+        _write_exact(self._fh, _wav_header(self.data_bytes, self.sample_rate))
         self._fh.seek(end)
-        self._fh.flush()
+
+    def checkpoint(self, pcm: bytes, database: Path) -> None:
+        """Append one replayable frame or leave the confirmed prefix intact.
+
+        Even a failed flush can have written bytes. Never advance the next
+        write position on error. If the process dies here instead, recovery
+        uses the actual file length and the client resends the missing suffix.
+        """
+        if self._fh is None:
+            raise ValueError("WAV writer is closed")
+        before = self.data_bytes
+        try:
+            self._fh.seek(WAV_HEADER_BYTES + before)
+            self.write(pcm)
+            self.update_header()
+            os.fsync(self._fh.fileno())
+            if not before:
+                # A durable file is useless if its name or the track-to-file
+                # mapping disappears. SQLite normally runs in WAL/NORMAL.
+                for directory in (self.path.parent, self.path.parent.parent):
+                    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                with closing(sqlite3.connect(database)) as db:
+                    # Concurrent checkpoints (both inputs starting together)
+                    # can return BUSY without invoking SQLite's busy handler.
+                    deadline = time.monotonic() + 5
+                    while db.execute('PRAGMA wal_checkpoint(FULL)').fetchone()[0]:
+                        if time.monotonic() < deadline:
+                            time.sleep(0.01)
+                            continue
+                        raise OSError('track metadata checkpoint busy')
+        except BaseException:
+            self.data_bytes = before
+            self._fh.truncate(WAV_HEADER_BYTES + before)
+            self._fh.seek(0)
+            _write_exact(self._fh, _wav_header(before, self.sample_rate))
+            self._fh.seek(WAV_HEADER_BYTES + before)
+            os.fsync(self._fh.fileno())
+            raise
 
     def close(self) -> None:
         if self._fh is None:
@@ -116,7 +168,71 @@ def repair_wav(path: Path) -> int:
     with open(path, "r+b") as fh:
         fh.write(_wav_header(data))
         fh.truncate(WAV_HEADER_BYTES + data)
+        fh.flush()
+        os.fsync(fh.fileno())
     return data // 2
+
+
+def recover_piece(path: Path, segment: dict[str, Any]) -> list[dict[str, Any]]:
+    """Recover a live PCM file. Never truncate an oversized original: a crash
+    before SQLite commits the new file list must leave the whole input usable.
+    """
+    if path.is_symlink() or not path.is_file():
+        return []
+    ext = path.suffix.lower().lstrip('.')
+    if ext != 'wav':
+        # Finished pieces have their own sample counts and no PCM header to repair.
+        return [segment] if ext in AUDIO_EXTENSIONS else []
+    # A newly registered file may not even have a durable header yet.
+    # Only the length fields may be stale, including on oversized WAVs.
+    frames = (path.stat().st_size - WAV_HEADER_BYTES) // 2
+    if frames <= 0:
+        return []
+    with path.open('rb') as src:
+        header = src.read(WAV_HEADER_BYTES)
+    if header[:4] != b'RIFF' or header[8:40] != _wav_header(0)[8:40]:
+        return []
+    start = segment['start_offset_ms']
+    if 36 + 2 * frames < 2**32:
+        count = repair_wav(path)
+        return [{**segment, 'frames_written': count, 'end_offset_ms': start + count * 1000 // SAMPLE_RATE}]
+
+    pieces = []
+    zeros = bytes(1024 * 1024)
+    with path.open('rb') as src:
+        src.seek(WAV_HEADER_BYTES)
+        for first in range(0, frames, PIECE_FRAMES):
+            count = min(PIECE_FRAMES, frames - first)
+            name = next_segment_file(path.parent, path.stem + '-recovered')
+            with (path.parent / name).open('xb') as dest:
+                dest.write(_wav_header(count * 2))
+                remaining = count * 2
+                while remaining:
+                    block = src.read(min(remaining, len(zeros)))
+                    if not block:
+                        raise EOFError('recording changed during repair')
+                    if block == zeros:
+                        dest.seek(len(block), os.SEEK_CUR)  # keep sparse silence sparse
+                    else:
+                        dest.write(block)
+                    remaining -= len(block)
+                dest.truncate()
+                dest.flush()
+                os.fsync(dest.fileno())
+            piece: dict[str, Any] = {
+                **segment, 'file': name, 'frames_written': count,
+                'start_offset_ms': start + first * 1000 // SAMPLE_RATE,
+                'end_offset_ms': start + (first + count) * 1000 // SAMPLE_RATE,
+            }
+            if 'first_sample' in piece:
+                piece['first_sample'] += first
+            pieces.append(piece)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return pieces
 
 
 # --- meta.json ---------------------------------------------------------------
@@ -250,6 +366,6 @@ def next_segment_file(session_dir: Path, base: str, ext: str = "wav") -> str:
     n = 1
     while True:
         stem = base if n == 1 else f"{base}-{n:03d}"
-        if not any((session_dir / f"{stem}.{e}").exists() for e in AUDIO_EXTENSIONS):
+        if not any(os.path.lexists(session_dir / f"{stem}.{e}") for e in AUDIO_EXTENSIONS):
             return f"{stem}.{ext}"
         n += 1

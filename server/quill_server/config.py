@@ -46,7 +46,7 @@ class Config:
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
-    auto_notes: bool = False
+    auto_notes: bool = False  # Embedded callers opt in; the server default is set in from_env.
     jitsi_domains: tuple[str, ...] = ()
     bot_name: str = "Quill Notetaker"
     bot_announce: bool = True
@@ -114,7 +114,7 @@ class Config:
             llm_base_url=e.get("QUILL_LLM_BASE_URL", "").rstrip("/"),
             llm_api_key=e.get("QUILL_LLM_API_KEY", ""),
             llm_model=e.get("QUILL_LLM_MODEL", ""),
-            auto_notes=_flag(e.get("QUILL_AUTO_NOTES"), d.auto_notes),
+            auto_notes=_flag(e.get("QUILL_AUTO_NOTES"), True),
             jitsi_domains=domains,
             bot_name=e.get("QUILL_BOT_NAME") or d.bot_name,
             bot_announce=_flag(e.get("QUILL_BOT_ANNOUNCE"), d.bot_announce),

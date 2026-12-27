@@ -1,4 +1,4 @@
-// Meetings: every meeting, with full-text search over titles and transcripts.
+// Meetings: search titles, transcripts, published notes and personal notes.
 import { api, listOf } from '../api.js'
 import { h, icon, debounce, fmtDate, fmtDuration, fmtClock, notice, fill, clear } from '../util.js'
 import { listSkeleton, empty } from '../components/states.js'
@@ -8,6 +8,19 @@ import { newMeetingRoom } from '../flows.js'
 const saved = { q: '', status: '', source: '' } // survives navigation within the session
 export const SOURCES = { bot: 'Jitsi bot', browser: 'Browser', upload: 'Upload', import: 'Import', api: 'API' }
 const PAGE = 25
+
+export function captureWarning(m) {
+  if (!m.capture_status || m.capture_status === 'complete') return ''
+  if (m.capture_gap) {
+    return 'Incomplete recording. ' + (m.capture_gaps || [m.capture_gap]).map(gap => {
+      const input = gap.track === 'mic' ? 'Microphone' : 'Shared'
+      return `${input} sound was interrupted at ${fmtClock(gap.at_ms)}.`
+    }).join(' ')
+  }
+  if (m.capture_end === 'expired') return `Incomplete recording. The recorder lost its connection. Sound may be missing after ${fmtClock(m.duration_ms)}.`
+  if (m.capture_status === 'recovered') return 'Recovered recording. Check for missing sound around the interruption.'
+  return 'Incomplete recording. Some sound may be missing.'
+}
 
 export function statusBadge(status) {
   const label = { scheduled: 'Scheduled', live: 'Live', processing: 'Processing', ready: 'Ready', failed: 'Failed' }[status] || status || 'Unknown'
@@ -24,7 +37,7 @@ export function render(root, route, app) {
   let loadingMore = false
   let timer = null
 
-  const q = h('input', { class: 'input', id: 'q', type: 'search', value: saved.q, placeholder: 'Search titles and transcripts', 'aria-label': 'Search meetings', autocomplete: 'off' })
+  const q = h('input', { class: 'input', id: 'q', type: 'search', value: saved.q, placeholder: 'Search titles, notes and transcripts', 'aria-label': 'Search meetings', autocomplete: 'off' })
   const status = h('select', { class: 'select', 'aria-label': 'Filter by status' }, h('option', { value: '' }, 'All statuses'),
     ...['live', 'processing', 'ready', 'failed', 'scheduled'].map((s) => h('option', { value: s, selected: saved.status === s }, s[0].toUpperCase() + s.slice(1))))
   const source = h('select', { class: 'select', 'aria-label': 'Filter by source' }, h('option', { value: '' }, 'All sources'),
@@ -42,6 +55,7 @@ export function render(root, route, app) {
     const dur = m.status === 'live' ? 'In progress' : fmtDuration(m.duration_ms)
     return h('li', { class: 'link' }, h('a', { class: 'mrow', href: `#/meeting/${encodeURIComponent(m.id)}` },
       h('span', { class: 'mtitle trunc' }, m.title || 'Untitled meeting'), statusBadge(m.status),
+      captureWarning(m) ? h('span', { class: 'small' }, captureWarning(m)) : null,
       h('span', { class: 'mmeta small muted' }, [SOURCES[m.source] || m.source, fmtDate(m.started_at || m.created_at), dur].filter(Boolean).join(' · '))))
   }
 

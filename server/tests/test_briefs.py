@@ -7,7 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from quill_server.mcp_server import tool_errors
 
-from .conftest import state_of
+from .conftest import publish_agent, state_of
 from .llm_fake import LLM, FakeLlm
 from .test_people import seed
 
@@ -25,11 +25,8 @@ def library(client):
         "lunch": seed(client, ["Cy Fox"], title="Lunch plans", at="2026-11-08T10:00:00Z"),
         "weekly": seed(client, ["Dee"], title="Weekly sync", at="2026-11-09T10:00:00Z"),
     }
-    client.put(
-        f"/api/v1/meetings/{ids['acme']}/notes",
-        json={"source": "agent", "markdown": "## Summary\nAcme wants a 12-month renewal.\n## Action items\n- [ ] **Ann Lee**: send the quote [3:00]\n"},
-    )
-    client.put(f"/api/v1/meetings/{ids['bob']}/notes", json={"source": "agent", "markdown": "## Summary\nGlobex budget is frozen."})
+    publish_agent(client, ids['acme'], "## Summary\nAcme wants a 12-month renewal.\n## Action items\n- [ ] **Ann Lee**: send the quote [3:00]\n")
+    publish_agent(client, ids['bob'], "## Summary\nGlobex budget is frozen.")
     return ids
 
 

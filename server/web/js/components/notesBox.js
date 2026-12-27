@@ -2,8 +2,13 @@
 import { api } from '../api.js'
 import { h, debounce, toast } from '../util.js'
 
+// The draft editor shares the control, never the personal notes autosave.
+export function createNotesArea(label, placeholder = '') {
+  return h('textarea', { class: 'notes-area', 'aria-label': label, placeholder })
+}
+
 export function createNotesBox(meeting, { placeholder = 'Type your own notes here. They save by themselves and go into the AI notes with the transcript.' } = {}) {
-  const area = h('textarea', { class: 'notes-area', 'aria-label': 'Your notes', placeholder })
+  const area = createNotesArea('Your notes', placeholder)
   const state = h('span', { class: 'savestate small muted', 'aria-live': 'polite' })
   const idOf = typeof meeting === 'function' ? meeting : () => meeting
   let dirty = false

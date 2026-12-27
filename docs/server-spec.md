@@ -1,6 +1,6 @@
 # Quill Server :: implementation spec
 
-Last updated: `2026.12.19`
+Last updated: `2026.12.27`
 
 This is the contract between the parts of the Quill server: the Python
 service, the web UI, the Jitsi bot, the StartOS package and the agent skills.
@@ -69,7 +69,8 @@ Runtime dependencies (pin exact versions in `pyproject.toml`):
 | `QUILL_LLM_BASE_URL` | (empty) | OpenAI-compatible `/v1` base for notes; empty = no server notes |
 | `QUILL_LLM_API_KEY` | (empty) | |
 | `QUILL_LLM_MODEL` | (empty) | |
-| `QUILL_AUTO_NOTES` | `false` | generate notes when a transcript is ready |
+| `QUILL_AUTO_NOTES` | `true` if unset | With a model set, prepare a private draft after speaker labels are ready. StartOS 0.2.2 saved `false` even without user input. Updates keep that value. `GET /api/v1/settings` reports the effective `auto_notes` flag alongside `settings`. |
+| `QUILL_NOTES_TIMEOUT_S` | 900 local, 120 remote | seconds per notes request, including each retry; not used for titles, Ask or email |
 | `QUILL_JITSI_DOMAINS` | (empty) | comma list of Jitsi hosts the bot may open; empty = bot disabled |
 | `QUILL_BOT_NAME` | `Quill Notetaker` | bot display name |
 | `QUILL_BOT_ANNOUNCE` | `true` | bot posts a recording notice in the meeting chat |
@@ -148,7 +149,7 @@ words with the token timestamps.
 - `QUILL_DATA_DIR/sessions/<yyyy.MM.dd-HHmm>-<id8>/`: one directory per
   meeting, in the shared contract shape: `meta.json` (schema v2 plus the
   ADR-002 extensions), track segment files, `transcript.json`,
-  `transcript.md`, `notes.md` (AI notes), `user-notes.md`.
+  `transcript.md`, `notes.md` (published notes only), `user-notes.md`.
 - `transcript.json` keeps the macOS shape (`engine`, `model`, `created_at`,
   `segments[]` of `speaker`, `start_ms`, `end_ms`, `text`) and adds `track`
   and `words` per segment.
@@ -156,7 +157,9 @@ words with the token timestamps.
 
 Tables: `meetings` (id TEXT ulid, title, status, source, started_at,
 ended_at, duration_ms, session_dir, created_at, updated_at, calendar_url,
-user_notes_md, ai_notes_md, ai_notes_source, attendees_json, error),
+user_notes_md, ai_notes_md, ai_notes_source, notes_revision, default_title, attendees_json, error),
+`note_drafts` (meeting_id, version, stale, markdown, source, title, warnings_json, digest_md),
+`note_jobs` (meeting_id, state, since, reason; one per meeting, deleted with it),
 `tracks` (id, meeting_id, kind, speaker, label, participant_id, status,
 started_offset_ms, ended_offset_ms), `segments` (id, meeting_id, track_id,
 seq, speaker, start_ms, end_ms, text, words_json), `segments_fts` (FTS5 over
@@ -196,11 +199,16 @@ are `HttpOnly`, `SameSite=Strict`. Unauthenticated: `GET /health`,
 | GET | `/api/v1/meetings/{id}/transcript` | `format=json|md|txt|srt|vtt|compact`, `since_seq`, `start_ms`, `end_ms`, `speaker` |
 | GET | `/api/v1/meetings/{id}/events` | SSE: `segment`, `status`, `notes` events |
 | WS | `/api/v1/meetings/{id}/live` | live ingest (section 6) |
-| POST | `/api/v1/meetings/{id}/notes/generate` | `template_id` -> server LLM notes (409 when no LLM) |
-| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, `source` (`agent`, `user`, `llm`) -> save AI notes |
+| POST | `/api/v1/meetings/{id}/notes/generate` | Optional `template_id`. Joins a running job. Session gets `{status: "draft", source: "llm", version, stale: false, markdown, title, warnings}`. A key gets a notice only. Replacement needs the current `version` and an admin session. See [limits and errors](../server/README.md#server-written-notes). |
+| GET | `/api/v1/meetings/{id}/notes/draft` | Session: `{draft, auto_notes, state, since, part, parts, reason}`. State: `none`, `waiting`, `writing`, `failed` or `too_short`. Part numbers start at one. The total may grow as the summaries are split. `remaining_seconds` is an estimate only after a part finishes. A key gets `draft: null` and a notice only. Changing the transcript or published notes makes a draft stale. Personal notes, speaker renames and title edits do not. |
+| GET | `/api/v1/meetings/drafts` | Session only. Meeting IDs, names and dates with a draft to review, newest meeting first. No draft text. |
+| PATCH | `/api/v1/meetings/{id}/notes/draft` | Admin session only: `version`, nonblank `markdown` and optional `title`. Returns a new version. No publication or events. An empty edit returns 400 and keeps the stored text. A missing, changed or stale draft returns 409. |
+| POST | `/api/v1/meetings/{id}/notes/draft/publish` | Admin session only: current `version`, nonblank reviewed `markdown` and optional `title`. Publishes once, keeps origin `llm` or `agent` and removes the draft. A typed meeting title wins. A missing, changed or stale draft returns 409. |
+| DELETE | `/api/v1/meetings/{id}/notes/draft?version=...` | Admin session only: discard the matching draft, even if stale. Missing or replaced versions return 409. |
+| PUT | `/api/v1/meetings/{id}/notes` | `markdown`, optional `title`, `source` (`user` by default). Only a session without a key may publish `user` text. `llm` and `agent` create drafts. A key always submits an `agent` draft and gets a notice only. All return 409 if a draft is pending. |
 | POST | `/api/v1/meetings/{id}/retranscribe` | rerun the offline pass on stored audio |
 | GET | `/api/v1/search` | `q`, `limit` -> hits `{meeting_id, title, seq, start_ms, speaker, snippet}` |
-| POST | `/api/v1/imports/quill` | multipart: a Quill session (`meta.json`, segment files, optional `transcript.json`) |
+| POST | `/api/v1/imports/quill` | Multipart: `meta.json`, segment files, optional `transcript.json`. `notes.md` becomes a private agent draft. `user-notes.md` requires a session and goes in My notes. |
 | POST | `/api/v1/bot/join` | `url`, `title`, `display_name`, `password` -> meeting |
 | POST | `/api/v1/bot/{meeting_id}/leave` | |
 | GET | `/api/v1/bot` | active bots and their state |
@@ -305,10 +313,33 @@ Server to client:
 - `{"type": "error", "code": "...", "message": "..."}`
 - `{"type": "pong"}`
 
-Server behavior: one monotonic session clock per meeting. Each track's
-offset is the session clock when its first frame arrives; gaps between frames
-are not filled. Each track writes a WAV segment (header fixed up every 5 s,
-crash-safe). Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
+Without a WebSocket subprotocol, the format above stays unchanged. The bot
+uses this path. Track offsets use the server clock at first arrival. The
+server refreshes WAV headers every five seconds.
+
+The browser offers `quill.pcm.v2`. When the server accepts it:
+
+- Send `track` for each input on each connection. Add `elapsed_ms` from
+  the meeting's monotonic clock. On resume, send `track` again.
+- After the usual length and track ID, put the first sample number (uint64)
+  and its meeting time in ms (uint32), both big-endian. PCM stays little-endian.
+  Each track starts at sample zero. A pause or lost input advances time but
+  not the sample number. A jump in time opens a new WAV segment.
+- `{"type":"ack","track_id":"mic","samples":1600}` confirms all samples
+  before 1600. The server flushes the WAV and header to the OS before it
+  confirms. It skips any overlap and won't append beyond a hole. This protects
+  against a process crash, not a disk failure or a power cut.
+- Replay unconfirmed frames in order after a drop. Send `gap` with `track_id`
+  and `at_ms` for a known loss. On Stop, drain each track, wait for confirmation,
+  then send `track_end` for each and `stop` once.
+- A dropped browser meeting has 11 minutes to rejoin. After a restart, repair
+  lengths from the WAV files, allow the same grace period and transcribe the
+  saved files on Stop. Other sources keep the five-minute disconnect timer.
+  Closing status or `meeting_closed` includes `stored` sample counts and
+  `reason`. A manual stop (`stopped`) ends capture; after `expired`, send
+  only the unconfirmed tail to a new meeting marked `(continued)`.
+
+Silero VAD (sherpa-onnx `VoiceActivityDetector`, min silence
 0.5 s, max speech 20 s) cuts speech; each cut goes to one shared recognizer
 worker queue (one thread, `QUILL_ASR_THREADS`). Results are stored, numbered
 with a per-meeting `seq`, and fanned out to WebSocket and SSE listeners.
@@ -331,8 +362,8 @@ tool that returns a list takes `limit` and returns a cursor or `next_seq`.
 | `join_meeting` | `url`, `title?`, `display_name?`, `password?` | meeting id and bot state |
 | `leave_meeting` | `meeting_id` | final status |
 | `get_live_transcript` | `meeting_id`, `since_seq=0`, `max_chars=8000` | new lines, `next_seq`, status |
-| `save_notes` | `meeting_id`, `markdown` | ok (stored as source `agent`, fires `notes.ready`) |
-| `generate_notes` | `meeting_id`, `template?` | notes from the server LLM, or an error that tells the agent to write them itself |
+| `save_notes` | `meeting_id`, `markdown`, `title?` | Submit an agent draft. Returns a review notice. Cannot replace a draft or publish. |
+| `generate_notes` | `meeting_id`, `template?` | Ask the model for a private draft. Returns a notice, not the text. Ask the person to review it in Quill. |
 | `list_templates` | | template names and prompts |
 | `get_status` | | engine, model, queue, live meetings, bot domains |
 
@@ -372,10 +403,10 @@ build step, no CDN (everything vendored or hand-written). Views:
 - Sign in.
 - Library: meetings list with search (FTS), status, source, duration.
 - Meeting: transcript (speaker colors, click a timestamp to play audio),
-  user notes editor, AI notes (markdown rendered), generate/regenerate notes
-  with a template, copy/export (md, txt, srt, vtt), rename speakers, delete.
+  user notes editor, published notes (markdown rendered), generate, review with private autosave,
+  replace or discard a draft, copy/export (md, txt, srt, vtt), rename speakers, delete.
 - New meeting: (a) send the Jitsi bot to a URL, (b) browser recorder:
-  mic-only, or mic + shared tab audio (`getDisplayMedia({audio: true})`),
+  mic only, mic + tab audio, or mic + computer sound (**Any meeting app**),
   live transcript and a notes editor side by side, (c) upload audio files.
 - Settings: API keys (create shows the secret once), webhooks, templates,
   status (engine, model download state, queue), MCP and agent setup snippets.
@@ -388,9 +419,83 @@ from this server and the hosts in `QUILL_JITSI_DOMAINS` only, no inline
 script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
 `Referrer-Policy: no-referrer`. API, MCP and bot-page responses do not.
 
-The recorder uses an AudioWorklet to produce 16 kHz PCM16 and the protocol in
-section 6. Capture needs a secure context (HTTPS). It works in Chromium-based
-browsers for tab audio, and in all current browsers for mic-only.
+### Browser recorder
+
+Use HTTPS or localhost. Quill does not join the call or tell others about the
+recording. The person who records must tell them. The recorder uses an
+AudioWorklet and `quill.pcm.v2` (section 6). It sends 16 kHz mono PCM16 on
+`mic` (`me`) and, when shared, `system` (`them`). It never mixes the tracks.
+
+- On desktop Chromium with `getDisplayMedia`, Quill offers tab audio. It also
+  offers **Any meeting app** by default on Windows and ChromeOS. On a Mac it
+  offers that choice but starts with mic only. Try recent macOS and Chrome, or
+  use tab audio. Quill hides the computer sound choice on Linux, Firefox and Safari.
+- These are picker hints, not proof of support. For computer sound Quill asks
+  for `displaySurface: 'monitor'` and `systemAudio: 'include'`. For tab audio it
+  asks for `browser` and excludes system audio. It asks to exclude its own tab
+  and window audio. It requests no echo control, noise filter, gain control or
+  local playback mute on shared sound. A screen share can pick up **all** sound
+  from the computer. Use headphones to avoid recording the other side twice.
+- Quill reads the chosen surface, stops the video track at once and accepts a
+  tab with audio in either mode. If there is no audio track, it explains how to
+  retry for that surface and does not create a meeting. A silent audio track is
+  different: the recorder can start, then warn if it hears nothing.
+
+Show **Recording** only with recent input and server confirmations. Retry on
+`online` or after ten seconds without progress. Keep up to ten minutes of sound
+per track in memory. When full, warn when loss starts and keep the older sound.
+If Stop can't finish, keep the tab open. Retry, download a WAV, or choose to
+discard it. A reload or a browser crash can lose any sound not yet saved.
+Sign out stops and saves first. If a mic ends, try to reopen it. If no frames
+arrive for three seconds, try to resume audio and warn about the gap.
+
+The recorder counts 100 ms worklet frames per live track, not wall time. It
+waits for both tracks when both are live. A pause adds no time. A frame counts
+as sound at RMS 0.005 (0.5% of full scale) or above. This lets faint room noise
+and mic hiss count as quiet. Each partial or final speech result also resets
+the quiet clock, even if every frame was below the level threshold.
+
+- To avoid warning a listener about a faint mic signal, Quill looks for a
+  stronger mic frame (RMS 0.01) since the last shared sound. If the shared track
+  has never had sound, warn at 45 seconds. Otherwise warn after 2 minutes with
+  no shared sound. Clear the warning when that sound returns.
+- Warn when Quill hears the call but not the microphone.
+- After 15 minutes of quiet on **all** tracks, warn across the app and keep
+  recording. The warning shows how long it has been quiet and clears when sound
+  returns on either track. Silence never stops a recording. A person does.
+
+Warnings replace the tab title while active. Keep the latest page title
+so it returns when the warning clears, even after a page change. A pause hides
+the warning. Resuming does not send the same alert again.
+
+**Desktop alerts** are off by default. Only turning on the switch in the
+recorder can ask for permission. **Start recording** keeps its click for the
+share picker. Store the choice in `quill.recorderAlerts` in this browser.
+Both the opt-in and browser permission are required. Send one alert per new
+warning and one when another tab stops the call. A cleared warning can alert
+again later.
+
+Use page notifications, not push or service worker notifications. Request
+silent alerts so a chime does not reset the quiet timer. Use fixed text only:
+no meeting title, names, transcript or meeting ID. Clicking asks the browser
+to focus Quill. The stop alert also opens the meeting using the ID held by
+the page. The tab and page warnings still work if an alert fails.
+
+**Test scope:** Node tests cover browser choices, requests, errors and timing.
+On Linux, Chromium build 1228 shared a real tab playing a speech clip. The test
+set a Windows platform hint to show the new mode and used a test tone for the
+mic. It checked each saved WAV on the test server. It also advanced the silence
+clock to check the warning on another page. This was not a test of a real
+mic, speech recognition, whole-computer sound, a desktop meeting app, or a real
+Windows, ChromeOS or macOS device. Check screen sound on a Windows PC before
+claiming support.
+
+For alerts, headless Chromium on Linux reported `show` for the quiet warning
+and the stop alert with Quill's security headers and service worker active.
+Playwright granted permission for that check. Tests also covered a denied
+request, a missing API, a constructor that throws and a simulated click on the
+stop alert. We did not test a real permission prompt, desktop banner, mouse
+click on a banner or window focus over another app.
 
 ## 10. StartOS package
 
@@ -430,7 +535,7 @@ a full long transcript twice.
 
 - `quill-meeting-copilot`: join a Jitsi meeting, follow it live, answer
   questions, flag action items while it runs.
-- `quill-meeting-notes`: Granola-style notes after a meeting from the user
+- `quill-meeting-notes`: clear notes after a meeting from the user
   notes plus the transcript, with templates, saved back with `save_notes`.
 - `quill-meeting-recall`: answer questions across past meetings with search.
 - `quill-follow-up`: turn notes into follow-up emails, tasks and CRM updates.

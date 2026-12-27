@@ -7,7 +7,7 @@ import pytest
 from quill_server.features.people import company_from_email, is_placeholder, name_from_email
 from quill_server.mcp_server import tool_errors
 
-from .conftest import state_of
+from .conftest import publish_agent, state_of
 
 
 def seed(client, speakers, attendees=(), title="Sync", at="2026-12-01T10:00:00Z"):
@@ -118,13 +118,10 @@ def test_list_search_counts_last_met_and_paging(client):
 def test_person_page_has_meetings_newest_first_and_open_actions(client):
     old = seed(client, ["Amy Ng"], attendees=[{"name": "Amy Ng", "email": "amy@acme.com"}], title="Old", at="2026-10-01T10:00:00Z")
     new = seed(client, ["Amy Ng"], title="New", at="2026-12-01T10:00:00Z")
-    client.put(
-        f"/api/v1/meetings/{new}/notes",
-        json={"source": "agent", "markdown": (
+    publish_agent(client, new, (
             "## Action items\n- [ ] **Amy Ng**: full name\n- [ ] **amy@acme.com**: by email\n- [ ] **Amy**: by first name\n"
             "- [x] **Amy Ng**: already done\n- [ ] **Bob**: someone else's\n"
-        )},
-    )
+    ))
     pid = by_name(client)["Amy Ng"]["id"]
     page = client.get(f"/api/v1/people/{pid}").json()
     assert [m["id"] for m in page["meetings"]] == [new, old] and page["meetings"][0]["title"] == "New"
@@ -136,7 +133,7 @@ def test_person_page_has_meetings_newest_first_and_open_actions(client):
 def test_a_first_name_shared_by_two_people_is_not_an_owner_alias(client):
     seed(client, [], attendees=[{"name": "Amy Ng", "email": "a@x.com"}, {"name": "Amy Park", "email": "p@y.com"}])
     meeting = seed(client, [], title="M")
-    client.put(f"/api/v1/meetings/{meeting}/notes", json={"source": "agent", "markdown": "## Action items\n- [ ] **Amy**: which one?\n- [ ] **Amy Ng**: this one\n"})
+    publish_agent(client, meeting, "## Action items\n- [ ] **Amy**: which one?\n- [ ] **Amy Ng**: this one\n")
     pid = by_name(client)["Amy Ng"]["id"]
     assert [a["text"] for a in client.get(f"/api/v1/people/{pid}").json()["actions"]] == ["this one"]
 
@@ -163,7 +160,7 @@ def test_merge_moves_meetings_and_action_ownership_and_remembers_the_duplicate(c
     m1 = seed(client, ["Ann Lee"], attendees=[{"name": "Ann Lee", "email": "ann@acme.com"}], title="One", at="2026-11-01T10:00:00Z")
     m2 = seed(client, ["Annie"], title="Two", at="2026-12-01T10:00:00Z")
     client.patch(f"/api/v1/people/{by_name(client)['Annie']['id']}", json={"notes": "Called Annie by her team", "company": "Acme"})
-    client.put(f"/api/v1/meetings/{m2}/notes", json={"source": "agent", "markdown": "## Action items\n- [ ] **Annie**: send deck\n- [ ] **Bob**: other\n"})
+    publish_agent(client, m2, "## Action items\n- [ ] **Annie**: send deck\n- [ ] **Bob**: other\n")
     keep, dup = by_name(client)["Ann Lee"], by_name(client)["Annie"]
 
     merged = client.post(f"/api/v1/people/{dup['id']}/merge", json={"into": keep["id"]})
@@ -204,7 +201,7 @@ def test_mcp_find_person(client):
         seed(client, ["Amy Ng"], attendees=[{"name": "Amy Ng", "email": "amy@acme.com"}], title=f"Meeting {i}", at=f"2026-12-0{i + 1}T10:00:00Z")
     seed(client, ["Amy Park"], at="2026-12-09T10:00:00Z")
     last = client.get("/api/v1/meetings", params={"q": "Meeting 6"}).json()["meetings"][0]["id"]
-    client.put(f"/api/v1/meetings/{last}/notes", json={"source": "agent", "markdown": "## Action items\n- [ ] **Amy Ng**: ship it (due 2026-12-24) [0:03]\n"})
+    publish_agent(client, last, "## Action items\n- [ ] **Amy Ng**: ship it (due 2026-12-24) [0:03]\n")
     out = tool("amy ng")
     lines = out.splitlines()
     assert lines[0].startswith("Amy Ng | amy@acme.com | Acme")

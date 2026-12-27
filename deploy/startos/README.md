@@ -88,6 +88,8 @@ One host, `ui`, one binding: port 8080, protocol `http`, terminated by StartOS.
 
 Reachability (LAN, domain, Tor) is the user's choice on the Interfaces tab. The browser recorder needs an HTTPS address.
 
+Keep the recorder tab open through a server restart. It can hold ten minutes of sound per track in memory. Browser meetings allow eleven minutes to reconnect. See [the recorder guide](instructions.md#2-the-browser-recorder) for save and recovery options.
+
 ## Actions (StartOS UI)
 
 | Action | Purpose | Availability | Inputs | Outputs |
@@ -102,7 +104,7 @@ Reachability (LAN, domain, Tor) is the user's choice on the Interfaces tab. The 
 | Configure Retention (`configure-retention`) | Audio retention days (0 keeps), compress audio | Any status | Number, toggle | none |
 | Configure Profile (`configure-profile`) | Your name (`QUILL_SPEAKER_NAME`) and email (`QUILL_OWNER_EMAIL`) | Any status | Two text fields | none |
 
-Every action writes `store.json`; `main.ts` reads it with `.const()`, so a change restarts the service. Turning on automatic notes without an LLM is rejected.
+Every action writes `store.json`; `main.ts` reads it with `.const()`, so a change restarts the service. A new install starts with automatic drafts on once a notes model is set. Version 0.2.2 saved `autoNotes: false` even if you never opened the form. An update keeps it off. In **Configure Notes LLM**, pick a model and turn on **Write notes automatically** to get drafts.
 
 ## Backups and Restore
 
@@ -154,7 +156,7 @@ See [UPDATING.md](UPDATING.md) for version rules and `AGENTS.md` for repository 
 
 ```yaml
 package_id: quill
-upstream_version: server version in server/pyproject.toml (package 0.2.2:0)
+upstream_version: server version in server/pyproject.toml (package 0.3.0:0)
 image: quill (built from ../../server)
 architectures: [x86_64, aarch64]
 volumes:

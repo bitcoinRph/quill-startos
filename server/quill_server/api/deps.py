@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Request, UploadFile
+from starlette.requests import HTTPConnection
 
 from ..auth import COOKIE_NAME, Principal
 from ..errors import ApiError
@@ -18,7 +19,7 @@ def get_state(request: Request) -> AppState:
     return request.app.state.quill
 
 
-def bearer_token(request: Request) -> str | None:
+def bearer_token(request: HTTPConnection) -> str | None:
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
@@ -50,11 +51,15 @@ def require_auth_or_internal(request: Request) -> Principal:
     return require_auth(request)
 
 
+def signed_in(request: Request) -> bool:
+    # An explicit bearer request stays a tool request even in a browser cookie jar.
+    return bearer_token(request) is None and get_state(request).auth.valid_cookie(request.cookies.get(COOKIE_NAME))
+
+
 def require_session(request: Request) -> Principal:
-    """Admin cookie only: used for managing API keys, so a leaked key cannot mint more."""
-    state = get_state(request)
-    if not state.auth.valid_cookie(request.cookies.get(COOKIE_NAME)):
-        raise ApiError(401, "session_required", "sign in as admin to do this")
+    """Cookie only: managing keys, writing personal notes and reviewing drafts."""
+    if not signed_in(request):
+        raise ApiError(401, "session_required", "Sign in to Quill to do this. API keys cannot review drafts.")
     return Principal("session")
 
 
