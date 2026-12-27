@@ -190,6 +190,26 @@ def test_parallel_event_with_shared_role_and_day():
     assert additions(turns, 'South hall meeting March 18 [0:00]') == [turns[1]]
 
 
+def test_extra_event_needs_its_own_date():
+    turns = ['The meeting is on March 18.', 'The committee meeting is on March 18 too.']
+    assert additions(turns, 'Meeting March 18 [0:00]') == [turns[1]]
+
+
+@pytest.mark.parametrize('yes', [False, True])
+@pytest.mark.parametrize('first,refusal,proposal', [
+    ('The clinic opens at five.', 'Not five.', 'Six'),
+    ('The reading starts on Wednesday.', 'Wednesday is too soon.', 'Friday'),
+    ('The inspection is on March 17.', 'March 17 is no good.', 'March 22'),
+    ('The deposit is $120.', 'Too steep.', '$95'),
+    ('Order thirteen benches.', 'Thirteen is too many.', 'Eleven'),
+])
+def test_repeated_value_inside_refusal(first, refusal, proposal, yes):
+    turns = [first, '>' + refusal, '>' + proposal + '?', proposal + (', yes.' if yes else '?')]
+    result = run(turns, first + ' [0:00]')[1]
+    assert [w['quote'] for w in result['warnings']] == ([turns[-1]] if yes else [])
+    assert additions(turns, first + ' [0:00]') == ([turns[-1]] if yes else [])
+
+
 @pytest.mark.parametrize('result,valid', [('printed', True), ('laminated', False), ('reprinted', False)])
 def test_match_action_to_promised_result(result, valid):
     task = '- [ ] **Enzo**: Print the badges [0:00]'
