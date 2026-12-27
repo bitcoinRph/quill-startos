@@ -506,8 +506,11 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                 if (not known or earlier) and n.key not in denied[i]:
                     if not mixed and not earlier and (confirmed or n.display):
                         segment = claims.corrected_quote(segment)
+                    # An explicitly hedged, named alternative remains a quote
+                    # of a possibility. A bare figure needs actual assent.
+                    tentative = topic and re.match(r'^(?:maybe|perhaps)\b', segment['text'], re.I)
                     add(0, ('revision', n.key, frozenset(topic)), segment, 'number', n.display or n.key, n.words,
-                        earlier=earlier, no_add=bool(known or mixed or earlier), confirmed=confirmed)
+                        earlier=earlier, no_add=bool(known or mixed or earlier and not tentative), confirmed=confirmed)
             continue
         text = segment['text']
         if not text or denied[i]:
