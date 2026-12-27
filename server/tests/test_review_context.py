@@ -50,9 +50,18 @@ def test_bare_counterprice_or_counted_one(claim, reply):
         assert not result['warnings']
 
 
+def test_bare_price_keeps_existing_mark_and_omission():
+    result = review('Tile £48 [0:00]', 'Tile £48', 'Thirty five works.')
+    assert [w['kind'] for w in result['warnings']] == ['value_rejected']
+    assert [item['detail'] for item in result['left_out']] == ['35']
+    assert result['following']['1']['source'] == 0
+
+
 @pytest.mark.parametrize('claim,reply', [
     ('Tile £48', 'Forty eight.'),
     ('Mural €1,400', '1400.'),
+    ('Rent 4 vans for $350', '350.'),
+    ('Rent 4 vans for $350', 'Four.'),
     ('Tile £48', 'At ten.'),
     ('Tile £48', 'June 23.'),
     ('Tile £48', 'Forty minutes.'),
