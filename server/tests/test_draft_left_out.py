@@ -6,8 +6,17 @@ from .conftest import seed_meeting, sign_in, state_of, use_key
 from .test_rendered_review import btn, saved, screen  # noqa: F401
 
 
+ITEMS = ('cups mugs plates bowls spoons forks knives trays napkins coasters pitchers glasses bottles '
+         'jars lids baskets boxes bags labels cards pens pencils markers folders binders notebooks '
+         'staplers clips rulers erasers lamps stools chairs tables cushions curtains rugs').split()
+
+
+def order(count):
+    return f'Order {count} {ITEMS[count - 100]}.'
+
+
 def long_draft(screen):
-    rows = [dict(speaker='Jo', text=f'Order {100+i} units.', start_ms=i*5000, end_ms=i*5000+1000)
+    rows = [dict(speaker='Jo', text=order(100+i), start_ms=i*5000, end_ms=i*5000+1000)
             for i in range(37)]
     text = '## Details\n' + '- Review the order [0:00]\n'*10 + '## Shipping\n' + '- Pack the glass [0:05]\n'*50
     page, mid, state, *_ = screen(text=text, rows=rows)
@@ -103,10 +112,10 @@ def test_all_counted_quotes_can_be_reached(screen):
         btn(p, 'Show more').click(timeout=2000)
         expect(cards).to_have_count(n)
     expect(btn(p, 'Show more')).to_have_count(0)
-    assert all(f'Order {i+100} units.' in card for i, card in enumerate(cards.all_text_contents()))
+    assert all(order(100+i) in card for i, card in enumerate(cards.all_text_contents()))
     btn(cards.last, 'Add').click()
     saved(p)
-    assert 'Order 136 units.' in state.meetings.note_draft(mid)['markdown']
+    assert order(136) in state.meetings.note_draft(mid)['markdown']
 
 
 def test_add_stays_in_list_and_close_restores_the_shifted_line(screen):
@@ -126,7 +135,7 @@ def test_add_stays_in_list_and_close_restores_the_shifted_line(screen):
     for stamp, following in [('1:10', 115), ('1:15', 116)]:
         btn(cards.nth(14), 'Add').click()
         saved(p)
-        expect(cards.nth(14)).to_contain_text(f'Order {following} units.')
+        expect(cards.nth(14)).to_contain_text(order(following))
         expect(btn(cards.nth(14), 'Add')).to_be_focused()
         expect(btn(cards.nth(14), 'Add')).to_be_in_viewport(ratio=1)
         expect(left.get_by_text(f'Added quote at {stamp}.', exact=True)).to_be_in_viewport(ratio=1)
@@ -159,7 +168,7 @@ def test_add_at_page_end_focuses_newly_visible_quote(screen):
     cards = p.get_by_role('article')
     btn(cards.last, 'Add').click()
     saved(p)
-    expect(cards.last).to_contain_text('Order 112 units.')
+    expect(cards.last).to_contain_text(order(112))
     expect(btn(cards.last, 'Add')).to_be_focused()
 
 
