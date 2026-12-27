@@ -161,6 +161,7 @@ class LiveMeeting:
         self.idle = asyncio.Event()
         self.idle.set()
         self.stopping = False
+        self.stop_committed = asyncio.Event()
         self.dropped = 0  # cuts whose decoding failed: missing from the live transcript, their audio is saved
         self.finalized = asyncio.Event()
         self._maintenance: asyncio.Task | None = None
@@ -488,6 +489,8 @@ class LiveMeeting:
         ]
 
     def publish_status(self, status: str | None = None) -> None:
+        if self.stopping and not self.stop_committed.is_set():
+            return  # don't announce closure with a tentative cursor or no reason
         self.hub.meetings.bus.publish(
             self.id,
             {"type": "status", "status": status or ("processing" if self.stopping else "live"), "lag_ms": self.pending_ms},
@@ -588,6 +591,7 @@ class LiveMeeting:
                         "ELSE capture_status END WHERE id=?", ("expired" if expired else "stopped", expired, self.id)
                     )
                 meetings.set_status(self.id, "processing", lag_ms=self.pending_ms)
+            self.stop_committed.set()
         except Exception:
             # The status could not be written (a full disk). Stay stoppable, and try again later:
             # otherwise every later stop returns at once and the meeting is live until a restart.
@@ -732,6 +736,11 @@ class LiveConnection:
     async def error(self, code: str, message: str) -> None:
         await self._send({"type": "error", "code": code, "message": message})
 
+    async def _report_closed(self) -> None:
+        m = self.meeting
+        if m.stop_committed.is_set():
+            await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})
+
     async def on_text(self, raw: str, *, audio_only: bool = False) -> None:
         if self not in self.meeting.connections:
             return
@@ -747,7 +756,7 @@ class LiveConnection:
             return
         try:
             if self.replay and m.stopping:
-                await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})
+                await self._report_closed()
             elif kind == "track" and self.replay:
                 # Open the WAV only for new samples, not empty retries.
                 tid = str(msg.get("track_id") or "")
@@ -810,7 +819,7 @@ class LiveConnection:
     async def _replay_frame(self, tid: str, body: bytes) -> None:
         m = self.meeting
         if m.stopping:
-            await self._send({"type": "error", "code": "meeting_closed", **m.hub.closed_info(m.id)})
+            await self._report_closed()
             return
         if tid not in self.descriptions or len(body) <= 12 or len(body) % 2:
             raise LiveError("bad_frame", "expected a registered track, sample index, time and PCM16")
@@ -902,6 +911,8 @@ class LiveHub:
         existing = self.sessions.get(row["id"])
         if existing is not None and not existing.stopping:
             return existing
+        if existing is not None and not existing.stop_committed.is_set():
+            raise conflict('Finishing the recording.', 'meeting_stopping')
         if row["status"] not in ("scheduled", "live"):
             raise conflict(f"meeting is {row['status']} and no longer accepts audio", "meeting_closed")
         session = LiveMeeting(self, row["id"])
@@ -944,6 +955,15 @@ class LiveHub:
                 self.meetings.fail(row["id"], "stopped before any audio arrived")
                 return
             raise conflict(f"meeting is {row['status']}, not live", "not_live")
+        if not session.stopping and any(c.run_id for c in session.connections):
+            # REST Stop from another tab: give the owner a chance to flush
+            # the worklet and finish normally. A frozen tab cannot veto Stop.
+            self.meetings.bus.publish(session.id, {'type': 'stop_requested'})
+            try:
+                await asyncio.wait_for(session.stop_committed.wait(), 4)
+                return
+            except TimeoutError:
+                pass
         await session.stop()
 
     async def shutdown(self) -> None:

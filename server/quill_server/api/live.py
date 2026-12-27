@@ -49,6 +49,9 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
     try:
         session = state.hub.session(meeting_id)
     except ApiError as exc:
+        if exc.code == 'meeting_stopping':
+            await ws.close(code=1013)  # retry for the final reason and durable cursors
+            return
         extra = state.hub.closed_info(meeting_id) if replay and exc.code == "meeting_closed" else {}
         await send({"type": "error", "code": exc.code, "message": exc.message, **extra})
         await ws.close(code=4404 if exc.status == 404 else 4409)
@@ -67,6 +70,9 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
         while (event := await sub.get()) is not None:
             if conn not in session.connections:
                 return
+            if event['type'] == 'stop_requested' and conn.run_id:
+                await send(event)
+                continue
             if cookie_socket and not state.auth.valid_cookie(cookie) and event['type'] != 'status':
                 continue  # audio delivery outlives read access, private text does not
             if event["type"] in ("segment", "status", "highlight", "partial"):

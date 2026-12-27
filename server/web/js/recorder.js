@@ -402,6 +402,10 @@ class Recorder extends EventTarget {
       try { msg = JSON.parse(ev.data) } catch { return }
       this.lastReply = performance.now()
       if (msg.type === 'ready' && this.conn !== 'open') return begin(msg.stored)
+      if (msg.type === 'stop_requested') {
+        if (this.phase === 'recording') this.stop('Recording stopped in another tab.')
+        return
+      }
       if (this.silence && (msg.type === 'partial' || msg.type === 'segment')) {
         this.silence.speech(msg.track_id ?? msg.segment?.track_id)
         if (this.warning !== this.silence.warning) {
