@@ -765,7 +765,7 @@ class MeetingService:
         self.db.execute('UPDATE note_drafts SET version=?, warnings_json=?, omissions_json=?, checked_json=? '
                         'WHERE meeting_id=?', (new_id('drf'), issues, omitted, json.dumps(kept), mid))
 
-    def note_draft(self, meeting_id: str) -> Row | None:
+    def note_draft(self, meeting_id: str, *, left_out_limit=notecheck.OMISSION_PAGE_SIZE) -> Row | None:
         row = self.require(meeting_id)
         draft = self.db.one("SELECT markdown, version, stale, warnings_json, checked_json, omissions_json, source, title "
                             "FROM note_drafts WHERE meeting_id=?", (row['id'],))
@@ -773,6 +773,9 @@ class MeetingService:
             return None
         draft["warnings"] = json.loads(draft.pop("warnings_json"))
         draft.update(json.loads(draft.pop('omissions_json')))
+        if items := draft.get('left_out'):
+            draft['left_out'] = notecheck.omission_page(items, limit=left_out_limit)
+            draft['left_out_more'] += len(items) - len(draft['left_out'])
         checked = json.loads(draft.pop('checked_json'))
         if checked:
             # A speaker or transcript can change without an edit to the notes.
@@ -807,19 +810,29 @@ class MeetingService:
         own = '\n'.join([row['title'], row['user_notes_md'], *self.note_context(mid)])
         return segments, day, people, own
 
-    def more_omissions(self, meeting_id: str, version: str, covered: str) -> list[Row]:
-        """Preview the next batch as if the displayed quotes had been included.
-
-        Keep the whole conversation: splitting it can resurrect a withdrawn
-        offer. Never save this scratch text or hold the DB while checking it.
-        """
+    def more_omissions(self, meeting_id: str, version: str, offset: int) -> list[Row]:
+        """Page the same ranked evidence that supplied the count, never a modified draft."""
         with self.db.transaction():
             row = self.notes_snapshot(meeting_id, version, require_fresh=True)
-            draft = self.db.one('SELECT markdown, digest_md FROM note_drafts WHERE meeting_id=?', (row['id'],))
+            draft = self.db.one('SELECT markdown, digest_md, omissions_json FROM note_drafts WHERE meeting_id=?',
+                                (row['id'],))
             assert draft is not None
+            result = json.loads(draft['omissions_json'])
+            if not result.get('left_out_more'):
+                return notecheck.omission_page(result.get('left_out', []), offset)
+            # Older drafts only stored page one. Restore the missing tail once.
             inputs = self._review_inputs(row)
-        _, result, _ = notecheck.preview(draft['markdown'] + '\n' + covered, *inputs, digest=draft['digest_md'])
-        return result['left_out']
+        _, full, _ = notecheck.preview(draft['markdown'], *inputs, digest=draft['digest_md'], omission_limit=None)
+        items = full['left_out']
+        if (items[:len(result['left_out'])] != result['left_out']
+                or len(items) != len(result['left_out']) + result['left_out_more']):
+            raise conflict('The list changed. Save the draft to check again.', 'notes_conflict')
+        result.update(left_out=items, left_out_more=0)
+        with self.db.transaction():
+            self.notes_snapshot(meeting_id, version, require_fresh=True)
+            self.db.execute('UPDATE note_drafts SET omissions_json=? WHERE meeting_id=?',
+                            (json.dumps(result), row['id']))
+        return notecheck.omission_page(items, offset)
 
     def _check_draft(self, row, markdown, repairs, digest, *, fresh):
         mid = row['id']
@@ -828,7 +841,8 @@ class MeetingService:
         # sources (including names, marks and notes) in the same transaction.
         previous = self._scanned if self._scan_key == (mid, day) else {}
         markdown, result, scanned = notecheck.preview(markdown, segments, day, people, own, digest=digest,
-                                                      repairs=repairs, add_dates=fresh, previous=previous)
+                                                      repairs=repairs, add_dates=fresh, previous=previous,
+                                                      omission_limit=None)
         self._scanned, self._scan_key = scanned, (mid, day)
         result['review_keys'] = notecheck.review_keys(markdown, result['warnings'], segments)
         return markdown, json.dumps(result.pop('warnings')), json.dumps(result)
@@ -863,7 +877,7 @@ class MeetingService:
             raise ApiError(500, "draft_save_failed", "Could not save the draft. Check storage and try again.") from None
 
     def edit_draft(self, meeting_id: str, version: str, markdown: str, title: str | None = None,
-                   checked: list[str] | None = None) -> Row:
+                   checked: list[str] | None = None, *, left_out_limit=notecheck.OMISSION_PAGE_SIZE) -> Row:
         # Check the version and rotate it under the same write lock. Like a
         # replacement, an edit must also invalidate any model call in flight.
         if not markdown.strip():
@@ -882,7 +896,7 @@ class MeetingService:
                                 'warnings_json=?, omissions_json=?, checked_json=? WHERE meeting_id=?',
                                 (new_id('drf'), markdown, title, issues, omitted, json.dumps(kept), mid))
                 self._review_changed(mid)
-                draft = self.note_draft(mid)
+                draft = self.note_draft(mid, left_out_limit=left_out_limit)
                 assert draft is not None
                 return draft
         except sqlite3.Error:

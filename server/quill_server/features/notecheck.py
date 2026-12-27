@@ -623,8 +623,15 @@ def _replacements(parts, gone, reports, moves, withheld):
     return Replacements(retired, offers, targeted)
 
 
+OMISSION_PAGE_SIZE = 12
+
+
+def omission_page(items, offset=0, limit=OMISSION_PAGE_SIZE):
+    return items[offset:offset + limit]
+
+
 def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, schedule, obsolete, replacements,
-               rejected_parts, reports, moves, lookup):
+               rejected_parts, reports, moves, lookup, limit):
     """Rank before truncating. Repeated mentions and a digest of the same fact get one entry."""
     buckets = [[], [], [], [], []]
     seen, covered = set(), set()
@@ -667,6 +674,21 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         return any(not topic or not noted or topic & noted for key in n.keys(source=True)
                    for noted in mentioned.get(key, ()))
 
+    def order_series(k, j):
+        # A run of evenly stepped inventory commands isn't a correction.
+        # Require a third matching turn; a pair alone is still in doubt.
+        for start in range(max(0, j-2), min(k+1, len(rows)-2)):
+            group = rows[start:start+3]
+            if any(r['speaker'] != rows[k]['speaker'] for r in group):
+                continue
+            orders = [m for r in group if (m := re.fullmatch(
+                r'(order|pack|ship|send) (\d{1,9}) (\w+)[.!]?', r['text'].casefold()))]
+            if len(orders) == 3 and len({(m[1], m[3]) for m in orders}) == 1:
+                a, b, c = (int(m[2]) for m in orders)
+                if b - a == c - b != 0:
+                    return True
+        return False
+
     def contested(k, text):
         # Compare the quote, not every fact that happened to share its timestamp.
         fact = lookup(text)
@@ -678,7 +700,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                 other = _offer_topic(later)
                 # A speaker listing bare quantities or echoing another topic isn't revising a named item.
                 inventory = 'count' in values and text.startswith(fact.numbers[0].words)
-                if rows[j]['speaker'] == rows[k]['speaker'] and (not topic & other or inventory):
+                if rows[j]['speaker'] == rows[k]['speaker'] and (
+                        not topic & other or inventory or 'count' in values and order_series(k, j)):
                     continue
                 if not events.topic_of(later).additional and (other <= topic or topic <= other):
                     return True
@@ -690,7 +713,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
-            if len(buckets[rank]) < 12:
+            if limit is None or len(buckets[rank]) < limit:
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
                 if k in dropped or claims.unsafe(text, paired=confirmed or extra.get('earlier')) or contested(k, text):
                     item['no_add'] = True
@@ -785,7 +808,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         source = next((by_time[t] for t in times if t in by_time and t not in covered), None)
         if source:
             add(source[0], 3, ('digest', body.casefold()), source[1], 'digest', body)
-    top = [item for group in buckets for item in group][:12]
+    top = [item for group in buckets for item in group][:limit]
     return top, len(seen) - len(top)
 
 
@@ -903,13 +926,14 @@ def check(markdown, segments, meeting_date, people, own_text, *, digest='', emai
     return review(markdown, segments, meeting_date, people, own_text, digest=digest, email=email)[1]
 
 
-def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), digest='', add_dates=False, email=False):
+def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), digest='', add_dates=False,
+            email=False, omission_limit=OMISSION_PAGE_SIZE):
     """Keep a parser failure separate from storage, access and version errors."""
     try:
         scanned = {t: previous[t] if previous and t in previous else scan(t, day)
                    for t in dict.fromkeys(s['text'] for s in segments)}
         text, result = review(markdown, segments, day, people, own, digest=digest, repairs=repairs,
-                              add_dates=add_dates, scanned=scanned, email=email)
+                              add_dates=add_dates, scanned=scanned, email=email, omission_limit=omission_limit)
         for item in result['left_out']:
             if item['kind'] == 'number':
                 item.setdefault('said', item['detail'])  # literal digits need no conversion
@@ -921,7 +945,7 @@ def preview(markdown, segments, day, people, own, *, previous=None, repairs=(), 
 
 
 def review(markdown, segments, meeting_date, people, own_text, *, digest='', email=False, add_dates=False,
-           repairs=(), scanned=None):
+           repairs=(), scanned=None, omission_limit=OMISSION_PAGE_SIZE):
     base = date.fromisoformat(meeting_date) if isinstance(meeting_date, str) else meeting_date
     cache = dict(scanned or {})
 
@@ -1214,7 +1238,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 item.update(_evidence(evidence))
     left, more = ([], 0) if email else _omissions(segments, parts, used, mentioned, terms, digest,
                                                  base, refused, schedule, obsolete, replacements,
-                                                 rejected_parts, reports, moves, lookup)
+                                                 rejected_parts, reports, moves, lookup, omission_limit)
     result = dict(warnings=warnings, left_out=left, left_out_more=more)
     if following:
         result['following'] = following

@@ -4,8 +4,6 @@ import { inline } from '../md.js'
 import { checkList, warningText } from './noteChecks.js'
 
 const button = (label, onclick, cls = '') => h('button', { type: 'button', class: `btn ${cls}`, onclick }, label)
-const pageSize = 12
-const quoteKey = i => JSON.stringify([i.kind, i.at_ms, i.speaker, i.quote, i.detail, i.context])
 const clock = /\[((?:\d+:)?\d+:\d\d(?:\s*,\s*(?:\d+:)?\d+:\d\d)*)\]/g
 const marker = /^(\s*(?:#{1,6}|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)/
 const value = /^(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|half|twice|dozen|quarter|couple|percent|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\w+teenth|\w+tieth|eleventh|twelfth|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow|yesterday|january|february|march|april|may|june|july|august|september|october|november|december)$/i
@@ -69,17 +67,6 @@ function quoteLine(item, quote) {
   return `- ${context}${clean(item.speaker || 'Speaker')}: "${clean(quote)}" [${stamp}]`
 }
 
-function coveredLine(item) {
-  // Cover just the highlighted amount. A second number in this very
-  // sentence may be on the next page. Keep the topic for repeated prices.
-  if (item.kind !== 'number' || item.context) return quoteLine(item, sentence(item))
-  const text = sentence(item)
-  const at = text.indexOf(item.said)
-  const words = s => s.replace(/[$£€]?\d+(?:[.,:]\d+)*[%kKmM]?|\p{L}+/gu,
-    part => /\d/.test(part) || value.test(part) ? '' : part)
-  return at < 0 ? item.detail : `- ${words(text.slice(0, at))}${item.said}${words(text.slice(at + item.said.length))}`
-}
-
 function appendQuote(lines, item, quote) {
   const target = item.kind === 'number' ? /budget|cost|pric|financ|amount/i : /follow.up|next steps/i
   let start = lines.findIndex(line => /^#+ /.test(line) && target.test(line))
@@ -132,7 +119,7 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   let issues = new Map()
   let source = [], transcript, following
   let pending = false
-  let extra = [], shown = pageSize, lastLine = 0, returnLine = 0
+  let lastLine = 0, returnLine = 0
   let pendingAdd = null
   list.addEventListener('focusin', e => {
     lastLine = Number(e.target.closest('[data-line]')?.dataset.line) || lastLine
@@ -482,27 +469,21 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
   }
 
   function paintLeft() {
-    const loaded = [...(draft.left_out || []), ...extra]
-    const items = loaded.slice(0, shown)
-    const remaining = loaded.length - items.length + (draft.left_out_more || 0) - extra.length
+    const items = draft.left_out || []
+    const remaining = draft.left_out_more || 0
     const status = h('span', { class: 'small', role: 'status' })
     const nextPage = button('Show more', async () => {
       const current = draft
       nextPage.disabled = true
       try {
-        if (items.length === loaded.length) {
-          const covered = ['## From the call', ...items.map(coveredLine)]
-          const result = await more(current.version, covered.join('\n'))
-          if (draft !== current || !left.contains(nextPage)) return
-          const seen = new Set(items.map(quoteKey))
-          const page = result.items.filter(i => !seen.has(quoteKey(i))).slice(0, remaining)
-          if (!page.length) {
-            status.textContent = 'I couldn’t find the rest. Check the transcript.'
-            return
-          }
-          extra.push(...page)
+        const result = await more(current.version, items.length)
+        if (draft !== current || !left.contains(nextPage)) return
+        if (!result.items.length) {
+          status.textContent = 'I couldn’t find the rest. Check the transcript.'
+          return
         }
-        shown = items.length + pageSize
+        current.left_out = [...items, ...result.items]
+        current.left_out_more = remaining - result.items.length
         paintLeft()
         if (!left.hidden) {
           const first = left.querySelectorAll('article')[items.length]
@@ -595,8 +576,6 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
         pending = false
         cursor = 0
         lastLine = 0
-        shown = pageSize
-        extra = []
         feedback.textContent = ''
         author.textContent = draft.source === 'agent' ? 'By an agent' : 'By the notes model'
         showLeft(false)
@@ -613,15 +592,6 @@ export function createDraftReview({ editor, save, saveState, segments, audio, pl
       }
     },
     saved(current, sent) {
-      // A save refreshes the first page. Keep the rest of the open list,
-      // minus added quotes and anything promoted to the first page.
-      if (added.textContent) {
-        const first = new Set((current.left_out || []).map(quoteKey))
-        extra = extra.filter(i => !first.has(quoteKey(i)) && !current.markdown.includes(quoteLine(i, sentence(i))))
-      } else {
-        shown = pageSize
-        extra = []
-      }
       draft = current
       if (sent === checked) {
         checked = draft.checked || []

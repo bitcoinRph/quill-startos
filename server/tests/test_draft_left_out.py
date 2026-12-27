@@ -1,3 +1,5 @@
+import json
+
 from playwright.sync_api import expect
 
 from .conftest import seed_meeting, sign_in, state_of, use_key
@@ -10,6 +12,84 @@ def long_draft(screen):
     text = '## Details\n' + '- Review the order [0:00]\n'*10 + '## Shipping\n' + '- Pack the glass [0:05]\n'*50
     page, mid, state, *_ = screen(text=text, rows=rows)
     return page, mid, state
+
+
+def test_offset_pages_follow_checker_rank_even_inside_one_turn(client, monkeypatch):
+    sign_in(client)
+    turns = [('Jo', 0, 1000, 'Order 300 units.')]
+    turns += [('Jo', i*5000, i*5000+1000, f'The car is ${100+i} and the bike is ${200+i}.')
+              for i in range(1, 15)]
+    mid = seed_meeting(client, turns)
+    service = state_of(client).meetings
+    draft = service.save_notes(mid, '- Review the bill [0:00]', 'agent')
+    assert draft is not None
+    path = f'/api/v1/meetings/{mid}/notes/draft/left-out'
+
+    def page(offset):
+        return client.post(path, json={'version': draft['version'], 'offset': offset})
+
+    items = draft['left_out'].copy()
+    total = len(items) + draft['left_out_more']
+    assert total == 29
+    # A page of this version is a slice, not a new check of different inputs.
+    def unexpected_check(*args, **kwargs):
+        raise AssertionError('already checked')
+
+    monkeypatch.setattr('quill_server.features.notecheck.preview', unexpected_check)
+    for offset in (12, 24, 29):
+        result = page(offset)
+        assert result.status_code == 200
+        items.extend(result.json()['items'])
+    assert [i['detail'] for i in items] == [f'${n+i}' for i in range(1, 15) for n in (100, 200)] + ['300']
+    assert page(11).json()['items'] == items[11:23]
+    assert page(-1).status_code == 422
+    assert service.note_draft(mid) == draft
+
+
+def test_older_first_page_is_completed_without_changing_the_review(client):
+    mid = seed_meeting(client, [('Jo', i*5000, i*5000+1000, f'Order {100+i} units.') for i in range(26)])
+    service = state_of(client).meetings
+    draft = service.save_notes(mid, '- Review the order [0:00]', 'agent')
+    assert draft is not None
+    old = {k: draft[k] for k in ('review_keys', 'left_out', 'left_out_more')}
+    service.db.execute('UPDATE note_drafts SET omissions_json=? WHERE meeting_id=?', (json.dumps(old), mid))
+    before = service.note_draft(mid)
+    assert [i['detail'] for i in service.more_omissions(mid, draft['version'], 24)] == ['124', '125']
+    assert service.note_draft(mid) == before
+
+
+def test_inventory_series_is_not_a_disputed_pair(client):
+    service = state_of(client).meetings
+
+    def quotes(counts):
+        mid = seed_meeting(client, [('Jo', i*5000, i*5000+1000, f'Order {n} shirts.') for i, n in enumerate(counts)])
+        draft = service.save_notes(mid, '- Review the order [0:00]', 'agent')
+        assert draft is not None
+        return draft['left_out']
+
+    assert quotes([63, 72])[0]['no_add']
+    assert not any(item.get('no_add') for item in quotes([63, 72, 81, 90]))
+
+
+def test_show_more_sends_only_version_and_count(screen):
+    p, mid, state = long_draft(screen)
+    p.locator('.review-missing').click()
+    with p.expect_request('**/notes/draft/left-out') as req:
+        btn(p, 'Show more').click()
+    assert req.value.post_data_json == {'version': state.meetings.note_draft(mid)['version'], 'offset': 12}
+
+
+def test_more_after_add_uses_the_rechecked_order(screen):
+    p, *_ = long_draft(screen)
+    p.locator('.review-missing').click()
+    cards = p.get_by_role('article')
+    btn(p, 'Show more').click()
+    btn(cards.nth(14), 'Add').click()
+    saved(p)
+    expect(cards).to_have_count(24)
+    btn(p, 'Show more').click()
+    expect(cards).to_have_count(36)
+    assert [card.locator('mark').inner_text() for card in cards.all()] == [str(i) for i in range(100, 137) if i != 114]
 
 
 def test_all_counted_quotes_can_be_reached(screen):

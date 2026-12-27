@@ -9,11 +9,12 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from .. import transcripts
 from ..errors import ApiError, bad_request, conflict, not_found
+from ..features.notecheck import OMISSION_PAGE_SIZE
 from ..meetings import REVIEW_NOTICE
 from ..state import AppState
 from ..storage import safe_child
@@ -60,6 +61,13 @@ class ReviewNotes(BaseModel, extra="forbid"):
 
 class EditDraft(ReviewNotes):
     checked: list[str] | None = None
+    left_out_limit: int = Field(default=OMISSION_PAGE_SIZE, ge=OMISSION_PAGE_SIZE, strict=True)
+
+
+class OmissionPage(BaseModel, extra='forbid'):
+    version: str
+    offset: int = Field(default=0, ge=0, strict=True)
+    markdown: str | None = None  # Ignored for older clients.
 
 
 class SaveNotes(BaseModel, extra="forbid"):
@@ -313,15 +321,16 @@ def get_draft(meeting_id: str, request: Request, response: Response, state: AppS
 
 
 @authed.post('/{meeting_id}/notes/draft/left-out', dependencies=[Depends(require_session)])
-def more_left_out(meeting_id: str, body: ReviewNotes, response: Response, state: AppState = Depends(get_state)):
+def more_left_out(meeting_id: str, body: OmissionPage, response: Response, state: AppState = Depends(get_state)):
     response.headers['Cache-Control'] = 'no-store'
-    return {'items': state.meetings.more_omissions(meeting_id, body.version, body.markdown)}
+    return {'items': state.meetings.more_omissions(meeting_id, body.version, body.offset)}
 
 
 @authed.patch("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
 def edit_draft(meeting_id: str, body: EditDraft, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return state.meetings.edit_draft(meeting_id, body.version, body.markdown, body.title, body.checked)
+    return state.meetings.edit_draft(meeting_id, body.version, body.markdown, body.title, body.checked,
+                                     left_out_limit=body.left_out_limit)
 
 
 @authed.delete("/{meeting_id}/notes/draft", dependencies=[Depends(require_session)])
