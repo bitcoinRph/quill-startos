@@ -25,6 +25,7 @@ _CURRENT = re.compile(r"\b(?:(?:this|today['’]s|our current) (?:call|meeting|r
 _CHANGE = re.compile(r"\b(?:rescheduled?|moved?|push(?:ed)?|shift(?:ed)?|changed?|now|instead|"
                      r"actually|sorry|correction|make (?:that|it)|i mean|^no(?=[,.:]))\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|never|ignore|don't)(?: use)?\s+", re.I)
+_REQUEST = re.compile(r'^(?:actually[, ]+)?(?:move|push|reschedule|change)\b', re.I)
 _GENERIC = set('at on now scheduled schedule set booked time date going come comes coming here there will '
                'morning evening afternoon night instead correction move moved push pushed shift shifted changed '
                'change rescheduled reschedule start starts begin begins end ends happens takes place mean '
@@ -65,10 +66,11 @@ def _topic(f):
 
 
 def clocks(f, *, shorthand=False):
+    money = _MONEY.search(f.spoken) and not re.search(r'\bat\b', f.spoken)
     for n in f.numbers:
         if n.currency or n.words.endswith('%'):
             continue
-        if n.alternatives and _MONEY.search(f.spoken) and not re.search(r'\bat\b', f.spoken):
+        if n.alternatives and money:
             continue  # a spoken group may be a price, not an hour and minutes
         key = next((k for k in n.readings if ':' in k), None)
         if not key and shorthand and re.fullmatch(r'0?[1-9]|1[0-2]', n.key) and not n.display:
@@ -104,19 +106,30 @@ class Index:
             if not fact.days and not fact.numbers:
                 continue
             topic = _topic(fact)
-            for value in (*fact.days, *clocks(fact, shorthand=True)):
-                for key in _keys(value, False):
-                    self.notes[key].add(topic)
+            self._remember(topic, (*fact.days, *clocks(fact, shorthand=True)))
+
+    def _remember(self, topic, values):
+        for value in values:
+            for key in _keys(value, False):
+                self.notes[key].add(topic)
 
     def missing(self, slot):
         for value in slot.values:
             if not any(slot.topic.matches(t) for key in _keys(value, True) for t in self.notes.get(key, ())):
                 yield value.words
+        self._remember(slot.topic, slot.values)  # one quote per equivalent mention
 
 
 class Slot(NamedTuple):
     topic: Topic
     values: tuple
+
+    def offer(self, add, segment, words):
+        rank = 0 if self.topic.names or self.topic.roles - {'due'} else 1
+        row = claims.corrected_quote(segment)
+        text = re.sub(r'^no[,.:]\s*', '', row['text'], flags=re.I)
+        add(rank, ('deadline', self), dict(row, text=text), 'deadline', ', '.join(words), words[0],
+            no_add=bool(_REQUEST.match(text)))
 
 
 def slots(parts, base):
@@ -134,9 +147,9 @@ def slots(parts, base):
         if not (days or times or cancel):
             continue
         topic = _topic(f)
-        if recent and _NEGATED.search(text) and any(set(_keys(v, True)) & set(_keys(w, False))
-                for v in recent.values for w in (*days, *times)):
-            cancel = True
+        if recent and _NEGATED.search(text):
+            old = {key for v in recent.values for key in _keys(v, True)}
+            cancel = cancel or any(key in old for w in (*days, *times) for key in _keys(w, False))
         previous = None
         if cancel or change:
             previous = max((last[w] for w in topic.names if w in last and last[w] in active

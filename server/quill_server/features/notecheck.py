@@ -521,15 +521,12 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         if slot and not denied[i]:
             covered.add(stamp)
             if words := list(schedule.missing(slot)):
-                rank = 0 if slot.topic.names or slot.topic.roles - {'due'} else 1
-                change_request = re.match(r'^(?:actually[, ]+)?(?:move|push|reschedule|change)\b', text, re.I)
-                add(rank, ('deadline', slot), claims.corrected_quote(segment), 'deadline', ', '.join(words), words[0],
-                    **({'no_add': True} if change_request else {}))
+                slot.offer(add, segment, words)
                 continue  # the same quote would add the other facts too
         # An abbreviated correction can inherit the quantity cue without
         # repeating its unit. Keep a mixed quote read-only.
         revised = len(f.numbers) == 2 and f.numbers[0].display and f.numbers[0].key in denied[i]
-        times = {n.words for n in events.clocks(f) if slot or not n.alternatives and ':' in n.words}
+        times = {n.words for n in events.clocks(f)}
         missing = [n for n in f.numbers if (n.display or revised) and n.key not in denied[i] and n.words not in times
                    and not present(n, claims.topic(text, n, topic))]
         for n in missing:

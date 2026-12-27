@@ -5,6 +5,7 @@ import re
 _END = re.compile(r'(?<=[.!?;])\s+')
 _JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i(?! mean)|you|our|they|use|keep)\b)', re.I)
 _REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i meant?|make that|scratch|cancel|forget|scrap)\b', re.I)
+_RESET = re.compile(r'[,—–]\s*(?=(?:no\b|sorry|correction|make (?:it|that)|i meant?|actually|not)\b)', re.I)
 _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|system message|"
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
 _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from|up from|withdrew|rejected|"
@@ -132,6 +133,16 @@ def _clauses(text, lookup, corrected):
     yield text
 
 
+def _schedule_parts(text, lookup):
+    """Separate a schedule slip from its replacement without cutting prices or counts."""
+    if len(text) <= 600 and (reset := _RESET.search(text)):
+        left, right = text[:reset.start()], text[reset.end():]
+        if all(f.days or any(':' in k for k in f.values) for f in (lookup(left), lookup(right))):
+            yield left
+            text = right
+    yield text
+
+
 def statements(rows, facts, lookup):
     """A correction or negative in one sentence need not silence its neighbours."""
     for i, (row, f) in enumerate(zip(rows, facts)):
@@ -139,7 +150,7 @@ def statements(rows, facts, lookup):
         if not (f.numbers or f.days or duty(text) or discarded(text)):
             yield i, row, f
             continue
-        if not _END.search(text) and not _JOIN.search(text):
+        if not _END.search(text) and not _JOIN.search(text) and not _RESET.search(text):
             yield i, row, f
             continue
         corrected = _REPAIR.search(text)
@@ -147,7 +158,8 @@ def statements(rows, facts, lookup):
         # Context can supply a missing currency in consecutive prices, but
         # not across a correction separating different kinds of quantities.
         prices = {} if corrected else {n.words: n.display for n in f.numbers if n.display.startswith(('$', '£', '€'))}
-        for part in (p for sentence in _END.split(text.strip()) for p in _clauses(sentence, lookup, corrected or follows)):
+        sentences = (s for t in _END.split(text.strip()) for s in _schedule_parts(t, lookup))
+        for part in (p for s in sentences for p in _clauses(s, lookup, corrected or follows)):
             local = lookup(part)
             if prices and local.numbers:
                 local = local._replace(numbers=[n._replace(display=prices.get(n.words, n.display)) for n in local.numbers])
