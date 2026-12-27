@@ -36,6 +36,36 @@ def test_only_a_distinct_reading(claim, other, repeat, unrelated):
     assert not review(note, claim, unrelated, repeat, other).get('following')
 
 
+@pytest.mark.parametrize('claim,reply', [
+    ('Tile £48', 'Thirty five?'),
+    ('Mural €1,400', 'How about 1250?'),
+    ('Badge $9', '1?'),
+    ('Reserve 6 seats', 'One seat.'),
+])
+def test_bare_counterprice_or_counted_one(claim, reply):
+    note = claim + ' [0:00]'
+    for turns in ((reply,), ('Let me check.', reply)):
+        result = review(note, claim, *turns)
+        assert result.get('following') == {'1': {'source': 0, 'spans': [[0, len(t)] for t in turns]}}
+        assert not result['warnings']
+
+
+@pytest.mark.parametrize('claim,reply', [
+    ('Tile £48', 'Forty eight.'),
+    ('Mural €1,400', '1400.'),
+    ('Tile £48', 'At ten.'),
+    ('Tile £48', 'June 23.'),
+    ('Tile £48', 'Forty minutes.'),
+    ('Tile £48', '20 percent.'),
+    ('Tile £48', 'One seat.'),
+    ('Reserve 6 seats', 'Nine dollars.'),
+    ('Tile £48', 'I like the blue one.'),
+    ('Reserve 6 seats', 'That one.'),
+])
+def test_no_bare_counterprice_or_count(claim, reply):
+    assert not review(claim + ' [0:00]', claim, reply).get('following')
+
+
 def test_each_citation_uses_transcript_order_and_only_two_rows_even_across_silence():
     claim = 'Visit Tuesday'
     result = review(f'{claim}\n{claim} [0:00, 0:12] [0:12]\nWalk [0:12]\n{claim} [1:10]',
