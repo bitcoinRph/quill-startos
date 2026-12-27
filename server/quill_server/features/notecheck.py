@@ -326,6 +326,7 @@ class Replacements(NamedTuple):
 class Move(NamedTuple):
     before: Number | Day
     after: Number | Day
+    proposal: int
     answer: int
     quote: dict
 
@@ -408,23 +409,28 @@ def _counters(parts, lookup, base):
         aside.update(range(i+1, k))
         if not _scheduled(before):
             withheld[i] = None
-        if not close(rows, j, k) or rows[k]['speaker'] != source['speaker'] or not _agreement(rows[k]['text']):
+        if not close(rows, j, k):
             continue
         stamp, reply, answer = parts[k]
         if _offer_topic(answer) - topic:
             continue
-        if answer.numbers or answer.days:
+        repeated = answer.numbers or answer.days
+        if repeated:
             echo = _single(answer, after)
             if not echo or not _same(after, echo):
                 continue
-            quote = reply
+            # Even a priced echo isn't a fresh offer without assent.
+            aside.add(k)
             after = echo
-        else:
+        if reply['speaker'] != source['speaker'] or not _agreement(reply['text']):
+            continue
+        quote = reply
+        if not repeated:
             # Brackets distinguish context from the respondent's own words.
             left, _, right = source['text'].partition(before.words)
             context = (left + right).strip(' .,;:!')
             quote = dict(rows[j], text=f'[{context}] {text}' if context else text)
-        moves[i] = Move(before, after, stamp, quote)
+        moves[i] = Move(before, after, parts[j][0], stamp, quote)
         aside.add(k)
         withheld.pop(i, None)
     return moves, aside, withheld
@@ -840,9 +846,16 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     moves, dialogue, withheld = _counters(parts, lookup, base)
     questions = {parts[p][0] for p in dialogue}
     changes = defaultdict(list)
+    readings = defaultdict(set)
+    moved_days = defaultdict(list)
     for p, move in moves.items():
         i, _, old = parts[p]
         changes[i].append((old, move))
+        if isinstance(move.after, Day):
+            moved_days[i].append(move.after)
+        else:
+            for j in {i, move.proposal, move.answer}:
+                readings[j].update(move.after.keys(source=True))
     # Keep timestamps and adjacency but do not index the exchange a second
     # time as a rejection, cancellation, fresh offer or explicit revision.
     for p in dialogue:
@@ -908,10 +921,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         near = {j for i in linked for j in range(max(0, i - 2), min(len(facts), i + 3))
                 if abs(j - i) <= 1 or abs(segments[j]['start_ms'] - segments[i]['start_ms']) <= 8000}
         nearby = {k for j in near for n in facts[j].numbers for k in n.keys(source=True)}
-        for j in near & changes.keys():
-            for _, move in changes[j]:
-                if isinstance(move.after, Number):
-                    nearby.update(move.after.keys(source=True))
+        for j in linked:
+            nearby.update(readings.get(j, ()))
         if written.numbers and linked:
             scale_words = {word for i in linked for j in range(max(0, i-2), i+1) for word in facts[j].terms}
             scale_words.update(word for j in near for word in facts[j].terms)
@@ -981,6 +992,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         # A range in the linked line outranks a partial repeat next door.
         if len(_dates(exact_days)) > 1:
             support = exact_days
+        elif linked & moved_days.keys():
+            support = support + [d for j in linked for d in moved_days.get(j, ())]
         dates_to_check = [d for d in written.days if d.when or d.problem or
                           not any(p.endswith(' ' + d.words.casefold()) and p in body.casefold() for p in roster)]
         if email and re.fullmatch(r'(?:thanks|thank you) for today[.!]?', body, re.I):
@@ -1031,7 +1044,8 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                     break
         if missing:
             warn('date_not_in_line', missing)
-        if not task or not exact_days or missing or later or disputed or (unknown and source) or linked.intersection(refused):
+        if (not task or not exact_days or missing or later or disputed or (unknown and source)
+                or linked.intersection(refused) or linked & moved_days.keys()):
             continue
         due, problem = _deadline(exact_days, base)
         dates = ', '.join(dict.fromkeys(d.words for d in exact_days))
