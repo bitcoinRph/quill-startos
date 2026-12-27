@@ -89,8 +89,9 @@ def test_permission_only_on_opt_in_and_denial_is_visible(recorder_page):
 
 @requires_vad
 @pytest.mark.parametrize('throws', [False, True])
-def test_alerts_during_real_recording(recorder_page, throws):
+def test_alerts_during_real_recording(recorder_page, live_server, throws):
     page = recorder_page
+    _, state = live_server
     page.context.grant_permissions(['notifications'])
     page.reload()
     toggle = page.get_by_role('checkbox', name='Desktop alerts')
@@ -129,21 +130,20 @@ def test_alerts_during_real_recording(recorder_page, throws):
         }''', ms)
 
     advance_to(899_900)
-    page.locator('#toasts').get_by_text('will stop').wait_for()
-    assert 'will stop' in page.title() and page.title() != before
+    page.locator('#toasts').get_by_text('still recording').wait_for()
+    assert 'No sound for 15 minutes' in page.title() and page.title() != before
     page.evaluate("location.hash = '#/meetings'")
     page.locator('.rec-bar').wait_for(state='detached')
     page.evaluate('__quillRecorder.change()')
-    assert 'will stop' in page.title()
+    assert 'No sound for 15 minutes' in page.title()
     assert page.evaluate('alerts.length') == 1
     assert page.evaluate("__quillRecorder.phase === 'recording'")
     advance_to(2_699_900)
-    page.locator('#toasts').get_by_text('stopped recording after 45 minutes').wait_for(timeout=10000)
-    assert 'stopped' in page.title()
-    page.locator('#toasts').get_by_role('button', name='Dismiss').click()
-    assert page.title() == 'Meetings · Quill'
+    assert wait_for(lambda: page.evaluate('__quillRecorder.silence.quietMs >= 2700000'), 10)
+    assert page.evaluate("__quillRecorder.phase === 'recording'")
+    assert 'No sound for 15 minutes' in page.title()
     assert page.evaluate('requests') == 0
-    assert page.evaluate('alerts.length') == 2
+    assert page.evaluate('alerts.length') == 1
     assert 'PrivateTitle' not in page.evaluate('JSON.stringify(alerts.map(a => a.args))')
     if not throws:
         assert page.evaluate('alerts.every(a => !!a.notification)')
@@ -151,6 +151,13 @@ def test_alerts_during_real_recording(recorder_page, throws):
         # the events separately from the browser API and click handler checks.
         wait_for(lambda: page.evaluate('alerts.every(a => !!a.event)'), 2)
         print('Notification events:', page.evaluate('alerts.map(a => a.event)'))
-        page.evaluate("alerts[1].notification.dispatchEvent(new Event('click'))")
+        page.evaluate("alerts[0].notification.dispatchEvent(new Event('click'))")
         assert page.evaluate('focusCalls') == 1
-        assert page.url.endswith(f'#/meeting/{mid}')
+        assert page.url.endswith('#/meetings')
+    page.evaluate("location.hash = '#/new/recorder'")
+    page.get_by_text('Stop recording', exact=True).click()
+    page.wait_for_url(f'**/#/meeting/{mid}')
+    assert wait_for(lambda: state.meetings.require(mid)['status'] == 'ready', 10)
+    assert page.evaluate("__quillRecorder.phase === 'idle' && !__quillRecorder.streams.length")
+    assert wait_for(lambda: page.title() == 'PrivateTitle · Quill', 5)
+    assert page.evaluate('alerts.length') == 1

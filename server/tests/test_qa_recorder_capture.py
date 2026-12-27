@@ -82,12 +82,14 @@ def test_real_shared_tab_and_stub_mic(live_server):
             page.wait_for_url("**/#/meeting/*")
 
             # Leave the recorder and fast-forward just the silence clock. Real
-            # worklet frames must trigger both notices and the normal save path.
+            # worklet frames must cross both thresholds without stopping capture.
             page.evaluate("window.silentMic = true; location.hash = '#/new/recorder'")
             page.get_by_role("radio", name="Microphone only").check()
             page.get_by_text("Start recording", exact=True).click()
             assert wait_for(lambda: page.evaluate("__quillRecorder.conn === 'open'"), 15)
             quiet_id = page.evaluate("__quillRecorder.meetingId")
+            # The server opens the track on the first audio batch, not on socket open.
+            assert wait_for(lambda: page.evaluate("__quillRecorder.queue('mic').confirmed > 0"), 10)
             page.evaluate("location.hash = '#/meetings'")
             page.locator('.rec-bar').wait_for(state="detached")
             def advance_quiet_to(ms):
@@ -98,15 +100,19 @@ def test_real_shared_tab_and_stub_mic(live_server):
                 }""", ms)
 
             advance_quiet_to(899_900)
-            page.locator('#toasts').get_by_text('will stop').wait_for(timeout=5000)
+            page.locator('#toasts').get_by_text('still recording').wait_for(timeout=5000)
             assert page.evaluate("__quillRecorder.phase === 'recording'")
             advance_quiet_to(2_699_900)
-            page.locator('#toasts').get_by_text('stopped recording after 45 minutes').wait_for(timeout=10000)
+            assert wait_for(lambda: page.evaluate('__quillRecorder.silence.quietMs >= 2700000'), 10)
+            assert page.evaluate("__quillRecorder.phase === 'recording'")
+            assert state.meetings.require(quiet_id)["status"] == "live"
             assert page.url.endswith('#/meetings')
+            page.evaluate("location.hash = '#/new/recorder'")
+            page.get_by_text('Stop recording', exact=True).click()
             assert wait_for(lambda: state.meetings.require(quiet_id)["status"] == "ready")
-            assert not page.locator('#toasts').get_by_text('will stop').count()
-            page.locator('#toasts').get_by_role('link', name='Open meeting').click()
+            assert not page.locator('#toasts').get_by_text('still recording').count()
             page.wait_for_url(f"{base}/#/meeting/{quiet_id}")
+            assert page.evaluate("__quillRecorder.phase === 'idle' && !__quillRecorder.streams.length")
         finally:
             browser.close()
 

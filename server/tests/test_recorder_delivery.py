@@ -65,24 +65,38 @@ def test_pcm_replay_across_drops_and_restarts(make_client):
 @requires_vad
 def test_order_and_stale_socket(client):
     mid = new_meeting(client, source='browser')
-    with socket(client, mid) as old:
+
+    def reconnect():
+        protocols = [PROTOCOL, 'quill.recorder.' + 'a' * 32]
+        return client.websocket_connect(f'/api/v1/meetings/{mid}/live', subprotocols=protocols)
+
+    with reconnect() as old:
         register(old, 'mic')
         old.send_bytes(frame('mic', 1600, 100, 99))
-        ack(old, 'mic', 0)  # cannot skip a hole
-        with socket(client, mid) as new:
+        ack(old, 'mic', 3200)
+        assert client.get(f'/api/v1/meetings/{mid}').json()['capture_gap'] == {'track': 'mic', 'at_ms': 0}
+        with reconnect() as new:
             register(new, 'mic')
+            # Try the next unwritten frame, not a replay the cursor would ignore anyway.
+            old.send_bytes(frame('mic', 3200, 200, 99))
             old.send_json({'type': 'track_end', 'track_id': 'mic'})
-            old.send_bytes(frame('mic', 0, 0, 99))
             new.send_bytes(frame('mic', 0, 0, 1))
-            ack(new, 'mic', 1600)
+            ack(new, 'mic', 3200)
             new.send_bytes(frame('mic', 1600, 100, 2))
             ack(new, 'mic', 3200)
+            new.send_bytes(frame('mic', 3200, 200, 3))
+            ack(new, 'mic', 4800)
             client.post(f'/api/v1/meetings/{mid}/stop')
-    assert wait_status(client, mid, 'ready')['duration_ms'] == 200
+    saved = wait_status(client, mid, 'ready')
+    assert saved['status'] == 'ready' and saved['duration_ms'] == 300
+    assert saved['capture_gap'] == {'track': 'mic', 'at_ms': 0}
+    meetings = state_of(client).meetings
+    path = meetings.session_path(meetings.require(mid))
+    assert sf.read(path / 'mic.wav', dtype='int16')[0].tolist() == [99] * 1600 + [3] * 1600
     with socket(client, mid) as ws:
         msg = ws.receive_json()
         assert msg['code'] == 'meeting_closed' and msg['reason'] == 'stopped'
-        assert msg['stored']['mic'] == 3200
+        assert msg['stored']['mic'] == 4800
 
 
 @requires_vad

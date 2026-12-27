@@ -12,7 +12,7 @@ from quill_server import live
 from quill_server.asr import build_engine
 from quill_server.audio import decode_pcm16
 
-from .conftest import TEST_WAV, requires_parakeet, requires_vad, wait_for
+from .conftest import ADMIN, TEST_WAV, requires_parakeet, requires_vad, wait_for
 from .test_qa_recorder_alerts import chromium, recorder_page  # noqa: F401 (fixtures)
 
 
@@ -91,7 +91,7 @@ def test_audio_after_a_quiet_break(recorder_page, live_server):
         const frames = (899900 - w.quietMs) / 100
         for (let i = 0; i < frames; i++) w.frame('mic', 0)
     }''')
-    page.locator('#toasts').get_by_text('will stop').wait_for()
+    page.locator('#toasts').get_by_text('still recording').wait_for()
     assert page.evaluate("__quillRecorder.phase === 'recording'")
     page.evaluate('''() => {
         for (let i = 0; i < 100; i++) __quillRecorder.onFrame({
@@ -136,7 +136,7 @@ def test_offline_stop_download_then_retry(recorder_page, live_server):
 
 
 @requires_vad
-def test_grace_ends_then_continues_and_warns_on_both_pages(recorder_page, live_server, monkeypatch):
+def test_grace_ends_then_links_continued_call(recorder_page, live_server, monkeypatch):
     page = recorder_page
     _, state = live_server
     monkeypatch.setattr(live, 'BROWSER_GRACE_S', 0.2)
@@ -155,9 +155,14 @@ def test_grace_ends_then_continues_and_warns_on_both_pages(recorder_page, live_s
     assert state.meetings.tracks(mid)[0]['segments'][0]['frames_written'] * 2 >= pending
     page.wait_for_url(f'**/#/meeting/{mid}')
     page.evaluate("location.hash = '#/meetings'")
-    page.locator('.mrow').get_by_text('Incomplete recording').wait_for()
-    page.evaluate('id => { location.hash = `#/meeting/${id}` }', old)
-    page.locator('.mpage').get_by_text('Incomplete recording').wait_for()
+    first = page.locator(f'.mrow[href="#/meeting/{old}"]')
+    first.get_by_text('Ready', exact=True).wait_for()
+    assert 'Incomplete recording' not in first.inner_text()
+    first.click()
+    link = page.locator('.mpage').get_by_role('link', name='Next part of this call')
+    link.wait_for()
+    assert link.get_attribute('href') == f'#/meeting/{mid}'
+    assert 'Incomplete recording' not in page.locator('.mpage').inner_text()
     assert 'Ready' in page.locator('.mpage').text_content()
 
 
@@ -171,10 +176,17 @@ def test_mic_reopen_fails_saves_and_keeps_reason(recorder_page, live_server):
         __quillRecorder.streams[0].getAudioTracks()[0].dispatchEvent(new Event('ended'))
     }''')
     page.locator('#toasts').get_by_text('could not reopen the microphone').wait_for()
+    assert 'Microphone lost' in page.title()
+    assert page.evaluate("__quillRecorder.phase === 'recording'")
+    assert state.meetings.require(mid)['status'] == 'live'
+    page.get_by_text('Stop recording', exact=True).click()
     assert wait_for(lambda: state.meetings.require(mid)['status'] == 'ready', 10)
     assert state.meetings.require(mid)['capture_status'] == 'incomplete'
-    assert 'stopped' in page.title()
-    assert page.evaluate("__quillRecorder.phase === 'idle' && !__quillRecorder.streams.length")
+    assert wait_for(lambda: page.evaluate("__quillRecorder.phase === 'idle' && !__quillRecorder.streams.length"), 10)
+    page.wait_for_url(f'**/#/meeting/{mid}')
+    assert 'Microphone lost' in page.title()
+    page.locator('#toasts').get_by_role('button', name='Dismiss').click()
+    assert wait_for(lambda: page.title() == 'Workshop · Quill', 5)
 
 
 @requires_vad
@@ -184,5 +196,13 @@ def test_session_lost_without_signout_click(recorder_page, live_server):
     mid = start(page)
     page.context.clear_cookies()
     page.wait_for_url('**/#/signin', timeout=15000)
-    assert not page.evaluate('__quillRecorder.streams.length')
+    assert page.evaluate("__quillRecorder.phase === 'recording' && __quillRecorder.streams.length > 0")
+    assert state.meetings.require(mid)['status'] == 'live'
+    page.get_by_text('Sign in again to see this call. It is still being recorded.', exact=True).wait_for()
+    assert 'Workshop' not in page.locator('body').inner_text()
+    page.locator('input[type=password]').fill(ADMIN)
+    page.get_by_role('button', name='Sign in', exact=True).click()
+    page.get_by_text('Stop recording', exact=True).click()
     assert wait_for(lambda: state.meetings.require(mid)['status'] == 'ready', 10)
+    assert wait_for(lambda: page.evaluate("__quillRecorder.phase === 'idle' && !__quillRecorder.streams.length"), 10)
+    page.wait_for_url(f'**/#/meeting/{mid}')

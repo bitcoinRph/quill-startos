@@ -72,7 +72,7 @@ test('one alert per warning, across pauses and routes; a fresh alert after recov
   assert.ok(window.focused)
   window.focused = false
   frames(9000, 0, 0)
-  assert.match(document.title, /will stop/i)
+  assert.match(document.title, /No sound for 15 minutes/i)
   change()
   assert.equal(sent.length, 3)
   recorder.phase = 'idle'

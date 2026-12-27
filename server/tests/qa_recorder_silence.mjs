@@ -68,36 +68,42 @@ test('no missing-side warning for listeners, two voices, mic only, or an ended s
   }
 })
 
-test('warn at 15 min and stop at 45 min, not twice as fast with two tracks', () => {
+test('warn at 15 min and keep recording past 45 min with one or two tracks', () => {
   for (const shared of [false, true]) {
     const w = new SilenceWatch(shared)
     const quiet = n => frames(w, n, room, shared ? room : undefined)
     quiet(8999)
     assert.equal(w.warning, '')
     quiet(1)
-    assert.match(w.warning, /will stop/i)
+    assert.match(w.warning, /still recording/i)
     quiet(17999)
     assert.ok(!w.stopped)
     quiet(1)
-    assert.ok(w.stopped)
+    assert.equal(w.quietMs, 2_700_000)
+    assert.ok(!w.stopped)
+    assert.match(w.warning, /still recording/i)
+    quiet(1)
+    assert.equal(w.quietMs, 2_700_100)
   }
 })
 
-test('sound on either side cancels the stop, even on the last frame', () => {
+test('sound on either side clears the warning even at 45 min', () => {
   const w = new SilenceWatch(true)
   for (const [mic, system] of [[0, 0.005], [0.005, 0]]) {
     frames(w, 26999, 0.0049, 0)
-    assert.match(w.warning, /will stop/i)
+    assert.match(w.warning, /still recording/i)
     frames(w, 1, mic, system)
     assert.equal(w.warning, '')
     assert.ok(!w.stopped)
   }
   w.end('mic')
   frames(w, 27000, undefined, room)
-  assert.ok(w.stopped)
+  assert.equal(w.quietMs, 2_700_000)
+  assert.ok(!w.stopped)
+  assert.match(w.warning, /still recording/i)
 })
 
-test('ending the share leaves the mic clock in charge of automatic stop', async (t) => {
+test('after sharing ends, a quiet mic warns without stopping', async (t) => {
   globalThis.document = { baseURI: 'http://quill.test/', addEventListener() {} }
   globalThis.window = { addEventListener() {} }
   const { recorder } = await import('../web/js/recorder.js')
@@ -112,10 +118,12 @@ test('ending the share leaves the mic clock in charge of automatic stop', async 
   for (let i = 0; i < 26999; i++) tick()
   assert.equal(stop.mock.callCount(), 0)
   tick()
-  assert.equal(stop.mock.callCount(), 1)
+  assert.equal(stop.mock.callCount(), 0)
+  assert.equal(recorder.phase, 'recording')
+  assert.match(recorder.warning, /still recording/i)
 })
 
-test('a long pause advances neither clock and the recorder stops only once', async () => {
+test('a long pause advances neither clock and silence never stops recording', async () => {
   globalThis.document = { baseURI: 'http://quill.test/', addEventListener() {} }
   globalThis.window = { addEventListener() {} }
   const { recorder } = await import('../web/js/recorder.js')
@@ -137,11 +145,15 @@ test('a long pause advances neither clock and the recorder stops only once', asy
   assert.match(recorder.silence.warning, /other side/i)
   tick(26999)
   pause()
+  assert.equal(recorder.silence.quietMs, 2_699_900)
   assert.equal(stops, 0)
   tick(1)
-  assert.equal(stops, 1)
+  assert.equal(stops, 0)
   tick(30)
-  assert.equal(stops, 1)
+  assert.equal(stops, 0)
+  assert.equal(recorder.phase, 'recording')
+  assert.equal(recorder.silence.quietMs, 2_703_000)
+  assert.match(recorder.warning, /still recording/i)
 })
 
 test('call with a muted microphone warns and recovers', () => {
