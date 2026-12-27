@@ -31,6 +31,8 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 class CreateMeeting(BaseModel):
     title: str | None = None
     fallback_title: str = ''
+    continued_from: str | None = None
+    recorder: str = ''
     source: str = "api"
     attendees: list[Any] | None = None
     calendar_url: str | None = None
@@ -103,7 +105,10 @@ def pending_drafts(response: Response, state: AppState = Depends(get_state)) -> 
 def create_meeting(body: CreateMeeting, request: Request, state: AppState = Depends(get_state)) -> dict[str, Any]:
     request.state.recording_start = body.source == 'browser'
     fallback = body.fallback_title.strip()[:200] if body.source == 'browser' else ''
-    row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
+    if body.continued_from and body.source == 'browser':
+        row = state.meetings.continue_browser(body.continued_from, body.recorder, body.title, fallback)
+    else:
+        row = state.meetings.create(body.title, body.source, body.attendees, body.calendar_url, fallback_title=fallback)
     if body.source == 'browser':
         state.bus.run_on_loop(lambda: state.hub.expect_browser(row['id']))
     return meeting_view(state, row)

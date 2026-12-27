@@ -246,7 +246,13 @@ class LiveMeeting:
             track.wav.write(usable)
         else:
             await asyncio.to_thread(track.wav.checkpoint, usable, self.hub.config.db_path)
+            first_write = not self.stored.get(track_id)
             self.stored[track_id] = (track.first or 0) + track.wav.frames
+            if first_write:
+                # A link alone doesn't prove any sound made it across.
+                self.hub.meetings.db.execute(
+                    "UPDATE meetings SET capture_status='complete' WHERE capture_gap IS NULL AND capture_end='expired' "
+                    'AND id=(SELECT previous FROM call_parts WHERE following=?)', (self.id,))
         self._submit(track, track.cutter.feed(np.frombuffer(usable, dtype=np.int16)))
         self._maybe_partial(track)
 
@@ -757,10 +763,7 @@ class LiveConnection:
             elif kind == "gap" and self.replay:
                 gap = {"track": msg.get("track_id"), "at_ms": msg.get("at_ms")}
                 if gap["track"] in ("mic", "system") and type(gap["at_ms"]) is int and 0 <= gap["at_ms"] < 2**32:
-                    m.hub.meetings.db.execute(
-                        "UPDATE meetings SET capture_gap=COALESCE(capture_gap,?),capture_status='incomplete' WHERE id=?",
-                        (json.dumps(gap), m.id),
-                    )
+                    m.hub.meetings.record_gap(m.id, gap)
             elif kind == "track":
                 m.register_track(msg, self)
             elif kind == "track_end":
@@ -830,10 +833,7 @@ class LiveConnection:
             track = m.active.get(tid)
             if first > cursor:
                 gap = {'track': tid, 'at_ms': max(0, at_ms - (first // 16 - cursor // 16))}
-                m.hub.meetings.db.execute(
-                    "UPDATE meetings SET capture_gap=COALESCE(capture_gap,?),capture_status='incomplete' WHERE id=?",
-                    (json.dumps(gap), m.id),
-                )
+                m.hub.meetings.record_gap(m.id, gap)
             if track and (first > cursor or at_ms != m._segment_info(track)["end_offset_ms"]):
                 m.end_track(tid)  # pause or input gap, including during a drop
             if tid not in m.active:

@@ -241,6 +241,9 @@ export function render(root, route, app) {
       menu([icon('download'), h('span', { class: 'lbl' }, 'Export')], exportItems),
       menu(icon('more'), [{ label: 'Re-transcribe audio', onclick: retranscribe }, '-', { label: 'Delete meeting', danger: true, onclick: del }], { cls: 'btn icon-btn' }))
     clear(banner)
+    for (const [id, label] of [[m.continued_from, 'Previous part of this call'], [m.continued_in, 'Next part of this call']]) {
+      if (id) banner.append(h('a', { href: `#/meeting/${encodeURIComponent(id)}` }, label))
+    }
     fill(capture, captureWarning(m) ? notice('warn', captureWarning(m)) : null)
     if (!draft) banner.append(capture)
     if (m.status === 'processing') banner.append(notice('info', h('span', { class: 'spinner' }), ' Transcribing. This page updates by itself when it is done.'))
