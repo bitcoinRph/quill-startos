@@ -625,6 +625,8 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
     retired, offers, targeted = replacements
     slots, blocked = events.slots(parts, base, moves)
     retired.update(blocked)
+    dropped = {k for k, row in enumerate(rows) if claims.discarded(next(
+        (s['text'] for s in rows[k+1:k+3] if s['speaker'] == row['speaker']), ''))}
     denied = [claims.denied(s['text'], f.numbers) for _, s, f in parts]
     # A bare rejection applies to the last proposition. A named or repeated
     # value can disambiguate earlier propositions at the same timestamp.
@@ -633,6 +635,9 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
             continue
         text = segment['text']
         whole = rows[k]['text']
+        if k in dropped and not (claims.discarded(text) or claims.instructions(whole)):
+            retired.discard(i)  # show the original quote, but never let the reader add it
+            continue
         denied[i].update(f.values.intersection(obsolete.get(k, ())))
         if (claims.discarded(text) or claims.instructions(whole)
                 or (i in rejected_parts and parts[rejected_parts[i]][0] not in targeted)
@@ -660,31 +665,33 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
         fact = lookup(text)
         values, topic = _values(text, fact), _offer_topic(fact)
         for j in range(k+1, min(k+3, len(rows))):
-            if rows[j]['speaker'] == rows[k]['speaker']:
-                if claims.discarded(rows[j]['text']):
-                    return True
-                continue
             for words, later in turns[j]:
-                if values and _different(values, words, later):
-                    other = _offer_topic(later)
-                    if not events.topic_of(later).additional and (other <= topic or topic <= other):
-                        return True
+                if not values or not _different(values, words, later):
+                    continue
+                other = _offer_topic(later)
+                # A speaker listing bare quantities or echoing another topic isn't revising a named item.
+                inventory = 'count' in values and text.startswith(fact.numbers[0].words)
+                if rows[j]['speaker'] == rows[k]['speaker'] and (not topic & other or inventory):
+                    continue
+                if not events.topic_of(later).additional and (other <= topic or topic <= other):
+                    return True
         return False
 
     def add(k, rank, key, segment, kind, detail, said='', *, confirmed=False, **extra):
-        rank = 4 if low_priority(segment['text']) else rank
+        text = segment['text']
+        rank = 4 if low_priority(text) else rank
         if key not in seen:
             seen.add(key)
             covered.add(segment['start_ms'] // 1000 * 1000)
             if len(buckets[rank]) < 12:
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
-                if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))) or contested(k, segment['text']):
+                if k in dropped or claims.unsafe(text, paired=confirmed or extra.get('earlier')) or contested(k, text):
                     item['no_add'] = True
                 if said and (confirmed or said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
                 if said and said not in item['quote']:
-                    start = max(0, segment['text'].find(said) - 60)
-                    item['quote'] = segment['text'][start:start + max(300, len(said) + 60)]
+                    start = max(0, text.find(said) - 60)
+                    item['quote'] = text[start:start + max(300, len(said) + 60)]
                 buckets[rank].append(item)
 
     for i, (k, segment, f) in enumerate(parts):

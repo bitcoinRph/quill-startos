@@ -27,8 +27,12 @@ def test_never_fall_back_to_nearest_weekday(when):
 @pytest.mark.parametrize('turns', [
     ['I will drop the uniforms off on Friday.', 'Actually, scrap that, the coach has them.'],
     ['I will collect the kit.', 'Scratch that.'],
+    ['I will deliver the kit by Friday.', 'Scrap that.'],
+    ['We need 38 pinnies.', 'We need 36 pinnies.'],
+    ['The shirts cost $127.', 'The shirts cost $117.'],
     ['I will collect the kit.', '>Thanks.', 'Actually, scrap that.'],
     ['The shirts cost $127.', 'Actually, scrap that, I was looking at the wrong page.'],
+    ['The shirts cost $127.', 'Scrap that.'],
     ['The game starts at noon.', '>The game starts at 2 pm.'],
     ['We need 38 pinnies.', '>36 pinnies.'],
     ['We need 38 pinnies.', '>Let me check.', '>36.'],
