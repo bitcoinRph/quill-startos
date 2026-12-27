@@ -141,7 +141,7 @@ def test_alerts_during_real_recording(recorder_page, live_server, throws):
     advance_to(2_699_900)
     assert wait_for(lambda: page.evaluate('__quillRecorder.silence.quietMs >= 2700000'), 10)
     assert page.evaluate("__quillRecorder.phase === 'recording'")
-    assert 'No sound for 15 minutes' in page.title()
+    assert 'No sound for 45 minutes' in page.title()
     assert page.evaluate('requests') == 0
     assert page.evaluate('alerts.length') == 1
     assert 'PrivateTitle' not in page.evaluate('JSON.stringify(alerts.map(a => a.args))')

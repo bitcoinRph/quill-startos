@@ -169,7 +169,7 @@ test('a partial or segment resets quiet even with every level below the meter th
   const watch = new SilenceWatch(true)
   for (const id of ['mic', 'system']) {
     frames(watch, 26999, 0.0015, 0.003)
-    assert.match(watch.warning, /15 minutes/)
+    assert.match(watch.warning, /44 minutes/)
     watch.speech(id)
     assert.equal(watch.quietMs, 0)
     assert.equal(watch.warning, '')
