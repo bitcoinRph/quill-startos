@@ -13,6 +13,30 @@ def audio(meetings, mid, directory, tid):
     return b''.join((directory / s['file']).read_bytes()[WAV_HEADER_BYTES:] for s in track['segments'])
 
 
+@pytest.mark.parametrize('ext', ['opus', 'flac', 'm4a'])
+def test_recovery_keeps_compressed_first_piece(make_client, ext):
+    c = make_client()
+    m = state_of(c).meetings
+    mid = new_meeting(c, source='browser')
+    folder = m.session_path(m.require(mid))
+    first: dict = dict(file=f'mic.{ext}', start_offset_ms=0, end_offset_ms=100, frames_written=1600, first_sample=0)
+    second: dict = dict(file='mic-2.wav', start_offset_ms=200, end_offset_ms=300, frames_written=1600)
+    compressed = folder / first['file']
+    compressed.write_bytes(b'keep this piece unchanged')
+    writer = WavWriter(folder / second['file'])
+    writer.write(bytes(3200))
+    writer.close()
+    for segment in [first, second]:
+        m.upsert_track(mid, 'mic', kind='mic', speaker='me', label=None, participant_id=None,
+                       offset_ms=segment['start_offset_ms'], segment=segment)
+    m.set_status(mid, 'live')
+    state = state_of(make_client())
+    assert state.meetings.tracks(mid)[0]['segments'] == [first, dict(second, first_sample=1600)]
+    assert state.meetings.gaps(state.meetings.require(mid)) == []
+    assert state.hub.sessions[mid].stored['mic'] == 3200
+    assert compressed.read_bytes() == b'keep this piece unchanged'
+
+
 @requires_vad
 @pytest.mark.parametrize('place', ['other', 'first', 'middle', 'last'])
 @pytest.mark.parametrize('damage', ['missing', 'empty', 'short', 'header', 'unknown'])

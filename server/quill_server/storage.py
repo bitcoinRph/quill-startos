@@ -177,10 +177,14 @@ def recover_piece(path: Path, segment: dict[str, Any]) -> list[dict[str, Any]]:
     """Recover a live PCM file. Never truncate an oversized original: a crash
     before SQLite commits the new file list must leave the whole input usable.
     """
+    if path.is_symlink() or not path.is_file():
+        return []
+    ext = path.suffix.lower().lstrip('.')
+    if ext != 'wav':
+        # Finished pieces have their own sample counts and no PCM header to repair.
+        return [segment] if ext in AUDIO_EXTENSIONS else []
     # A newly registered file may not even have a durable header yet.
     # Only the length fields may be stale, including on oversized WAVs.
-    if path.suffix != '.wav' or path.is_symlink() or not path.is_file():
-        return []
     frames = (path.stat().st_size - WAV_HEADER_BYTES) // 2
     if frames <= 0:
         return []
