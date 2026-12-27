@@ -89,6 +89,8 @@ marks it incomplete, logs the meeting ID and moves on to the next one.
 - **Auth**: `GET /api/v1/auth/me` (unauthenticated) tells the UI whether sign-in is enabled and whether the
   cookie is valid. `/api/v1/keys` accepts the admin cookie only. The login limiter (10 failures per 5 minutes) keys
   on the TCP peer address, so behind a reverse proxy all clients share one bucket.
+  A sign-in lasts at most 90 days. The 30-day cookie can renew, but signing out ends that session
+  and all copies of its cookie. An open recorder can still send sound, not read the call.
 - **Audio**: `GET .../audio/{track_id}?segment=N` serves one segment file; `X-Quill-Offset-Ms` is its start on the
   session clock. Tracks with several segments (a rejoin) are not mixed.
 - **Search** marks matches with `**bold**` in `snippet`.

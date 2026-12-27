@@ -151,10 +151,10 @@ class BrowserBoundary:
         async def renew(message: Message) -> None:
             if (message['type'] == 'http.response.start' and 200 <= message['status'] < 300
                     and not bearer_token(request) and same_origin(request, self.state.config.public_url)):
-                age = self.state.auth.cookie_age(request.cookies.get(COOKIE_NAME))
-                if age is not None and (age >= 86400 or getattr(request.state, 'recording_start', False)):
+                session = self.state.auth.session(request.cookies.get(COOKIE_NAME))
+                if session and (session.cookie_age >= 86400 or getattr(request.state, 'recording_start', False)):
                     cookie = Response()
-                    system.set_session(request, cookie, self.state)
+                    system.set_session(request, cookie, self.state.auth.issue_cookie(session))
                     message['headers'] = [*message.get('headers', []), (b'set-cookie', cookie.headers['set-cookie'].encode())]
             await send(message)
 

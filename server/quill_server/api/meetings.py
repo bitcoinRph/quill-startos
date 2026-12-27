@@ -254,6 +254,8 @@ async def meeting_events(
             yield {"event": "status", "data": json.dumps({"type": "status", "status": current["status"], "lag_ms": 0})}
             replay = state.meetings.segments(row["id"], since_seq=sent, by_seq=True, with_words=False)
             for seg in replay if last is not None else []:
+                if cookie_stream and not signed_in(request):
+                    return
                 sent = seg["seq"]
                 yield _sse_segment(seg)
             while True:

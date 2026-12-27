@@ -17,13 +17,12 @@ router = APIRouter()
 PCM_V2 = "quill.pcm.v2"
 
 
-def _authorized(ws: WebSocket) -> bool:
+def _token_authorized(ws: WebSocket) -> bool:
     auth = ws.app.state.quill.auth
     header = ws.headers.get("authorization", "")
     bearer = header.split(" ", 1)[1].strip() if header.lower().startswith("bearer ") else None
     return bool(
-        auth.valid_cookie(ws.cookies.get(COOKIE_NAME))
-        or auth.check_token(ws.query_params.get("token") or bearer)
+        auth.check_token(ws.query_params.get("token") or bearer)
         or auth.check_internal(ws.query_params.get("internal"))
     )
 
@@ -31,17 +30,20 @@ def _authorized(ws: WebSocket) -> bool:
 @router.websocket("/api/v1/meetings/{meeting_id}/live")
 async def live(ws: WebSocket, meeting_id: str) -> None:
     state = ws.app.state.quill
-    if not _authorized(ws):
+    cookie = ws.cookies.get(COOKIE_NAME)
+    cookie_socket = state.auth.valid_cookie(cookie)
+    if not cookie_socket and not _token_authorized(ws):
         await ws.close(code=4401)
         return
     replay = PCM_V2 in ws.scope.get("subprotocols", [])
-    cookie = ws.cookies.get(COOKIE_NAME)
-    cookie_socket = state.auth.valid_cookie(cookie)
     await ws.accept(subprotocol=PCM_V2 if replay else None)
     send_lock = asyncio.Lock()
 
     async def send(msg: dict[str, Any]) -> None:
         async with send_lock:
+            # Recheck after waiting for other sends, not just at subscription.
+            if cookie_socket and msg['type'] in ('partial', 'segment', 'highlight') and not state.auth.valid_cookie(cookie):
+                return
             await ws.send_json(msg)
             if msg.get('code') == 'write_failed':
                 await ws.close(code=1011)
@@ -73,8 +75,6 @@ async def live(ws: WebSocket, meeting_id: str) -> None:
             if event['type'] == 'stop_requested' and conn.run_id:
                 await send(event)
                 continue
-            if cookie_socket and not state.auth.valid_cookie(cookie) and event['type'] != 'status':
-                continue  # audio delivery outlives read access, private text does not
             if event["type"] in ("segment", "status", "highlight", "partial"):
                 if replay and event["type"] == "status" and event["status"] in ("processing", "ready", "failed"):
                     event = {**event, **state.hub.closed_info(session.id)}

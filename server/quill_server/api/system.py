@@ -50,21 +50,21 @@ def login(body: LoginBody, request: Request, response: Response, state: AppState
         state.auth.limiter.fail(who)
         raise ApiError(401, "invalid_password", "wrong password")
     state.auth.limiter.reset(who)
-    set_session(request, response, state)
+    set_session(request, response, state.auth.issue_cookie())
     return {"ok": True}
 
 
-def set_session(request: HTTPConnection, response: Response, state: AppState) -> None:
+def set_session(request: HTTPConnection, response: Response, value: str) -> None:
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(
-        COOKIE_NAME, state.auth.issue_cookie(), max_age=COOKIE_MAX_AGE, httponly=True, samesite="strict", secure=secure,
+        COOKIE_NAME, value, max_age=COOKIE_MAX_AGE, httponly=True, samesite="strict", secure=secure,
         path="/",
     )  # fmt: skip
 
 
 @router.post("/api/v1/auth/logout", tags=["auth"])
 def logout(request: Request, response: Response, state: AppState = Depends(get_state)) -> dict[str, Any]:
-    if not state.auth.valid_cookie(request.cookies.get(COOKIE_NAME)):
+    if not state.auth.sign_out(request.cookies.get(COOKIE_NAME)):
         raise ApiError(401, 'session_required', 'Sign in to Quill first.')
     response.delete_cookie(COOKIE_NAME, path="/")
     return {"ok": True}
