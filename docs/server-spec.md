@@ -1,6 +1,6 @@
 # Quill Server :: implementation spec
 
-Last updated: `2026.12.19`
+Last updated: `2026.12.27`
 
 This is the contract between the parts of the Quill server: the Python
 service, the web UI, the Jitsi bot, the StartOS package and the agent skills.
@@ -460,9 +460,9 @@ the quiet clock, even if every frame was below the level threshold.
   has never had sound, warn at 45 seconds. Otherwise warn after 2 minutes with
   no shared sound. Clear the warning when that sound returns.
 - Warn when Quill hears the call but not the microphone.
-- After 15 minutes of quiet on **all** tracks, warn across the app. Sound on
-  either track cancels the pending stop. At 45 minutes, use the normal stop
-  and save path once. Keep the reason and a link until dismissed.
+- After 15 minutes of quiet on **all** tracks, warn across the app and keep
+  recording. The warning shows how long it has been quiet and clears when sound
+  returns on either track. Silence never stops a recording. A person does.
 
 Warnings replace the tab title while active. Keep the latest page title
 so it returns when the warning clears, even after a page change. A pause hides
@@ -472,7 +472,8 @@ the warning. Resuming does not send the same alert again.
 recorder can ask for permission. **Start recording** keeps its click for the
 share picker. Store the choice in `quill.recorderAlerts` in this browser.
 Both the opt-in and browser permission are required. Send one alert per new
-warning and one on automatic stop. A cleared warning can alert again later.
+warning and one when another tab stops the call. A cleared warning can alert
+again later.
 
 Use page notifications, not push or service worker notifications. Request
 silent alerts so a chime does not reset the quiet timer. Use fixed text only:
@@ -484,13 +485,13 @@ the page. The tab and page warnings still work if an alert fails.
 On Linux, Chromium build 1228 shared a real tab playing a speech clip. The test
 set a Windows platform hint to show the new mode and used a test tone for the
 mic. It checked each saved WAV on the test server. It also advanced the silence
-clock to check warning and stop on another page. This was not a test of a real
+clock to check the warning on another page. This was not a test of a real
 mic, speech recognition, whole-computer sound, a desktop meeting app, or a real
 Windows, ChromeOS or macOS device. Check screen sound on a Windows PC before
 claiming support.
 
 For alerts, headless Chromium on Linux reported `show` for the quiet warning
-and automatic stop with Quill's security headers and service worker active.
+and the stop alert with Quill's security headers and service worker active.
 Playwright granted permission for that check. Tests also covered a denied
 request, a missing API, a constructor that throws and a simulated click on the
 stop alert. We did not test a real permission prompt, desktop banner, mouse

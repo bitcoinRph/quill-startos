@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## Quill server 0.3.0 - 2026-12-27
 
+- AI notes are now private drafts. Each line is checked against the transcript
+  and marked if something looks wrong. Nothing is published until a signed-in
+  person clicks **Save reviewed notes**. The checks miss mistakes, so read every
+  task and number.
+- Recorded sound is written to disk as it arrives, and a recording can be
+  recovered after a crash or a power cut. If sound is lost, the meeting says so.
+- Sign out ends that sign-in on the server, and copies of it stop working. A
+  sign-in in use renews itself for up to 90 days.
 - Added **Any meeting app** to the browser recorder. It asks for computer sound
   and keeps it separate from your mic. If there’s no audio track, Quill tells
   you how to try again. We tested a shared tab in Chromium on Linux with a test
@@ -11,10 +19,10 @@
   If Stop can’t finish, you can try again or download the unsaved sound.
   The meeting and list flag gaps even when the transcript is ready.
 - Quill warns if it hears only one side. After 15 quiet minutes it warns you
-  but keeps going. After 45 it stops and saves. Pauses don’t count. Sound or
-  recognized words reset the timer. The stop notice stays until you dismiss it.
+  and keeps going. It never stops by itself. Pauses don’t count. Sound or
+  recognized words reset the timer.
 - Recorder warnings now appear in the tab title. Turn on **Desktop alerts**
-  to get an alert for each new warning and automatic stop. Alerts leave out
+  to get an alert for each new warning, or when another tab stops the call. Alerts leave out
   meeting titles, names and transcript text. We checked the browser events in
   Chromium on Linux, not the desktop banners or a switch from another app.
 
