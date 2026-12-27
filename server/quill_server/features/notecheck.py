@@ -6,12 +6,13 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import date
+from decimal import Decimal
 from typing import NamedTuple
 
 from . import _note_claims as claims
 from . import _note_events as events
 from ._note_repair import split_owner
-from ._note_turns import (action_text, chatter, close, commitment_sentences, delivery, low_priority,
+from ._note_turns import (_YES, action_text, chatter, close, commitment_sentences, delivery, low_priority,
                           matches, owner_evidence, rejected, settled)
 from ._note_values import Day, Number, join_numbers, nearby_months, ordinals, read, scaled_keys
 from ._text import CLOCK_PATTERN, STOPWORDS, parse_clock
@@ -329,16 +330,18 @@ class Move(NamedTuple):
     proposal: int
     answer: int
     quote: dict
+    question: str
+    context: str
 
     def matches(self, source, written):
         value = _single(written, self.before)
         if not value or not _same(self.before, value):
             return False
-        if not _offer_topic(written):
+        if not (topic := _offer_topic(written)):
             return True
         if _scheduled(self.before):
             return events.topic_of(source).matches(events.topic_of(written))
-        return not _offer_topic(source) or bool(_offer_topic(source) & _offer_topic(written))
+        return not _offer_topic(source) or bool(_offer_topic(source) & topic)
 
 
 def _scheduled(value):
@@ -347,91 +350,112 @@ def _scheduled(value):
 
 def _single(f, prior=None):
     """Interpret a short answer in the units of a single preceding claim."""
-    if len(f.numbers) + len(f.days) != 1:
+    if len(f.numbers) + len(f.days) != 1 or prior and bool(f.days) != isinstance(prior, Day):
         return None
     if f.days:
         day, = f.days
-        return day if (day.when or day.ordinal) and (not prior or isinstance(prior, Day)) else None
-    if isinstance(prior, Day):
-        return None
+        return day if day.when or day.ordinal else None
     n, = f.numbers
-    clock = next(events.clocks(f, shorthand=bool(prior and _scheduled(prior))), None)
-    if not prior:
-        return clock or n
-    if _scheduled(prior):
-        return clock
-    if clock or n.currency and prior.currency != n.currency:
+    if n.words.lower().endswith(('%', 'percent', 'per cent')):
         return None
-    return n
+    clock = next(events.clocks(f, shorthand=bool(prior and _scheduled(prior))), None)
+    if not prior or _scheduled(prior):
+        return clock if prior else clock or n
+    if clock or n.currency and n.currency != (prior.currency or prior.display[:1]):
+        return None
+    return n._replace(currency=prior.currency) if prior.currency else n
 
 
 def _same(before, after):
-    if isinstance(before, Day):
-        return (before.when or before.ordinal) == (after.when or after.ordinal)
-    return not set(before.keys(source=True)).isdisjoint(after.keys())
+    return not set(events._keys(before, spoken=True)).isdisjoint(events._keys(after, spoken=False))
 
 
-def _counters(parts, lookup, base):
-    """Resolve each exchange once, before indexing individual denials or revisions."""
+def _duration(text, value):
+    if isinstance(value, Number) and not value.currency and re.fullmatch(r'\d{1,9}(?:\.\d{1,6})?', value.key):
+        unit = re.match(r'\s+(minute|hour|day|week)s?\b', text.partition(value.words)[2], re.I)
+        if unit:
+            return unit[0], Decimal(value.key) * {'minute': 1, 'hour': 60, 'day': 1440, 'week': 10080}[unit[1].lower()]
+
+
+def _assent(text, echo, topic):
+    """Require the entire reply to be an echo or a short affirmation."""
+    if '?' in text or len(text) > 120 or len(text.split()) > 10:
+        return False
+    if echo:
+        text = ' '.join(w for w in text.replace(echo.words, '', 1).lower().split() if w.strip(' ,.!') not in topic)
+    rest = text.strip(' ,.!').casefold().removesuffix(' for me')
+    if not rest:
+        return bool(echo)
+    return all(_YES.fullmatch(part) or echo and _AGREED.fullmatch(part) or
+               re.fullmatch(r'ye[ap]|yeah|yup|sure thing|all ?right|will do|done|deal|definitely|works|(?:is )?good', part)
+               for part in re.split(r'\s*[,!.]+\s*', rest))
+
+
+def _counters(parts, segments, lookup, base):
+    """Read the last clause of a nearby question, then check who answered it."""
     rows = [s for _, s, _ in parts]
     moves, aside, withheld = {}, set(), {}
-    for i, (_, source, old) in enumerate(parts):
-        if i in aside or not close(rows, i, i+1) or source['speaker'] == rows[i+1]['speaker']:
+    for i, (start, source, old) in enumerate(parts[:-1]):
+        other = rows[i+1]['speaker']
+        if i in aside or not other or not source['speaker'] or source['speaker'] == other:
             continue
         before = _single(old)
-        if not before or _TENTATIVE.search(source['text']) or claims.unsafe(source['text']):
+        if not before or claims.unsafe(source['text'], paired=True) or not close(rows, i, i+1):
             continue
-        proposal = claims.counter(parts, i+1, lookup)
-        if not proposal:
-            # An outright objection with no alternative is still a rejection.
-            target, row, refusal = parts[i+1]
-            if not _scheduled(before) and claims.OBJECTION.search(row['text']) and not refusal.values - old.values:
-                withheld[i] = target
+        j = i+1
+        while (close(rows, i, j+1) and parts[j+1][0] <= start+3 and rows[j+1]['speaker'] == other
+               and '?' not in rows[j]['text']):
+            j += 1
+        k = j+1
+        text = rows[j]['text'].strip()
+        if text.endswith('?'):
+            text = re.split(r'(?<!\d)[,:;—–]|[,:;—–](?!\d| \d{4}\b)', text)[-1].strip()
+        elif _scheduled(before) or not claims.OBJECTION.search(rows[i+1]['text']):
             continue
-        j, text, fact = proposal
+        elif j == i+1 and not parts[j][2].values - old.values:
+            withheld[i] = parts[j][0]  # standalone rejection, not a negotiation
+            continue
+        fact = lookup(text)
+        if not (fact.days or fact.numbers) or k < len(parts) and parts[k][0] == parts[j][0]:
+            continue
         after = _single(fact, before)
-        if not after or _same(before, after) or not close(rows, i+1, j):
-            continue
-        if j > i+1 and (parts[i+1][2].numbers or parts[i+1][2].days):
-            repeat = _single(parts[i+1][2], before)
-            if not repeat or not _same(before, repeat):
-                continue
         topic = _offer_topic(old)
-        if _offer_topic(fact) - topic or claims.unsafe(text, paired=True):
-            if '?' in text and _scheduled(before):
-                aside.update(range(i+1, j+1))
+        span, proposed = _duration(source['text'], before), _duration(text, after)
+        if span and proposed:
+            topic.discard(span[0].strip().lower())
+            topic.add(proposed[0].strip().lower())
+        if (not after or _same(before, after) or span and proposed and span[1] == proposed[1]
+                or len(text.split()) > 9 or _offer_topic(fact) - topic
+                or events.topic_of(fact).roles - events.topic_of(old).roles or claims.unsafe(text, paired=True)
+                or re.search(r'\b(?:who|what|when|where|why|which|how)\b(?! about\b)', text, re.I)):
+            if text.endswith('?') and not _REVISION.search(text):
+                aside.update(range(i+1, k))  # not an independent correction either
             continue
         if isinstance(after, Day) and after.when and after.when < base:
             continue
-        k = j+1
-        # A proposal and its objection are not independent corrections. Keep
-        # contested quantities out of Add even when the decision is pending.
-        aside.update(range(i+1, k))
-        if not _scheduled(before):
-            withheld[i] = None
+        if not re.match(r'^(?:maybe|perhaps)\b', text, re.I):
+            aside.update(range(i+1, k))
+            if not _scheduled(before):
+                withheld[i] = None
         if not close(rows, j, k):
             continue
-        stamp, reply, answer = parts[k]
-        if _offer_topic(answer) - topic:
-            continue
-        repeated = answer.numbers or answer.days
-        if repeated:
-            echo = _single(answer, after)
-            if not echo or not _same(after, echo):
-                continue
-            # Even a priced echo isn't a fresh offer without assent.
+        stamp = parts[k][0]
+        reply = segments[stamp]
+        answer = lookup(reply['text'])
+        echo = _single(answer, after)
+        if echo and _same(after, echo):
             aside.add(k)
-            after = echo
-        if reply['speaker'] != source['speaker'] or not _agreement(reply['text']):
+        elif answer.numbers or answer.days:
             continue
-        quote = reply
-        if not repeated:
-            # Brackets distinguish context from the respondent's own words.
-            left, _, right = source['text'].partition(before.words)
-            context = (left + right).strip(' .,;:!')
-            quote = dict(rows[j], text=f'[{context}] {text}' if context else text)
-        moves[i] = Move(before, after, parts[j][0], stamp, quote)
-        aside.add(k)
+        if reply['speaker'] != source['speaker'] or not _assent(reply['text'], echo, topic):
+            continue
+        if proposed and echo and not _duration(reply['text'], echo):
+            echo = None  # retain the unit in the question rather than quoting a bare number
+        label = before.words + (span[0] if span and proposed else '')
+        context = source['text'].replace(label, '…', 1).strip(' .,;:!')
+        quote = reply if echo else dict(rows[j], text=f'[{context}] {text}')
+        moves[i] = Move(before, echo or after, parts[j][0], stamp, quote, text, context)
+        aside.update(range(i+1, k+1))
         withheld.pop(i, None)
     return moves, aside, withheld
 
@@ -459,14 +483,14 @@ def _replacements(parts, gone, reports, moves, withheld):
         topic = _offer_topic(later)
         correction = _CORRECTION.search(text) or _REVISION.search(text) or _agreement(text)
         uncertain = _TENTATIVE.search(text)
+        # Questions are resolved by the speaker-aware exchange above, never by adjacency alone.
         confirmed = False
-        if close(segments, j, j+1) and _agreement(segments[j+1]['text']):
+        if '?' not in text and close(segments, j, j+1) and _agreement(segments[j+1]['text']):
             reply = facts[j+1]
             if reply.numbers:
                 confirmed = len(reply.numbers) == 1 and new.key in reply.values
             else:
-                reply_topic = _offer_topic(reply)
-                confirmed = not reply_topic or bool(reply_topic & topic)
+                confirmed = not (named := _offer_topic(reply)) or bool(named & topic)
         if not (correction or uncertain or confirmed):
             continue
         for i in range(j - 1, max(-1, j - 4), -1):
@@ -480,22 +504,17 @@ def _replacements(parts, gone, reports, moves, withheld):
                 break
             prior_topic = _offer_topic(old)
             shared = prior_topic & topic
-            if not shared and topic and prior_topic and prior.key not in later.values:
+            repeated = prior.key in later.values
+            if not shared and not repeated and (i != j-1 or topic and prior_topic):
                 continue  # a nearer price for a different subject
-            if not shared and i != j-1 and prior.key not in later.values:
-                continue
             if denied and prior.key not in denied:
                 continue
-            # A scheduling question can follow a settled count in the very
-            # next turn. “At nine?” is not a counteroffer of nine calls.
-            if any(':' in k for k in prior.readings):
-                break
-            if prior.currency and new.currency and prior.currency != new.currency:
+            if any(':' in k for k in prior.readings) or (prior.currency and new.currency and prior.currency != new.currency):
                 break
             # Don't retire an unrelated topic on the strength of a bare 'actually'.
             if not (prior.display or i in offers or confirmed or shared):
                 break
-            if not (shared or confirmed or prior.key in later.values or not topic
+            if not (shared or confirmed or repeated or not topic
                     or re.match(r"^(?:let['’]s say|make (?:it|that)|correction|no[,.:])", text, re.I)):
                 break
             retired.add(i)
@@ -507,7 +526,7 @@ def _replacements(parts, gone, reports, moves, withheld):
                 offers[j+1] = Offer(facts[j+1].numbers[0], confirmed=True)
             else:
                 earlier = _evidence(segments[i]) if uncertain and not confirmed else None
-                offers[j] = Offer(new, earlier, prior.key in later.values, confirmed)
+                offers[j] = Offer(new, earlier, repeated, confirmed)
             break
     return Replacements(retired, offers, targeted)
 
@@ -566,7 +585,7 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
                 item = dict(kind=kind, detail=detail[:180], **_evidence(segment), **extra)
                 if claims.unsafe(segment['text'], paired=confirmed or bool(extra.get('earlier'))):
                     item['no_add'] = True
-                if said and (said != detail or not any(c.isdigit() for c in said)):
+                if said and (confirmed or said != detail or not any(c.isdigit() for c in said)):
                     item['said'] = said
                 if said and said not in item['quote']:
                     start = max(0, segment['text'].find(said) - 60)
@@ -583,17 +602,20 @@ def _omissions(rows, parts, used, mentioned, terms, digest, base, refused, sched
             # An added echo need not name its subject. Only count that exact
             # quotation at its own timestamp, not the same words elsewhere.
             at = quote['start_ms'] // 1000 * 1000
-            saved = f'{quote["speaker"]}: "{quote["text"]}"'.replace('[', '［').replace(']', '］')
-            if saved in used.get(at, ()):
+            spoken = quote['text'].removeprefix(f'[{move.context}] ')
+            saved = f'{quote["speaker"]}: "{spoken}"'
+            if any(s.replace('[', '［').replace(']', '］') in used.get(at, ())
+                   for s in (saved, f'[{move.context}] {saved}')):
                 continue
             value = move.after
+            extra = dict(confirmed=True, context=move.context)
             if _scheduled(value):
                 slot = events.Slot(events.topic_of(f), (value,))
                 if list(schedule.missing(slot)):
-                    add(0, ('deadline', slot), move.quote, 'deadline', value.words, value.words, confirmed=True)
+                    add(0, ('deadline', slot), quote, 'deadline', value.words, value.words, **extra)
             elif not present(value, _offer_topic(f)):
-                add(0, ('revision', value.key, frozenset(_offer_topic(f))), move.quote, 'number',
-                    value.display or value.key, value.words, confirmed=True)
+                add(0, ('revision', value.key, frozenset(_offer_topic(f))), quote, 'number',
+                    value.display or value.key, value.words, **extra)
             continue
         if i in retired or i in offers:
             covered.add(stamp)  # no second Add via a commitment or a digest
@@ -843,7 +865,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     participants = {p for p, count in initials.items() if count == 1}
     refused = rejected(segments, facts)
     parts = list(claims.statements(segments, facts, lookup))
-    moves, dialogue, withheld = _counters(parts, lookup, base)
+    moves, dialogue, withheld = _counters(parts, segments, lookup, base)
     questions = {parts[p][0] for p in dialogue}
     changes = defaultdict(list)
     readings = defaultdict(set)
@@ -1004,12 +1026,10 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
         months = nearby_months(d for j in near for d in facts[j].days) if partial else set()
         missing = _missing_date(dates_to_check, support + own.days if times else known_days, partial, months) if dates_to_check else ''
         past = history or _PAST.search(body) or claims.denied(body, written.numbers)
-        later = None
+        later = move = None
         if not past:
-            later = next((segments[m.answer] for i in linked for old, m in changes.get(i, ())
-                          if m.matches(old, written)), None)
-            if not later:
-                later = _changed(linked, written, facts, segments, corrections, revisions)
+            move = next((m for i in linked for old, m in changes.get(i, ()) if m.matches(old, written)), None)
+            later = segments[move.answer] if move else _changed(linked, written, facts, segments, corrections, revisions)
         if not past and written.days and not later:
             for i in linked:
                 if i in old_days and not _missing_date(written.days, facts[i].days, set()):
@@ -1025,7 +1045,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
                 if disputed:
                     break
         if later:
-            warn('changed_after', body, later)
+            warn('changed_after', body, later, **({'proposal': move.question} if move else {}))
         elif disputed:
             warn('value_rejected', body, disputed)
         elif (not past and len(written.numbers) == 1 and not re.search(r'\b(?:up to|at least|from|max|min|under|over)\b', body, re.I)

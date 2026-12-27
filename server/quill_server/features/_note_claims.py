@@ -12,8 +12,6 @@ _BEFORE = re.compile(r"\b(?:not|never|no longer|rather than|instead of|down from
                      r"don['’]t (?:pay|add|send|use)) (?:the |a )?$", re.I)
 OBJECTION = re.compile(r"\b(?:too (?:many|much|few|high|low|expensive|large)|no (?:room|space) for|"
                        r"(?:\w+n['’]t|cannot|not|never) (?:all )?(?:fit|work|afford|manage))\b", re.I)
-_REFUSAL = re.compile(rf"{OBJECTION.pattern}|\b(?:too \w+|no(?:pe)?|not|never|cannot|\w+n['’]t|"
-                      r"unavailable|busy|impossible|clash(?:es)?|conflict(?:s)?|out|bad|wrong)\b", re.I)
 _AFTER = re.compile(r"^(?:\s+\w+){0,3}\s+(?:(?:is|was|were|are) (?:the )?)?(?:old (?:plan|price|figure)|"
                     rf"withdrawn|rejected|wrong|not approved|{OBJECTION.pattern}|would have been)\b|"
                     r"^[^.!?;]{0,30}?,\s*(?:no,|sorry\b|i mean|make (?:that|it)|scratch that)", re.I)
@@ -53,30 +51,6 @@ def denied(text, numbers):
 def subject(fact):
     words = {w for n in (*fact.numbers, *fact.days) for w in re.findall(r'\w+', n.words.casefold())}
     return fact.terms - words - _GENERIC
-
-
-def counter(parts, start, lookup):
-    """Separate an objection from its alternative, including within one sentence."""
-    _, row, fact = parts[start]
-    text = row['text']
-    cue = _REFUSAL.search(text)
-    if not cue:
-        # A named proposal without a refusal belongs to the comparison view.
-        if '?' in text and not subject(fact):
-            return start, text, fact
-        return None
-    if '?' in text or OBJECTION.search(text):
-        # A repeated value before the objection is not the proposal.
-        tail = re.split(r'(?<!\d)[,:;—–]|[,:;—–](?!\d)', text[cue.end():], maxsplit=1)[-1].strip()
-        value = lookup(tail)
-        if value.numbers or value.days:
-            return start, tail, value
-    if start + 1 < len(parts):
-        _, next_row, proposal = parts[start+1]
-        if (next_row['speaker'] == row['speaker'] and ('?' in next_row['text'] or OBJECTION.search(text))
-                and (proposal.numbers or proposal.days)):
-            return start+1, next_row['text'], proposal
-    return None
 
 
 def topic(text, number, default):
