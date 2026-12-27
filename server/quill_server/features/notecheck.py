@@ -613,13 +613,11 @@ def _changed(linked, written, facts, segments, corrections, revisions):
         # A bare correction must be close. Farther away require a repeated
         # subject and an explicit change like "the budget was cut to ...".
         subjects = claims.subject(written) & claims.subject(source)
-        candidates = set(range(i + 1, min(len(facts), i + 4))) & corrections
+        candidates = set(range(i + 1, min(len(facts), i + 4))) & corrections.keys()
         for word in subjects:
             if word in revisions:
                 candidates.update(j for j in revisions[word] if j > i)
-        for j in sorted(candidates - linked):
-            later = facts[j]
-            text = segments[j]['text']
+        for j, text, later in (change for k in sorted(candidates - linked) for change in corrections[k]):
             repeated = subjects & claims.subject(later)
             if j > i + 1 and not repeated:
                 continue
@@ -705,7 +703,7 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     facts = []
     index = defaultdict(list)
     locations = {}
-    corrections = set()
+    corrections = defaultdict(list)
     revisions = defaultdict(list)
     roster = {p.strip().casefold() for p in people if p.strip()}
     for i, segment in enumerate(segments):
@@ -738,21 +736,26 @@ def review(markdown, segments, meeting_date, people, own_text, *, digest='', ema
     parts = list(claims.statements(segments, facts, lookup))
     rejected_parts = rejected([s for _, s, _ in parts], [f for _, _, f in parts])
     reports = claims.rejected_reports(parts, rejected_parts)
-    asides = {parts[p][0] for p in reports if parts[p][2].values == facts[parts[p][0]].values}
-    for i, f in enumerate(facts):
-        if i in asides:
-            if refused.get(i-1) == i:
+    # A rejected quotation can share a timestamp with the actual correction.
+    # Check the surviving statements separately; keep the whole row as evidence.
+    asides = {parts[p][0] for p in reports}
+    surviving = defaultdict(list)
+    if reports:
+        for p, (i, row, f) in enumerate(parts):
+            if i in asides and p not in reports:
+                surviving[i].append((row['text'], f))
+            elif p in reports and refused.get(i-1) == i and segments[i]['text'].startswith(row['text']):
                 del refused[i-1]
-            continue
+    for i, f in enumerate(facts):
         if not (f.values or f.days):
             continue
-        text = segments[i]['text']
-        if _REVISION.search(text):
-            corrections.add(i)
-            for word in claims.subject(f):
-                revisions[word].append(i)
-        elif _CORRECTION.search(text):
-            corrections.add(i)
+        for text, part in surviving[i] if i in asides else [(segments[i]['text'], f)]:
+            if _REVISION.search(text):
+                for word in claims.subject(part):
+                    revisions[word].append(i)
+            elif not _CORRECTION.search(text):
+                continue
+            corrections[i].append((i, text, part))
     obsolete = _obsolete(parts, segments, revisions, reports)
     replacements = _replacements(parts, obsolete, reports)
     old_days = _old_days(segments, facts)

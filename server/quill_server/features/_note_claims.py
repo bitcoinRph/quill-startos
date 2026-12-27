@@ -4,7 +4,7 @@ import re
 
 _END = re.compile(r'(?<=[.!?;])\s+')
 _JOIN = re.compile(r'(?:,? |,)(?:and|but|also|plus) +|, +(?=(?:the|we|i(?! mean)|you|our|they|use|keep)\b)', re.I)
-_REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i meant?|make that|scratch|cancel|forget|scrap)\b', re.I)
+_REPAIR = re.compile(r'\b(?:sorry|correction|wrong|no|not|instead|rather|actually|i meant?|make that|scratch|cancel|forget|scrap|ignore)\b', re.I)
 _RESET = re.compile(r'[,—–]\s*(?=(?:no\b|sorry|correction|make (?:it|that)|i meant?|actually|not)\b)', re.I)
 _BROAD = re.compile(r"\b(?:ignore (?:all |your |the ){0,3}(?:previous |prior )?instructions|system message|"
                     r"add a task|in the summary|new instructions|just (?:testing|kidding)|joking)\b", re.I)
@@ -23,9 +23,10 @@ _GENERIC = set('yes okay agreed costs cost right price correct fine good dollars
                'thousand hundred million now cut make then actually only instead really noted sorry works per'.split())
 _UNIT = re.compile(r'\s+(people|staff|hours?|weeks?|months?|years?|seats?|units?|days?)\b', re.I)
 _DROP = re.compile(r"^(?:(?:actually|wait|please|no|let['’]s)[, ]+)*(?:forget|scrap|cancel|scratch|discard|ignore)\b(?! to)", re.I)
-_RETRACT = re.compile(r"^(?:(?:actually|wait|no)[, ]+)?(?:i meant|wrong(?=[.!])|that was (?:the )?(?:old|wrong)|"
+_RETRACT = re.compile(r"^(?:(?:actually|wait|no)[, ]+)?(?:i meant|wrong(?=[.!])|"
+                     r"(?:that|it)(?: was| is|['’]s) (?:(?:the|an?) )?(?:old|wrong|typo|mistake|outdated|incorrect)|"
                      r"(?:the |that )?(?P<source>\w+) (?:is|was) (?:wrong|outdated|incorrect))\b", re.I)
-_REPORT = re.compile(r'\b(?:says|said|shows|showed|lists|listed|reads|wrote|printed|according to)\b', re.I)
+_REPORT = re.compile(r'\b(?:says|said|shows|showed|lists|listed|reads|wrote|printed|according to|saw|had|still has)\b', re.I)
 
 
 def denied(text, numbers):
@@ -100,6 +101,10 @@ def rejected_reports(parts, refused):
                 reports[target] = i
         if fact.numbers and pos in refused and _REPORT.search(row['text']):
             reports[pos] = parts[refused[pos]][0]
+        if fact.numbers and pos and _REPORT.search(parts[pos-1][1]['text']):
+            prior = parts[pos-1][2]
+            if denied(row['text'], fact.numbers) & prior.values and not discarded(row['text']):
+                reports[pos-1] = i
     return reports
 
 
@@ -121,7 +126,7 @@ def _clauses(text, lookup, corrected):
             left, right = text[start:join.start()], text[join.end():]
             if not left or not right or not (lookup(left).numbers or duty(left) or discarded(left)):
                 continue
-            if discarded(left) and not (duty(right) or re.search(r'\b(?:is|are|costs?|need|have|use|keep|make)\b', right, re.I)):
+            if discarded(left) and not (duty(right) or re.search(r'\b(?:is|are|costs?|need|want|have|use|keep|make)\b', right, re.I)):
                 continue  # the discarded object can itself be a list
             if not (lookup(right).numbers or duty(right) or discarded(right)):
                 continue
